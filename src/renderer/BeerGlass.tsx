@@ -17,7 +17,7 @@ export function BeerGlass(props: BeerGlassProps) {
   const showFoam = remaining > 0.04;
 
   return (
-    <div className="beer" title={`${label}. Estimated from the last turn.`}>
+    <div className="beer" title={`${label}. Estimated while the reply runs.`}>
       <svg className="beer-glass" viewBox="0 10 72 58" role="img" aria-label={label}>
         <defs>
           <clipPath id="beer-glass-clip">

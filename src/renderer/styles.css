@@ -267,6 +267,86 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .thread-head .titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .thread-head .spacer { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .model-picker { width: 9.5rem; max-width: 40vw; padding: 6px 8px; }
+.bird { display: inline-grid; width: 46px; height: 34px; flex: none; }
+.bird svg { width: 100%; height: 100%; overflow: visible; }
+.bird .bird-body,
+.bird .bird-head {
+  fill: var(--mango);
+  stroke: var(--accent-ink);
+  stroke-width: 0.7;
+}
+.bird .bird-belly { fill: #fff6e0; }
+.bird .crest { fill: var(--accent); }
+.bird .beak { fill: var(--citrus); }
+.bird .tail { fill: var(--accent); }
+.bird .wing path {
+  fill: var(--accent);
+  stroke: color-mix(in srgb, var(--accent-ink) 28%, var(--accent));
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+}
+.bird .wing.far path { fill: var(--warn); }
+.bird .bird-eye circle { fill: var(--bot-ink); }
+.bird .bird-shine { fill: #fff; }
+.bird .bird-flight,
+.bird .wing,
+.bird .tail,
+.bird .bird-eye {
+  transform-box: fill-box;
+}
+.bird .bird-flight { transform-origin: 46% 58%; }
+.bird .wing.near { transform-origin: 100% 36%; }
+.bird .wing.far { transform-origin: 100% 58%; }
+.bird .tail { transform-origin: 100% 58%; }
+.bird .bird-eye { transform-origin: center; }
+.bird.idle .bird-flight { animation: bird-perch 3.2s ease-in-out infinite; }
+.bird.idle .wing.near { animation: wing-flick 3.2s ease-in-out infinite; }
+.bird.idle .wing.far { transform: rotate(18deg); }
+.bird.idle .tail { animation: tail-rest 3.2s ease-in-out infinite; }
+.bird.idle .bird-eye { animation: blink 4.8s infinite; }
+.bird.flying .bird-flight { animation: bird-fly 0.46s ease-in-out infinite; }
+.bird.flying .wing.near { animation: flap-near 0.46s ease-in-out infinite; }
+.bird.flying .wing.far { animation: flap-far 0.46s ease-in-out infinite; }
+.bird.flying .tail { animation: tail-fly 0.46s ease-in-out infinite; }
+@keyframes bird-perch {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+@keyframes wing-flick {
+  0%, 58%, 100% { transform: rotate(32deg); }
+  72% { transform: rotate(-6deg); }
+  84% { transform: rotate(28deg); }
+}
+@keyframes tail-rest {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(5deg); }
+}
+@keyframes bird-fly {
+  0%, 100% { transform: translateY(-2.5px) rotate(-8deg); }
+  50% { transform: translateY(2px) rotate(5deg); }
+}
+@keyframes flap-near {
+  0%, 100% { transform: rotate(50deg); }
+  50% { transform: rotate(-38deg); }
+}
+@keyframes flap-far {
+  0%, 100% { transform: rotate(36deg); }
+  50% { transform: rotate(-22deg); }
+}
+@keyframes tail-fly {
+  0%, 100% { transform: rotate(12deg); }
+  50% { transform: rotate(-14deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bird .bird-flight,
+  .bird .wing,
+  .bird .tail,
+  .bird .bird-eye { animation: none; }
+  .bird.flying .wing.near { transform: rotate(18deg); }
+  .bird.flying .wing.far { transform: rotate(8deg); }
+  .bird.idle .wing.near,
+  .bird.idle .wing.far { transform: rotate(30deg); }
+}
 .beer {
   display: flex;
   align-items: center;
@@ -338,6 +418,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   align-items: start;
 }
 .bubble .who { font-size: 12px; color: var(--muted); margin-bottom: 2px; display: flex; gap: 6px; align-items: center; }
+.bubble .who .bird { width: 34px; height: 26px; }
 .bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .md p { margin: 0 0 8px; white-space: pre-line; }
 .pill { display: inline-block; font-size: 12px; border-radius: 999px; padding: 1px 8px; background: var(--soft); }
@@ -532,7 +613,9 @@ label.check input { width: auto; }
 .dialog { background: var(--panel); border-radius: 12px; padding: 16px; width: min(380px, 90%); box-shadow: var(--shadow); }
 .dialog h2 { margin: 0 0 8px; font-size: 16px; }
 .dialog p { margin: 0; }
-.composer { border-top: 1px solid var(--line); padding: 12px; display: flex; gap: 8px; align-items: end; }
+.composer { border-top: 1px solid var(--line); padding: 12px; display: flex; gap: 8px; align-items: stretch; }
+.composer .mention { display: flex; }
+.composer .mention textarea { height: 100%; }
 textarea, input[type="text"], input[type="password"], select {
   width: 100%;
   border: 1px solid var(--line);

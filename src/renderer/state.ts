@@ -55,6 +55,8 @@ export type ChatSlice = {
   unseen: boolean;
   /** Latest turn prompt size. `null` means full: no report yet, a reset, or a summary. */
   contextTokens: number | null;
+  /** Bumps on every live context change, so an older history reload cannot overwrite it. */
+  contextSerial: number;
 };
 
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
@@ -98,6 +100,7 @@ export function emptySlice(): ChatSlice {
     pendingQuestionId: null,
     unseen: false,
     contextTokens: null,
+    contextSerial: 0,
   };
 }
 
@@ -281,7 +284,7 @@ export type Action =
       restored: boolean;
     }
   | { type: "send-failed"; repo: string; messages: Message[]; chatState: ChatStateName; banner: Banner }
-  | { type: "history"; repo: string; messages: Message[]; contextTokens: number | null }
+  | { type: "history"; repo: string; messages: Message[]; contextTokens: number | null; contextSerial: number }
   | { type: "instructions-pending"; repo: string; pending: boolean }
   | { type: "dismiss-banner"; repo: string }
   | { type: "question-settled"; repo: string; questionId: string; answers: Answers | null; skipped: boolean }
@@ -478,6 +481,7 @@ export function reducer(state: AppState, action: Action): AppState {
         pendingQuestionId: null,
         unseen: false,
         contextTokens: null,
+        contextSerial: 0,
       };
       return placeSlice(state, action.repo, slice, { hasHistory: false });
     }
@@ -524,11 +528,12 @@ export function reducer(state: AppState, action: Action): AppState {
       const slice = state.chats[action.repo] ?? emptySlice();
       if (slice.activeRunId !== null && slice.sealedRunId !== slice.activeRunId) return state;
       const items = toItems(action.messages, slice.pendingQuestionId);
+      const contextMoved = slice.contextSerial !== action.contextSerial;
       return withSlice(state, action.repo, () => ({
         ...slice,
         items,
         lastUserText: lastUserText(items) ?? slice.lastUserText,
-        contextTokens: action.contextTokens,
+        contextTokens: contextMoved ? slice.contextTokens : action.contextTokens,
       }));
     }
     case "instructions-pending":
@@ -607,7 +612,7 @@ function applyEvent(state: ChatSlice, event: FlowEvent): ChatSlice {
   }
   if (event.type === "chat.context") {
     if (state.contextTokens === event.inputTokens) return state;
-    return { ...state, contextTokens: event.inputTokens };
+    return { ...state, contextTokens: event.inputTokens, contextSerial: state.contextSerial + 1 };
   }
   if (event.type === "question.asked") {
     if (state.sealedRunId === event.runId) return state;
@@ -912,6 +917,7 @@ function loadedSlice(
     pendingQuestionId,
     banner: folderMissing ? folderBanner() : null,
     contextTokens,
+    contextSerial: 0,
   };
 }
 

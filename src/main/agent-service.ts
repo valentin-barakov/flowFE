@@ -10,6 +10,7 @@ import {
   type Run,
   type SDKCustomTool,
   type SDKJsonValue,
+  type InteractionUpdate,
   type SDKMessage,
   type SendOptions,
 } from "@cursor/sdk";
@@ -54,7 +55,8 @@ export type AgentStreamEvent =
     }
   | { type: "done"; stopReason: "end" | "stopped" }
   | { type: "error"; code: "auth" | "agent_error"; message: string; retryable: boolean }
-  | { type: "usage"; inputTokens: number }
+  | { type: "usage"; inputTokens: number; calls?: number }
+  | { type: "usage-delta"; tokens: number }
   | { type: "contextReset" };
 
 type EnsureInput = {
@@ -175,6 +177,8 @@ export function createAgentService(hooks: { ask: AskUser }): AgentService {
         local: { customTools: questionTools(hooks.ask) },
         // The run stream drops nested task updates. onDelta is how the card learns what the subagent is doing.
         onDelta: ({ update }) => {
+          const usage = contextUpdate(update);
+          if (usage) input.onEvent(usage);
           const next = taskActivity(update, current.cwd);
           if (next === null || finished.has(next.callId)) return;
           const previous = activities.get(next.callId);
@@ -382,6 +386,14 @@ async function resumeWithTimeout(agentId: string, options: AgentOptions, ms: num
   });
 }
 
+const DEBUG_STARTED = Date.now();
+
+/** Set FLOW_DEBUG_CONTEXT=1 to print every raw context reading while the glass is being tuned. */
+export function debugContext(label: string, detail: Record<string, unknown>): void {
+  if (process.env.FLOW_DEBUG_CONTEXT !== "1") return;
+  console.log(`[context +${Date.now() - DEBUG_STARTED}ms] ${label}`, JSON.stringify(detail));
+}
+
 async function consume(
   run: Run,
   secret: string,
@@ -391,11 +403,21 @@ async function consume(
   finished: Set<string>,
 ): Promise<void> {
   let accumulated = "";
+  let thinkingCalls = 0;
+  const toolCalls = new Set<string>();
   try {
     for await (const message of run.stream()) {
+      if (message.type === "thinking" && typeof message.thinking_duration_ms === "number") thinkingCalls += 1;
+      if (message.type === "tool_call") toolCalls.add(message.call_id);
+      traceStream(message, thinkingCalls, toolCalls.size);
       emitMessage(message, accumulated, cwd, (next, event) => {
         accumulated = next;
         if (event?.type === "tool" && isTask(event.name) && event.status !== "running") finished.add(event.toolCallId);
+        if (event?.type === "usage") {
+          const calls = modelCallCount(thinkingCalls, toolCalls.size);
+          onEvent(calls > 1 ? { ...event, calls } : event);
+          return;
+        }
         if (event) onEvent(event);
       }, activities);
     }
@@ -422,6 +444,43 @@ async function consume(
     const failure = translate(error, secret);
     onEvent({ type: "error", code: failure.code, message: failure.message, retryable: failure.retryable });
   }
+}
+
+/** Debug only: the order of model-call signals in the run stream, and the raw usage message. */
+function traceStream(message: SDKMessage, thinkingCalls: number, toolCalls: number): void {
+  if (process.env.FLOW_DEBUG_CONTEXT !== "1") return;
+  if (message.type === "usage") {
+    debugContext("usage (run stream)", { usage: message.usage, thinkingCalls, toolCalls });
+    return;
+  }
+  if (message.type === "thinking") {
+    debugContext("thinking", { durationMs: message.thinking_duration_ms ?? null, thinkingCalls });
+    return;
+  }
+  if (message.type === "tool_call") {
+    debugContext("tool_call", { name: message.name, status: message.status, id: message.call_id.slice(-6), toolCalls });
+  }
+}
+
+/**
+ * Model calls behind one reply's usage total. Each completed thinking message is one call,
+ * and tools in one call run in parallel, so tool calls alone overcount. A model that sends no
+ * thinking message falls back to tool calls + 1, which is exact only for one tool at a time.
+ * Overcounting makes the average smaller, so the glass can read a little fuller, never a sum read as one prompt.
+ */
+export function modelCallCount(thinkingCalls: number, toolCalls: number): number {
+  return thinkingCalls > 0 ? thinkingCalls : toolCalls + 1;
+}
+
+/**
+ * Token chunks from `send({ onDelta })`. The prompt size is not read here: `turn-ended`
+ * carries the sum of every model call in the reply with no call count, so only the
+ * run stream's `usage` message (which `consume` pairs with a call count) sets the prompt.
+ */
+export function contextUpdate(update: InteractionUpdate): AgentStreamEvent | null {
+  if (update.type !== "token-delta") return null;
+  if (!Number.isFinite(update.tokens) || update.tokens <= 0) return null;
+  return { type: "usage-delta", tokens: Math.floor(update.tokens) };
 }
 
 export function emitMessage(

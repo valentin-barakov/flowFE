@@ -1,6 +1,14 @@
 // One chat state, one run. The renderer mirrors this; it does not decide it.
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
+import {
+  applyPrompt,
+  applyTokenDelta,
+  meterFrom,
+  meterTokens,
+  remainingPercent,
+  type ContextMeter,
+} from "../shared/context.js";
 import { busyRepoMessage, type Answers, type ChatStateName, type FlowEvent, type Message, type PendingQuestion } from "../shared/ipc.js";
 import { mergeSubagent } from "../shared/task.js";
 import {
@@ -13,7 +21,7 @@ import {
   type AskRequest,
   type Question,
 } from "../shared/questions.js";
-import { AgentCallError, Cancelled, type AgentService, type AgentStreamEvent } from "./agent-service.js";
+import { AgentCallError, Cancelled, debugContext, type AgentService, type AgentStreamEvent } from "./agent-service.js";
 import { buildPrompt, selectSeed } from "./prompt.js";
 import type { RulesSkills } from "./rules-skills-service.js";
 import type { ChatFile, SettingsStore } from "./settings-store.js";
@@ -49,6 +57,12 @@ type RunRecord = {
   text: string;
   /** Length of `text` when each tool call first appeared, keyed by tool call id. */
   toolOffsets: Map<string, number>;
+  /** Prompt size plus tokens streamed since that prompt. */
+  meter: ContextMeter;
+  /** Last count written to the chat file. */
+  persisted: number | null;
+  /** Last percent sent to the glass, so token chunks only repaint when it changes. */
+  shownPercent: number;
 };
 
 /** `FlowEvent` already requires `repo`. Call sites build the rest; the session wrapper sets it. */
@@ -172,6 +186,9 @@ export function createRepoSession(options: {
       abandoned: false,
       text: "",
       toolOffsets: new Map(),
+      meter: meterFrom(prior.contextTokens),
+      persisted: prior.contextTokens,
+      shownPercent: remainingPercent(prior.contextTokens),
     };
     state = "streaming";
     emitState();
@@ -352,11 +369,26 @@ export function createRepoSession(options: {
       return;
     }
     if (event.type === "usage") {
-      saveContext(current, event.inputTokens);
+      if (run === null || run.generation !== current || run.settled) return;
+      const before = run.meter;
+      run.meter = applyPrompt(run.meter, event.inputTokens, event.calls ?? 1);
+      debugContext("usage", { inputTokens: event.inputTokens, calls: event.calls ?? 1, before, after: run.meter });
+      publishContext(current, true);
+      return;
+    }
+    if (event.type === "usage-delta") {
+      if (run === null || run.generation !== current || run.settled) return;
+      const next = applyTokenDelta(run.meter, event.tokens);
+      debugContext("usage-delta", { tokens: event.tokens, before: run.meter, after: next });
+      if (next === run.meter) return;
+      run.meter = next;
+      publishContext(current, false);
       return;
     }
     if (event.type === "contextReset") {
-      saveContext(current, null);
+      if (run === null || run.generation !== current || run.settled) return;
+      run.meter = meterFrom(null);
+      publishContext(current, true);
       return;
     }
     if (event.type === "error" || event.type === "done") {
@@ -411,6 +443,22 @@ export function createRepoSession(options: {
     store.writeChat(repoPath, keepChat(chat, { messages }));
   }
 
+  function publishContext(current: number, persist: boolean): void {
+    if (run === null || run.generation !== current || run.settled) return;
+    const inputTokens = meterTokens(run.meter);
+    const percent = remainingPercent(inputTokens);
+    if (!persist || inputTokens === run.persisted) {
+      if (percent === run.shownPercent) return;
+      run.shownPercent = percent;
+      if (repoGone()) return;
+      emit({ type: "chat.context", runId: run.id, inputTokens });
+      return;
+    }
+    run.persisted = inputTokens;
+    run.shownPercent = percent;
+    saveContext(current, inputTokens);
+  }
+
   function saveContext(current: number, inputTokens: number | null): void {
     if (run === null || run.generation !== current || run.settled) return;
     if (repoGone()) return;
@@ -430,7 +478,11 @@ export function createRepoSession(options: {
         const status = kind === "end" ? "done" : kind === "stopped" ? "stopped" : "error";
         return { id: message.id, role: "agent", text: currentRun.text, at: message.at, status };
       });
-      store.writeChat(repoPath, keepChat(chat, { messages }));
+      // A stopped or failed reply never gets a usage report. Keep the live estimate so the history reload does not refill the glass.
+      const estimate = meterTokens(currentRun.meter);
+      const keepEstimate = estimate !== null && estimate !== currentRun.persisted;
+      store.writeChat(repoPath, keepChat(chat, keepEstimate ? { messages, contextTokens: estimate } : { messages }));
+      if (keepEstimate) currentRun.persisted = estimate;
     }
     if (kind === "error" && failure) {
       emit({

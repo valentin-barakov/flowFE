@@ -2,11 +2,20 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/context-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CONTEXT_WINDOW_TOKENS, remainingFraction, remainingPercent } from "../src/shared/context.ts";
+import {
+  BASELINE_PROMPT_TOKENS,
+  CONTEXT_WINDOW_TOKENS,
+  applyPrompt,
+  applyTokenDelta,
+  meterFrom,
+  meterTokens,
+  remainingFraction,
+  remainingPercent,
+} from "../src/shared/context.ts";
 import { isAgentIdOnly } from "../src/main/settings-store.ts";
 import { emptySlice, initialState, reducer, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 import type { ChatStateName, RepoListItem } from "../src/shared/ipc.ts";
-import { emitMessage, type AgentStreamEvent } from "../src/main/agent-service.ts";
+import { contextUpdate, emitMessage, modelCallCount, type AgentStreamEvent } from "../src/main/agent-service.ts";
 
 function repoRow(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return { name, state, pendingQuestion: state === "awaitingAnswer", hasHistory };
@@ -100,8 +109,143 @@ test("reset-chat fills the glass", () => {
 
 test("history copies the saved count", () => {
   const start = appState({ web: chatSlice({ contextTokens: null }) });
-  const next = reducer(start, { type: "history", repo: "web", messages: [], contextTokens: 25_000 });
+  const next = reducer(start, { type: "history", repo: "web", messages: [], contextTokens: 25_000, contextSerial: 0 });
   assert.equal(next.chats.web?.contextTokens, 25_000);
+});
+
+test("a live context change wins over a history reload that started earlier", () => {
+  const start = appState({ web: chatSlice({ contextTokens: 47_612, contextSerial: 2 }) });
+  const next = reducer(start, {
+    type: "history",
+    repo: "web",
+    messages: [],
+    contextTokens: 250_000,
+    contextSerial: 1,
+  });
+  assert.equal(next.chats.web?.contextTokens, 47_612);
+  assert.equal(next.chats.web?.contextSerial, 2);
+});
+
+test("chat.context bumps the serial the history reload has to match", () => {
+  const start = appState({ web: chatSlice({ contextTokens: null, contextSerial: 0 }) });
+  const next = reducer(start, {
+    type: "event",
+    event: { type: "chat.context", repo: "web", runId: "run-1", inputTokens: 47_612 },
+  });
+  assert.equal(next.chats.web?.contextSerial, 1);
+});
+
+test("every token chunk is added, so a bigger chunk never wipes what streamed before", () => {
+  const started = meterFrom(40_000);
+  const one = applyTokenDelta(started, 10);
+  const two = applyTokenDelta(one, 10);
+  const bigger = applyTokenDelta(two, 80);
+  assert.equal(meterTokens(one), 40_010);
+  assert.equal(meterTokens(two), 40_020);
+  assert.equal(meterTokens(bigger), 40_100);
+});
+
+test("the chunks of a real tool-heavy reply only ever raise the glass", () => {
+  // Sizes copied from a logged run: words, tool arguments, then big tool results.
+  const chunks = [2, 3, 1, 1, 1, 2, 1, 2, 2, 1, 5, 10, 53, 290, 17, 22, 2606, 2, 1, 3, 1, 1, 2, 987, 1453, 3, 6, 3, 62, 56];
+  let meter = meterFrom(null);
+  let last = 0;
+  for (const chunk of chunks) {
+    meter = applyTokenDelta(meter, chunk);
+    const now = meterTokens(meter) ?? 0;
+    assert.ok(now > last, `level fell at chunk ${chunk}`);
+    last = now;
+  }
+  assert.equal(meter.streamed, chunks.reduce((sum, value) => sum + value, 0));
+});
+
+test("a chat with no saved prompt starts from the baseline once tokens stream", () => {
+  assert.equal(meterTokens(meterFrom(null)), null);
+  assert.equal(remainingPercent(meterTokens(meterFrom(null))), 100);
+  const started = applyTokenDelta(meterFrom(null), 2);
+  assert.equal(meterTokens(started), BASELINE_PROMPT_TOKENS + 2);
+  assert.equal(remainingPercent(meterTokens(started)), 92);
+  assert.equal(meterTokens(applyTokenDelta(meterFrom(50_000), 2)), 50_002);
+});
+
+test("a summed turn total does not empty a glass that still has room", () => {
+  const live = applyTokenDelta(meterFrom(47_612), 2_000);
+  const kept = applyPrompt(live, 250_000);
+  assert.equal(meterTokens(kept), 49_612);
+  const fresh = applyPrompt(meterFrom(null), 250_000);
+  assert.equal(meterTokens(fresh), null);
+  const real = applyPrompt(meterFrom(null), 47_612);
+  assert.equal(meterTokens(real), 47_612);
+});
+
+test("a multi-call total is the average prompt, so a long reply moves the glass", () => {
+  const stuck = applyPrompt(meterFrom(47_612), 394_019, 7);
+  assert.equal(meterTokens(stuck), 56_288);
+  assert.equal(remainingPercent(meterTokens(stuck)), 72);
+  const later = applyPrompt(stuck, 2_475_706, 19);
+  assert.equal(meterTokens(later), 130_300);
+  assert.equal(remainingPercent(meterTokens(later)), 35);
+});
+
+test("a multi-call total that still cannot be a prompt keeps the current level", () => {
+  const kept = applyPrompt(meterFrom(47_612), 2_475_706, 2);
+  assert.equal(meterTokens(kept), 47_612);
+});
+
+test("a prompt that really fills the window still empties the glass", () => {
+  const full = applyPrompt(meterFrom(150_000), 210_000);
+  assert.equal(meterTokens(full), 210_000);
+  assert.equal(remainingPercent(meterTokens(full)), 0);
+});
+
+test("a zero or tiny report does not refill the glass mid-reply", () => {
+  const streaming = applyTokenDelta(meterFrom(null), 5_000);
+  const level = BASELINE_PROMPT_TOKENS + 5_000;
+  assert.equal(meterTokens(applyPrompt(streaming, 0)), level);
+  assert.equal(meterTokens(applyPrompt(streaming, 300)), level);
+  assert.equal(meterTokens(applyPrompt(streaming, 16_800)), 16_800);
+});
+
+test("a multi-call average never lowers the level, it can only raise it", () => {
+  const live = applyTokenDelta(meterFrom(null), 20_000);
+  assert.equal(meterTokens(live), BASELINE_PROMPT_TOKENS + 20_000);
+  const lowerBound = applyPrompt(live, 170_382, 16);
+  assert.equal(meterTokens(lowerBound), BASELINE_PROMPT_TOKENS + 20_000);
+  const higher = applyPrompt(live, 900_000, 16);
+  assert.equal(meterTokens(higher), 56_250);
+});
+
+test("a multi-call reply is never read as one prompt", () => {
+  const reply = applyPrompt(meterFrom(null), 170_382, modelCallCount(0, 15));
+  assert.equal(meterTokens(reply), 10_648);
+  assert.equal(modelCallCount(0, 0), 1);
+  assert.equal(modelCallCount(3, 1), 3);
+  assert.equal(modelCallCount(0, 15), 16);
+  assert.equal(modelCallCount(9, 20), 9);
+});
+
+test("only a completed summary empties the meter on purpose", () => {
+  const grown = applyTokenDelta(applyPrompt(meterFrom(null), 16_500), 2_000);
+  assert.equal(meterTokens(grown), 18_500);
+  assert.equal(meterTokens(meterFrom(null)), null);
+});
+
+test("the first reading of a reply may be lower than the saved level", () => {
+  const reseeded = applyPrompt(meterFrom(120_000), 20_000);
+  assert.equal(meterTokens(reseeded), 20_000);
+});
+
+test("only token chunks come from the live update, the prompt comes from the run stream", () => {
+  assert.deepEqual(contextUpdate({ type: "token-delta", tokens: 12.8 }), { type: "usage-delta", tokens: 12 });
+  assert.equal(contextUpdate({ type: "token-delta", tokens: 0 }), null);
+  assert.equal(
+    contextUpdate({
+      type: "turn-ended",
+      usage: { inputTokens: 170_382, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }),
+    null,
+  );
+  assert.equal(contextUpdate({ type: "turn-ended" }), null);
 });
 
 function taken(message: Parameters<typeof emitMessage>[0]): AgentStreamEvent[] {

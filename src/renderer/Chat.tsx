@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentMode, Answers, ChatStateName, Theme } from "../shared/ipc.js";
 import { BeerGlass } from "./BeerGlass.js";
 import { Bot } from "./Bot.js";
+import { FlyingBird } from "./FlyingBird.js";
 import type { ChatFruit } from "./fruits.js";
 import { Markdown } from "./Markdown.js";
 import { PlanCard } from "./PlanCard.js";
@@ -346,6 +347,7 @@ function BlockView({
                 {status}
               </span>
             )}
+            {status === "streaming" ? <FlyingBird flying /> : null}
           </div>
         ) : null}
         {empty ? (

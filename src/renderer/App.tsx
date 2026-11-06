@@ -260,6 +260,7 @@ export function App() {
   }
 
   async function reloadHistory(repo: string, token: number | undefined): Promise<void> {
+    const contextSerial = stateRef.current.chats[repo]?.contextSerial ?? 0;
     const history = await window.flow.invoke("flow:chat.history", { repo });
     if (loadTokens.current.get(repo) !== token) return;
     if (history.ok) {
@@ -268,6 +269,7 @@ export function App() {
         repo,
         messages: history.value.messages,
         contextTokens: history.value.contextTokens,
+        contextSerial,
       });
     }
   }
