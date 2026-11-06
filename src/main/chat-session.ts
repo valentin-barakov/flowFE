@@ -16,7 +16,7 @@ import {
 import { AgentCallError, Cancelled, type AgentService, type AgentStreamEvent } from "./agent-service.js";
 import { buildPrompt, selectSeed } from "./prompt.js";
 import type { RulesSkills } from "./rules-skills-service.js";
-import type { SettingsStore } from "./settings-store.js";
+import type { ChatFile, SettingsStore } from "./settings-store.js";
 
 export class SessionError extends Error {
   readonly code: "not_ready" | "conflict" | "auth" | "agent_error" | "io_error" | "not_found" | "invalid_input";
@@ -64,7 +64,7 @@ export type RepoSession = {
   ask(request: AskRequest): Promise<string>;
   answer(questionId: string, answers: Answers): void;
   skip(questionId: string): void;
-  history(): { messages: Message[] };
+  history(): { messages: Message[]; contextTokens: number | null };
   state(): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion };
   dispose(): Promise<void>;
   shutdown(): Promise<void>;
@@ -104,7 +104,7 @@ export function createRepoSession(options: {
     closePending();
     await agents.dispose();
     try {
-      store.writeChat(repoPath, { agentId: null, messages: [] });
+      store.writeChat(repoPath, { agentId: null, messages: [], contextTokens: null });
     } catch (error) {
       throw new SessionError("io_error", errorText(error), false);
     }
@@ -112,8 +112,9 @@ export function createRepoSession(options: {
     emitState();
   }
 
-  function history(): { messages: Message[] } {
-    return { messages: store.readChat(repoPath).messages };
+  function history(): { messages: Message[]; contextTokens: number | null } {
+    const chat = store.readChat(repoPath);
+    return { messages: chat.messages, contextTokens: chat.contextTokens };
   }
 
   function instructionsPending(): boolean {
@@ -160,7 +161,7 @@ export function createRepoSession(options: {
     const now = new Date().toISOString();
     const userMessage: Message = { id: randomUUID(), role: "user", text, at: now };
     const agentMessage: Message = { id: randomUUID(), role: "agent", text: "", at: now, status: "interrupted" };
-    store.writeChat(repoPath, { agentId: prior.agentId, messages: [...prior.messages, userMessage, agentMessage] });
+    store.writeChat(repoPath, keepChat(prior, { messages: [...prior.messages, userMessage, agentMessage] }));
 
     const nextGeneration = ++generation;
     run = {
@@ -188,7 +189,7 @@ export function createRepoSession(options: {
       if (isStale(nextGeneration)) return { ...ids, restored: false };
       if (ensured.agentId !== prior.agentId) {
         const latest = store.readChat(repoPath);
-        store.writeChat(repoPath, { agentId: ensured.agentId, messages: latest.messages });
+        store.writeChat(repoPath, keepChat(latest, { agentId: ensured.agentId }));
       }
       if (fresh) files.clearDirty(repoPath, seenInstructions);
       const prompt = buildPrompt(text, fresh || ensured.restored ? seed : null);
@@ -247,7 +248,7 @@ export function createRepoSession(options: {
     };
     try {
       const chat = store.readChat(repoPath);
-      store.writeChat(repoPath, { agentId: chat.agentId, messages: insertBefore(chat.messages, currentRun.agentMessageId, message) });
+      store.writeChat(repoPath, keepChat(chat, { messages: insertBefore(chat.messages, currentRun.agentMessageId, message) }));
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error("The question could not be saved"));
     }
@@ -301,7 +302,7 @@ export function createRepoSession(options: {
         return patch(message);
       });
       try {
-        store.writeChat(repoPath, { agentId: chat.agentId, messages });
+        store.writeChat(repoPath, keepChat(chat, { messages }));
       } catch (error) {
         throw new SessionError("io_error", errorText(error), false);
       }
@@ -348,6 +349,14 @@ export function createRepoSession(options: {
         ...(event.subagent !== undefined ? { subagent: event.subagent } : {}),
       });
       if (event.status !== "running") persistTool(current, event, offset);
+      return;
+    }
+    if (event.type === "usage") {
+      saveContext(current, event.inputTokens);
+      return;
+    }
+    if (event.type === "contextReset") {
+      saveContext(current, null);
       return;
     }
     if (event.type === "error" || event.type === "done") {
@@ -399,7 +408,15 @@ export function createRepoSession(options: {
           at: new Date().toISOString(),
           ...saved,
         });
-    store.writeChat(repoPath, { agentId: chat.agentId, messages });
+    store.writeChat(repoPath, keepChat(chat, { messages }));
+  }
+
+  function saveContext(current: number, inputTokens: number | null): void {
+    if (run === null || run.generation !== current || run.settled) return;
+    if (repoGone()) return;
+    const chat = store.readChat(repoPath);
+    store.writeChat(repoPath, keepChat(chat, { contextTokens: inputTokens }));
+    emit({ type: "chat.context", runId: run.id, inputTokens });
   }
 
   function settle(current: number, kind: "end" | "stopped" | "error", failure?: SessionError): void {
@@ -413,7 +430,7 @@ export function createRepoSession(options: {
         const status = kind === "end" ? "done" : kind === "stopped" ? "stopped" : "error";
         return { id: message.id, role: "agent", text: currentRun.text, at: message.at, status };
       });
-      store.writeChat(repoPath, { agentId: chat.agentId, messages });
+      store.writeChat(repoPath, keepChat(chat, { messages }));
     }
     if (kind === "error" && failure) {
       emit({
@@ -512,4 +529,15 @@ function asSessionError(error: unknown): SessionError {
 function errorText(error: unknown): string {
   if (error instanceof Error && error.message.trim() !== "") return error.message.slice(0, 400);
   return "Something went wrong";
+}
+
+function keepChat(
+  chat: ChatFile,
+  patch: { agentId?: string | null; messages?: Message[]; contextTokens?: number | null },
+): ChatFile {
+  return {
+    agentId: patch.agentId !== undefined ? patch.agentId : chat.agentId,
+    messages: patch.messages !== undefined ? patch.messages : chat.messages,
+    contextTokens: patch.contextTokens !== undefined ? patch.contextTokens : chat.contextTokens,
+  };
 }

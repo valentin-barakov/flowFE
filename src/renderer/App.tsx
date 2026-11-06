@@ -183,6 +183,7 @@ export function App() {
           view: { kind: "repo", repo },
           repo,
           messages: history.ok ? history.value.messages : [],
+          contextTokens: history.ok ? history.value.contextTokens : null,
           chatState: chat.ok ? chat.value.state : "needsSetup",
           ...(chat.ok && chat.value.runId ? { runId: chat.value.runId } : {}),
           instructionsPending: chat.ok ? chat.value.instructionsPending : false,
@@ -261,7 +262,14 @@ export function App() {
   async function reloadHistory(repo: string, token: number | undefined): Promise<void> {
     const history = await window.flow.invoke("flow:chat.history", { repo });
     if (loadTokens.current.get(repo) !== token) return;
-    if (history.ok) dispatch({ type: "history", repo, messages: history.value.messages });
+    if (history.ok) {
+      dispatch({
+        type: "history",
+        repo,
+        messages: history.value.messages,
+        contextTokens: history.value.contextTokens,
+      });
+    }
   }
 
   function currentRepo(): string | null {
@@ -313,6 +321,7 @@ export function App() {
       type: "repo-loaded",
       repo,
       messages: history.value.messages,
+      contextTokens: history.value.contextTokens,
       chatState: chat.value.state,
       ...(chat.value.runId ? { runId: chat.value.runId } : {}),
       instructionsPending: chat.value.instructionsPending,
@@ -641,6 +650,7 @@ export function App() {
         onAnswer={answer}
         onSkip={skip}
         fruit={fruitFor(repoName)}
+        contextTokens={slice.contextTokens}
       />
     );
   }

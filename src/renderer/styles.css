@@ -267,6 +267,47 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .thread-head .titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .thread-head .spacer { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .model-picker { width: 9.5rem; max-width: 40vw; padding: 6px 8px; }
+.beer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.beer-glass {
+  width: 56px;
+  height: 45px;
+  overflow: visible;
+}
+.beer-body {
+  fill: color-mix(in srgb, var(--panel) 35%, transparent);
+  stroke: var(--ink);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.beer-handle {
+  fill: none;
+  stroke: var(--ink);
+  stroke-linecap: round;
+  stroke-width: 3.4;
+}
+.beer-liquid {
+  fill: var(--mango);
+  transition: y 0.45s ease, height 0.45s ease;
+}
+.beer-foam ellipse,
+.beer-foam circle {
+  fill: #fff6e8;
+  stroke: none;
+}
+.beer-foam ellipse { transition: cy 0.45s ease; }
+.beer-foam circle { transition: cy 0.45s ease; }
+.beer-percent {
+  font-size: 15px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 2.6rem;
+}
 .meta { color: var(--muted); font-size: 12px; }
 .titles .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48vw; }
 .thread {

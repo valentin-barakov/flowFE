@@ -77,24 +77,24 @@ sequenceDiagram
 ## Current State Analysis
 
 **✅ Exists**
-- `SDKUsageMessage` (`type: "usage"`, `usage.inputTokens`) and `SDKSummaryMessage` (`type: "summary"`, `status`) on `@cursor/sdk` 1.2.0. `emitMessage` in `src/main/agent-service.ts` currently returns without an event for every message that is not `assistant` or `tool_call`.
+- `remainingFraction` / `remainingPercent` and `CONTEXT_WINDOW_TOKENS`. ✅ COMPLETED in Step 1.
+- `contextTokens` on the chat file, on `flow:chat.history`, and the `chat.context` event. ✅ COMPLETED in Step 2.
+- `SDKUsageMessage` (`type: "usage"`, `usage.inputTokens`) and `SDKSummaryMessage` (`type: "summary"`, `status`) on `@cursor/sdk` 1.2.0. `emitMessage` maps `usage` to a floored `usage` event and a completed `summary` to `contextReset`.
 - Per-repo chat files in `src/main/settings-store.ts` (`ChatFile`: `agentId`, `messages`). `readJson` quarantines a file whose schema fails. `isAgentIdOnly` treats a two-key `{ agentId, messages: [] }` file as not history.
 - `flow:chat.history` returns `{ messages }` (`src/shared/ipc.ts`). Events are `chat.state`, `chat.delta`, `chat.tool`, `chat.done`, `chat.error`, `question.asked`, `question.closed`. The preload already parses `EventSchema` and needs no new channel.
 - `applyEvent` in `src/renderer/state.ts` handles those events. Anything left over is rendered as `chat.error` (`event.code`). A new event type has to be handled or `npm run typecheck` fails.
 - The chat header is the `thread-head` block in `src/renderer/Chat.tsx`. Styles live in `src/renderer/styles.css`.
 - Check scripts use `node:test` and, when they import app files with `.js` specifiers, `scripts/repos-check-resolve.mjs`.
-
-**❌ Missing Components**
-- `remainingFraction` / `remainingPercent` and `CONTEXT_WINDOW_TOKENS` (Step 1).
-- `contextTokens` on the chat file, on `flow:chat.history`, and the `chat.context` event (Step 2).
-- Preserving `contextTokens` on every `writeChat`, and returning it from history (Step 3).
-- Mapping SDK `usage` and completed `summary` onto stream events (Step 4).
-- Saving those events and emitting `chat.context` (Step 5).
-- `BeerGlass` in the header (Step 6).
+- Preserving `contextTokens` on every `writeChat`, and returning it from history. ✅ COMPLETED in Step 3.
+- Mapping SDK `usage` and completed `summary` onto stream events. ✅ COMPLETED in Step 4.
+- Saving `usage` and `contextReset` and emitting `chat.context`. ✅ COMPLETED in Step 5.
+- `BeerGlass` in the chat header. ✅ COMPLETED in Step 6.
 
 ## Implementation Steps
 
-### Step 1: Remaining fraction
+### ✅ Step 1: Remaining fraction
+
+Landed: `src/shared/context.ts` (`CONTEXT_WINDOW_TOKENS`, `remainingFraction`, `remainingPercent`), `scripts/context-check.ts` (fraction tests), and `check:context` in `package.json`.
 - **Files:** `src/shared/context.ts`, `scripts/context-check.ts`, `package.json`
 - **Change:** Add the pure window math the glass and the checks share. 200 000 tokens is the whole window. `null`, `0`, and any non-finite or negative count mean the window is still full. A count at or past the window means nothing remains.
 
@@ -165,7 +165,9 @@ test("a negative or non-finite count stays full", () => {
 
 The resolver is unused in this step. Step 2 imports app files that use `.js` specifiers, and this script line is already ready for that.
 
-### Step 2: Contract, chat file, and reducer
+### ✅ Step 2: Contract, chat file, and reducer
+
+Landed: `contextTokens` on `ChatFile` (exported) and `flow:chat.history`, `chat.context` on `EventSchema`, the reducer slice (`boot`, `repo-loaded`, `history`, `reset-chat`, `applyEvent` before the sealed-run check), and `App` copies the history field. `scripts/context-check.ts` covers `isAgentIdOnly` and those reducer cases.
 - **Files:** `src/shared/ipc.ts`, `src/main/settings-store.ts`, `src/renderer/state.ts`, `src/renderer/App.tsx`, `scripts/context-check.ts`
 - **Change:** `flow:chat.history` returns `contextTokens`. A new `chat.context` event carries the same number or `null`. The chat file stores it. A missing, negative, fractional, or non-number value becomes `null` without failing the whole file, so `readJson` does not quarantine the transcript. The reducer keeps the number on the slice. `chat.context` is handled before the sealed-run check. If it fell through, `applyEvent` would read `event.code` and draw an error banner. `App` copies the history field into `boot`, `repo-loaded`, and `history`. `reset-chat` sets the slice back to `null`.
 
@@ -446,7 +448,9 @@ test("history copies the saved count", () => {
 
 `scripts/tool-summary-check.ts` is unchanged. It only feeds `tool_call` messages to `emitMessage`.
 
-### Step 3: Keep the count on every chat write
+### ✅ Step 3: Keep the count on every chat write
+
+Landed: `keepChat` in `src/main/chat-session.ts` copies fields a caller does not set, including `contextTokens`, on the send, ensure, ask, finish, persistTool, and settle writes. Reset in `chat-session.ts` and the no-session reset in `session-manager.ts` write `contextTokens: null`. Both `history()` functions return `{ messages, contextTokens }`.
 - **Files:** `src/main/chat-session.ts`, `src/main/session-manager.ts`
 - **Change:** Every `writeChat` must include `contextTokens`, or the next save drops it and the glass jumps back to full. `keepChat` copies the fields a caller does not set. Reset writes `null`. History returns the stored count. This step does not emit events yet. Until Step 5 the stored value stays `null` except on files that already have one.
 
@@ -531,7 +535,10 @@ function keepChat(
 
 No new check in this step. The disk writes are the same shape `isAgentIdOnly` already covers, and `flow:chat.history` is parsed by the existing IPC output check once `history()` returns `contextTokens`. A live round trip needs the Electron app (Testing Checklist).
 
-### Step 4: Map SDK usage and summary
+### ✅ Step 4: Map SDK usage and summary
+
+Landed: `AgentStreamEvent` gained `usage` and `contextReset`. `emitMessage` floors a non-negative `usage.inputTokens` and emits `contextReset` only for `summary` with `status: "completed"`. `scripts/context-check.ts` covers those three cases. `handleStream` still ignores both events.
+Comment fix: the `scripts/context-check.ts` header no longer says later steps will add the reducer and stream checks.
 - **Files:** `src/main/agent-service.ts`, `scripts/context-check.ts`
 - **Change:** `emitMessage` understands `usage` and `summary`. A usable count is floored so the IPC integer schema accepts it. A completed summary, including `fallback: true`, emits `contextReset`. A summary that is still running or that failed emits nothing, so the glass stays where it was. `handleStream` ignores the new events until Step 5, which typechecks because those branches are not exhaustive.
 
@@ -623,7 +630,9 @@ test("a completed summary clears context, and a failed one does not", () => {
 });
 ```
 
-### Step 5: Save the count and emit chat.context
+### ✅ Step 5: Save the count and emit chat.context
+
+Landed: `saveContext` in `src/main/chat-session.ts` writes `contextTokens` and emits `chat.context` from `handleStream` on `usage` and `contextReset`.
 - **Files:** `src/main/chat-session.ts`
 - **Change:** On `usage` or `contextReset`, write the count and emit `chat.context` for the open run. This runs inside `handleStream` before `done`, while that run is still the active one. A sealed or stale generation does not write. A missing repo does not write and does not emit.
 
@@ -654,7 +663,9 @@ test("a completed summary clears context, and a failed one does not", () => {
 
 No separate check. The event shape is the reducer test from Step 2, and the SDK mapping is the `emitMessage` test from Step 4. Seeing a live glass move needs a real turn (Testing Checklist).
 
-### Step 6: Beer glass in the header
+### ✅ Step 6: Beer glass in the header
+
+Landed: `src/renderer/BeerGlass.tsx` draws the remaining fraction, styled in `styles.css`, and placed first in the header group from `Chat.tsx` with `contextTokens` passed from `App.tsx`.
 - **Files:** `src/renderer/BeerGlass.tsx`, `src/renderer/styles.css`, `src/renderer/Chat.tsx`, `src/renderer/App.tsx`
 - **Change:** Draw a pint glass whose liquid height is `remainingFraction`, labeled with `remainingPercent`. The percent is what remains. The liquid sits on the bottom and transitions when the count changes. Foam is a light fill in both themes, because `--panel` is dark in dark mode and would not read as foam. The glass is the first control in the header's right-hand group.
 
@@ -773,8 +784,9 @@ After
 
 The glass has no extra check script. `remainingFraction` is already checked, and the SVG is a direct mapping of that number. Look at it in the running app (Testing Checklist).
 
-### Step 7: Update Documentation (always the last step)
+### ✅ Step 7: Update Documentation (always the last step)
 
+Landed: `README.md`, `docs/README.md`, `docs/architecture.md`, `docs/ipc-contract.md`, and `docs/session-and-questions.md` now name the beer glass, `chat.context`, `contextTokens` on history and reset, and `check:context`.
 - **Files:** `README.md`, `docs/README.md`, `docs/architecture.md`, `docs/ipc-contract.md`, `docs/session-and-questions.md`
 - **Change:** Record the glass, the `chat.context` event, the history field, and `check:context`. The replacement text is in [Documentation Update](#documentation-update). Apply that section after Steps 1–6, then run `npm run typecheck` and `npm run check:context`.
 
@@ -810,24 +822,24 @@ The fenced replacements for this step are the blocks under [Documentation Update
 - [ ] Light and dark theme: the beer stays amber and the foam stays light
 
 ## Files to Modify
-- [ ] `src/shared/context.ts`
-- [ ] `src/shared/ipc.ts`
-- [ ] `src/main/settings-store.ts`
-- [ ] `src/main/agent-service.ts`
-- [ ] `src/main/chat-session.ts`
-- [ ] `src/main/session-manager.ts`
-- [ ] `src/renderer/state.ts`
-- [ ] `src/renderer/App.tsx`
-- [ ] `src/renderer/Chat.tsx`
-- [ ] `src/renderer/BeerGlass.tsx`
-- [ ] `src/renderer/styles.css`
-- [ ] `scripts/context-check.ts`
-- [ ] `package.json`
-- [ ] `README.md`
-- [ ] `docs/README.md`
-- [ ] `docs/architecture.md`
-- [ ] `docs/ipc-contract.md`
-- [ ] `docs/session-and-questions.md`
+- ✅ `src/shared/context.ts`
+- ✅ `src/shared/ipc.ts`
+- ✅ `src/main/settings-store.ts`
+- ✅ `src/main/agent-service.ts`
+- ✅ `src/main/chat-session.ts`
+- ✅ `src/main/session-manager.ts`
+- ✅ `src/renderer/state.ts`
+- ✅ `src/renderer/App.tsx`
+- ✅ `src/renderer/Chat.tsx`
+- ✅ `src/renderer/BeerGlass.tsx`
+- ✅ `src/renderer/styles.css`
+- ✅ `scripts/context-check.ts`
+- ✅ `package.json`
+- ✅ `README.md`
+- ✅ `docs/README.md`
+- ✅ `docs/architecture.md`
+- ✅ `docs/ipc-contract.md`
+- ✅ `docs/session-and-questions.md`
 
 ## Implementation Order
 1. Step 1
@@ -840,17 +852,19 @@ The fenced replacements for this step are the blocks under [Documentation Update
 
 ## Documentation Update
 
-### Step 7: Update Documentation (always the last step)
+### ✅ Step 7: Update Documentation (always the last step)
+
+Landed: the five rows below are applied.
 
 **Affected documents**
 
 | Document | What changes | Status |
 |----------|--------------|--------|
-| `docs/architecture.md` | Name the glass in the Chat bullet, and add `context.ts`, `BeerGlass.tsx`, and `context-check.ts` to the folder layout | todo |
-| `docs/ipc-contract.md` | `flow:chat.history` returns `contextTokens`. Document `chat.context`, including that it is applied after the run is sealed | todo |
-| `docs/session-and-questions.md` | Reset clears `contextTokens`. The stream diagram gains the usage event. The persistence paragraph says where the count is written | todo |
-| `README.md` | Add `npm run check:context` and one sentence on what it covers | todo |
-| `docs/README.md` | Add the glass to the status sentence and `check:context` to the check list | todo |
+| `docs/architecture.md` | Name the glass in the Chat bullet, and add `context.ts`, `BeerGlass.tsx`, and `context-check.ts` to the folder layout | done |
+| `docs/ipc-contract.md` | `flow:chat.history` returns `contextTokens`. Document `chat.context`, including that it is applied after the run is sealed | done |
+| `docs/session-and-questions.md` | Reset clears `contextTokens`. The stream diagram gains the usage event. The persistence paragraph says where the count is written | done |
+| `README.md` | Add `npm run check:context` and one sentence on what it covers | done |
+| `docs/README.md` | Add the glass to the status sentence and `check:context` to the check list | done |
 
 **Edits**
 

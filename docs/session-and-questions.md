@@ -30,7 +30,7 @@ stateDiagram-v2
 
 A command sent in the wrong state returns `not_ready` or `conflict`. Changing the folder, the model, the mode, or the key, and resetting the chat, return `conflict` while the state is `streaming`, `awaitingAnswer`, or `stopping`. `folder.pick` only opens the dialog; saving the chosen folder is what checks the state.
 
-**Reset chat** (`chat.reset` with `repo`) asks for confirmation, then disposes that repo's agent and writes `agentId: null` with an empty message list for that repo. The chat header and, when several repos are listed, Remove on the left menu both do this. Removing the repo that is on screen returns the window to New chat. A workspace with one repo stays on the empty thread. Other repos keep running. Rules and skills files are left as they are. A missing repo path returns `not_ready` with "That folder is missing." Saving a different workspace folder, saving a new key, or clearing the key disposes every repo agent and cancels every pending question, and is refused with `conflict` while any repo is `streaming`, `awaitingAnswer`, or `stopping`. Saving the model or the mode is refused the same way. Theme can still be saved. The mode on a send is the mode stored at the start of that send.
+**Reset chat** (`chat.reset` with `repo`) asks for confirmation, then disposes that repo's agent and writes `agentId: null`, an empty message list, and `contextTokens: null` for that repo. The chat header and, when several repos are listed, Remove on the left menu both do this. Removing the repo that is on screen returns the window to New chat. A workspace with one repo stays on the empty thread. Other repos keep running. Rules and skills files are left as they are. A missing repo path returns `not_ready` with "That folder is missing." Saving a different workspace folder, saving a new key, or clearing the key disposes every repo agent and cancels every pending question, and is refused with `conflict` while any repo is `streaming`, `awaitingAnswer`, or `stopping`. Saving the model or the mode is refused the same way. Theme can still be saved. The mode on a send is the mode stored at the start of that send.
 
 ## Several repos
 
@@ -52,16 +52,16 @@ sequenceDiagram
     M-->>R: result {runId, userMessageId, agentMessageId, restored}
     loop stream
         S-->>A: SDK message
-        A-->>M: delta or tool event
-        M-->>R: chat.delta / chat.tool
+        A-->>M: delta, tool, usage, or contextReset
+        M-->>R: chat.delta / chat.tool / chat.context
     end
     S-->>A: finished
     A-->>M: done
-    M->>M: persist agent message, state = ready
+    M->>M: persist agent message and contextTokens, state = ready
     M-->>R: chat.done, chat.state
 ```
 
-Messages are persisted when they complete, not on every delta, with one exception: the agent message is written once at the start with `status: "interrupted"` and empty text, and rewritten with the streamed text on `done`, Stop, or an error. Tool lines are written when they finish. Each tool line and each question carries `offset`, the length of the run's text when it first appeared, so the saved chat can show text, tool calls, questions, and plans in order. Chats saved before this have no `offset`; their tool lines and cards show first, then the text. The `ask_user_question` call has no tool line, because the question card is its display. A Task call is saved with its description, model, and last activity, and the thread shows it as a subagent card. Activity updates while it is still running stay in memory until the call finishes. If the process dies mid-stream, that file is what remains: the agent message marked `interrupted`, without text that was only in memory. On quit, main rejects a pending question, marks the run settled without rewriting the message, and disposes the agent. Dispose waits at most 3 seconds, then the app quits.
+Messages are persisted when they complete, not on every delta, with one exception: the agent message is written once at the start with `status: "interrupted"` and empty text, and rewritten with the streamed text on `done`, Stop, or an error. Tool lines are written when they finish. The chat file also stores `contextTokens`, the last turn's prompt size, or `null`. It is written when a turn reports usage and cleared when a summary completes or the chat is reset. Writes of messages keep the current value. Each tool line and each question carries `offset`, the length of the run's text when it first appeared, so the saved chat can show text, tool calls, questions, and plans in order. Chats saved before this have no `offset`; their tool lines and cards show first, then the text. The `ask_user_question` call has no tool line, because the question card is its display. A Task call is saved with its description, model, and last activity, and the thread shows it as a subagent card. Activity updates while it is still running stay in memory until the call finishes. If the process dies mid-stream, that file is what remains: the agent message marked `interrupted`, without text that was only in memory. On quit, main rejects a pending question, marks the run settled without rewriting the message, and disposes the agent. Dispose waits at most 3 seconds, then the app quits.
 
 ## Question flow
 

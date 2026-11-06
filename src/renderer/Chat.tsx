@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentMode, Answers, ChatStateName, Theme } from "../shared/ipc.js";
+import { BeerGlass } from "./BeerGlass.js";
 import { Bot } from "./Bot.js";
 import type { ChatFruit } from "./fruits.js";
 import { Markdown } from "./Markdown.js";
@@ -48,6 +49,7 @@ type ChatProps = {
   onAnswer: (questionId: string, answers: Answers) => Promise<string | null>;
   onSkip: (questionId: string) => Promise<string | null>;
   fruit: ChatFruit;
+  contextTokens: number | null;
 };
 
 export function Chat(props: ChatProps) {
@@ -77,6 +79,7 @@ export function Chat(props: ChatProps) {
           </span>
         </div>
         <div className="spacer">
+          <BeerGlass inputTokens={props.contextTokens} />
           <ModeSwitch mode={props.mode} disabled={busy || props.workspaceBusy || props.pending} onMode={props.onMode} />
           <label className="sr" htmlFor="header-model">
             Model

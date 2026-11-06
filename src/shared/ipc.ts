@@ -337,7 +337,10 @@ export const COMMANDS = {
   "flow:chat.stop": { input: z.object({ repo: RepoNameSchema }).strict(), output: None },
   "flow:chat.history": {
     input: z.object({ repo: RepoNameSchema }).strict(),
-    output: z.object({ messages: z.array(MessageSchema) }),
+    output: z.object({
+      messages: z.array(MessageSchema),
+      contextTokens: z.number().int().nonnegative().nullable(),
+    }),
   },
   "flow:chat.reset": { input: z.object({ repo: RepoNameSchema }).strict(), output: None },
   "flow:chat.state": {
@@ -530,6 +533,12 @@ export const EventSchema = z.discriminatedUnion("type", [
     runId: RunId,
     questionId: z.string().min(1),
     reason: z.enum(["answered", "skipped", "cancelled"]),
+  }),
+  z.object({
+    type: z.literal("chat.context"),
+    repo: RepoNameSchema,
+    runId: RunId,
+    inputTokens: z.number().int().nonnegative().nullable(),
   }),
 ]);
 

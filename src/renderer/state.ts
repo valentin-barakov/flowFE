@@ -53,6 +53,8 @@ export type ChatSlice = {
   instructionsPending: boolean;
   pendingQuestionId: string | null;
   unseen: boolean;
+  /** Latest turn prompt size. `null` means full: no report yet, a reset, or a summary. */
+  contextTokens: number | null;
 };
 
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
@@ -95,6 +97,7 @@ export function emptySlice(): ChatSlice {
     instructionsPending: false,
     pendingQuestionId: null,
     unseen: false,
+    contextTokens: null,
   };
 }
 
@@ -232,6 +235,7 @@ export type Action =
       runId?: string;
       instructionsPending?: boolean;
       pendingQuestion?: PendingQuestion;
+      contextTokens?: number | null;
     }
   | { type: "boot-failed"; settings: Settings }
   | { type: "settings"; settings: Settings; repos: RepoListItem[] }
@@ -257,6 +261,7 @@ export type Action =
       runId?: string;
       instructionsPending: boolean;
       pendingQuestion?: PendingQuestion;
+      contextTokens: number | null;
     }
   | { type: "home-draft"; draft: string }
   | { type: "home-notice"; notice: string | null }
@@ -276,7 +281,7 @@ export type Action =
       restored: boolean;
     }
   | { type: "send-failed"; repo: string; messages: Message[]; chatState: ChatStateName; banner: Banner }
-  | { type: "history"; repo: string; messages: Message[] }
+  | { type: "history"; repo: string; messages: Message[]; contextTokens: number | null }
   | { type: "instructions-pending"; repo: string; pending: boolean }
   | { type: "dismiss-banner"; repo: string }
   | { type: "question-settled"; repo: string; questionId: string; answers: Answers | null; skipped: boolean }
@@ -315,6 +320,7 @@ export function reducer(state: AppState, action: Action): AppState {
           action.instructionsPending ?? false,
           action.pendingQuestion,
           action.settings.folderMissing,
+          action.contextTokens ?? null,
         );
       }
       return {
@@ -420,6 +426,7 @@ export function reducer(state: AppState, action: Action): AppState {
             action.instructionsPending,
             action.pendingQuestion,
             state.settings?.folderMissing === true,
+            action.contextTokens,
           ),
         },
         repos: state.repos.map((row) =>
@@ -470,6 +477,7 @@ export function reducer(state: AppState, action: Action): AppState {
         lastUserText: null,
         pendingQuestionId: null,
         unseen: false,
+        contextTokens: null,
       };
       return placeSlice(state, action.repo, slice, { hasHistory: false });
     }
@@ -520,6 +528,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...slice,
         items,
         lastUserText: lastUserText(items) ?? slice.lastUserText,
+        contextTokens: action.contextTokens,
       }));
     }
     case "instructions-pending":
@@ -595,6 +604,10 @@ function applyEvent(state: ChatSlice, event: FlowEvent): ChatSlice {
       chatState: event.state,
       activeRunId: busy && event.runId !== "session" ? event.runId : state.activeRunId,
     };
+  }
+  if (event.type === "chat.context") {
+    if (state.contextTokens === event.inputTokens) return state;
+    return { ...state, contextTokens: event.inputTokens };
   }
   if (event.type === "question.asked") {
     if (state.sealedRunId === event.runId) return state;
@@ -881,6 +894,7 @@ function loadedSlice(
   instructionsPending: boolean,
   pendingQuestion: PendingQuestion | undefined,
   folderMissing: boolean,
+  contextTokens: number | null,
 ): ChatSlice {
   const pendingQuestionId = pendingQuestion?.questionId ?? null;
   const live = isBusyState(chatState);
@@ -897,6 +911,7 @@ function loadedSlice(
     instructionsPending,
     pendingQuestionId,
     banner: folderMissing ? folderBanner() : null,
+    contextTokens,
   };
 }
 

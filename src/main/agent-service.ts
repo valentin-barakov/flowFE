@@ -53,7 +53,9 @@ export type AgentStreamEvent =
       subagent?: Subagent;
     }
   | { type: "done"; stopReason: "end" | "stopped" }
-  | { type: "error"; code: "auth" | "agent_error"; message: string; retryable: boolean };
+  | { type: "error"; code: "auth" | "agent_error"; message: string; retryable: boolean }
+  | { type: "usage"; inputTokens: number }
+  | { type: "contextReset" };
 
 type EnsureInput = {
   apiKey: string;
@@ -437,6 +439,23 @@ export function emitMessage(
       next = block.text.startsWith(next) ? block.text : next + block.text;
       if (piece !== "") emit(next, { type: "delta", text: piece });
     }
+    return;
+  }
+  if (message.type === "usage") {
+    const inputTokens = message.usage.inputTokens;
+    if (!Number.isFinite(inputTokens) || inputTokens < 0) {
+      emit(accumulated, null);
+      return;
+    }
+    emit(accumulated, { type: "usage", inputTokens: Math.floor(inputTokens) });
+    return;
+  }
+  if (message.type === "summary") {
+    if (message.status !== "completed") {
+      emit(accumulated, null);
+      return;
+    }
+    emit(accumulated, { type: "contextReset" });
     return;
   }
   if (message.type !== "tool_call") return;

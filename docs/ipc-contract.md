@@ -46,7 +46,7 @@ type ErrorCode =
 | `flow:repos.list` | none | `{ repos: { name, state, pendingQuestion, hasHistory }[] }` | `hasHistory` is true when that repo's chat file has any message. `pendingQuestion` is true while a form is open in that repo |
 | `flow:chat.send` | `{ repo, text }` | `{ runId, userMessageId, agentMessageId, restored }` | `text` is trimmed, then 1 to 50 000 characters. `not_ready` when setup is incomplete. `conflict` when that repo is not `ready`, and also when 7 other repos are busy, with the message "Seven agents are already running. Stop one before starting another." `not_found` when the repo name is unknown. Returns once the run has started. `restored` is true when resume failed and the prompt included the last 20 text messages, each clipped to 8 000 characters. A rules or skills edit also seeds that transcript, and leaves `restored` false |
 | `flow:chat.stop` | `{ repo }` | `{}` | Cancels the run and rejects a pending question |
-| `flow:chat.history` | `{ repo }` | `{ messages: Message[] }` | |
+| `flow:chat.history` | `{ repo }` | `{ messages: Message[], contextTokens: number \| null }` | `contextTokens` is the last turn's prompt size, or `null` when none has been reported, the chat was reset, or a summary completed. A missing or unusable value in an older file is `null` |
 | `flow:chat.state` | `{ repo }` | `{ state, runId?, instructionsPending, pendingQuestion? }` | Called on renderer start to resume the view. `runId` is omitted when no run is active. `instructionsPending` is true after a rules, skills, or `AGENTS.md` save until the next send creates a new agent. `pendingQuestion` is `{ questionId, title?, questions }` while a form is open. It is omitted otherwise. A window reload reads it and shows the same form |
 | `flow:chat.reset` | `{ repo }` | `{}` | Reset chat: drops `agentId` and messages for this repo |
 | `flow:question.answer` | `{ repo, questionId, answers }` | `{}` | `answers` as below |
@@ -92,7 +92,7 @@ type Answers = Record<string /* questionId */, { selected: string[] /* optionIds
 
 ## Events
 
-All events arrive on `flow:event` with a `type` discriminator and a `runId`. Every event includes `repo` as well as `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies an event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run.
+All events arrive on `flow:event` with a `type` discriminator and a `runId`. Every event includes `repo` as well as `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies an event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed.
 
 | `type` | Payload | Meaning |
 |--------|---------|---------|
@@ -101,6 +101,7 @@ All events arrive on `flow:event` with a `type` discriminator and a `runId`. Eve
 | `chat.tool` | `{ toolCallId, name, status: "running" \| "ok" \| "error", summary, offset?, plan?, truncated?, subagent? }` | A tool line; the same id updates its status. `summary` is one short line built from the call's arguments (a path relative to the repo, a command, or a search pattern); it is empty when the arguments have no known key. The `ask_user_question` call has no tool line, because its question card is shown instead. A `task` call is drawn as a subagent card. `subagent` carries `description` (at most 200 characters), `model`, and `activity` (the latest nested tool, at most 160 characters). An activity update may repeat the same id with only `activity` set; the window keeps the description it already has. `offset` is the number of characters of the agent message that existed when this call first appeared; later events for the same id repeat it. The window uses it to show text, tool calls, and cards in the order they happened. `plan` is the `createPlan` markdown, at most 200000 characters. `truncated` is true when that text was cut |
 | `chat.done` | `{ messageId, stopReason: "end" \| "stopped" }` | The run finished |
 | `chat.error` | `{ code, message, retryable }` | The run failed. The state returns to `ready`, or to `needsSetup` when setup is no longer complete |
+| `chat.context` | `{ inputTokens: number \| null }` | The context still in use for this repo. `inputTokens` is the last turn's prompt tokens. `null` means the glass is full: no report yet, a reset, or a completed summary. The window shows the percent still free against a fixed 200 000 token window |
 | `question.asked` | `{ questionId, title?, questions: Question[], offset? }` | Show the form. `offset` is the number of characters of the agent message that existed when the question was asked, so the form sits under the text written before it |
 | `question.closed` | `{ questionId, reason: "answered" \| "skipped" \| "cancelled" }` | Disable the form |
 

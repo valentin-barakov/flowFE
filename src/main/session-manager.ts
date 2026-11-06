@@ -15,7 +15,7 @@ export type SessionManager = {
   send(repo: string, text: string): Promise<{ runId: string; userMessageId: string; agentMessageId: string; restored: boolean }>;
   stop(repo: string): Promise<void>;
   reset(repo: string): Promise<void>;
-  history(repo: string): { messages: Message[] };
+  history(repo: string): { messages: Message[]; contextTokens: number | null };
   state(repo: string): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion };
   answer(repo: string, questionId: string, answers: Answers): void;
   skip(repo: string, questionId: string): void;
@@ -158,10 +158,11 @@ export function createSessionManager(options: {
     });
   }
 
-  function history(name: string): { messages: Message[] } {
+  function history(name: string): { messages: Message[]; contextTokens: number | null } {
     const session = existing(name);
     if (session) return session.history();
-    return { messages: store.readChat(resolve(name).path).messages };
+    const chat = store.readChat(resolve(name).path);
+    return { messages: chat.messages, contextTokens: chat.contextTokens };
   }
 
   function state(name: string): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion } {
@@ -198,7 +199,7 @@ export function createSessionManager(options: {
     }
     const repo = resolve(name);
     try {
-      store.writeChat(repo.path, { agentId: null, messages: [] });
+      store.writeChat(repo.path, { agentId: null, messages: [], contextTokens: null });
     } catch (error) {
       throw new SessionError("io_error", errorText(error), false);
     }

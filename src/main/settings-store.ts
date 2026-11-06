@@ -34,9 +34,10 @@ type SettingsFile = {
   theme: Theme;
 };
 
-type ChatFile = {
+export type ChatFile = {
   agentId: string | null;
   messages: Message[];
+  contextTokens: number | null;
 };
 
 const SettingsFileSchema = z.object({
@@ -49,10 +50,14 @@ const SettingsFileSchema = z.object({
 const ChatFileSchema = z.object({
   agentId: z.string().nullable(),
   messages: z.array(MessageSchema),
+  contextTokens: z.preprocess(
+    (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null),
+    z.number().int().nonnegative().nullable(),
+  ),
 });
 
 const EMPTY_SETTINGS: SettingsFile = { folder: null, model: null, mode: "agent", theme: "system" };
-const EMPTY_CHAT: ChatFile = { agentId: null, messages: [] };
+const EMPTY_CHAT: ChatFile = { agentId: null, messages: [], contextTokens: null };
 
 function serialize(value: unknown): string {
   return JSON.stringify(value, null, 2);
@@ -282,12 +287,13 @@ function hasMessages(value: unknown): boolean {
   return Array.isArray(messages) && messages.length > 0;
 }
 
-function isAgentIdOnly(value: unknown): boolean {
+export function isAgentIdOnly(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
-  const record = value as { agentId?: unknown; messages?: unknown };
+  const record = value as { agentId?: unknown; messages?: unknown; contextTokens?: unknown };
   if (typeof record.agentId !== "string") return false;
   if (!Array.isArray(record.messages) || record.messages.length !== 0) return false;
-  const keys = Object.keys(record);
+  if (record.contextTokens !== undefined && record.contextTokens !== null) return false;
+  const keys = Object.keys(record).filter((key) => key !== "contextTokens");
   return keys.length === 2 && keys.includes("agentId") && keys.includes("messages");
 }
 
