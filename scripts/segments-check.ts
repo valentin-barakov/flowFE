@@ -2,7 +2,7 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/segments-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildBlocks, cleanSummary, displayDetail, subagentPhase, toolPhase, type Block } from "../src/renderer/segments.ts";
+import { buildBlocks, cleanSummary, displayDetail, subagentPhase, toolPhase, type Block } from "../src/renderer/chat/segments.ts";
 import type { Item } from "../src/renderer/state.ts";
 
 const at = "2026-11-06T00:00:00.000Z";

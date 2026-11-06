@@ -7,10 +7,10 @@ import path from "node:path";
 import test from "node:test";
 import type { FlowEvent } from "../src/shared/ipc.ts";
 import type { AskUser } from "../src/shared/questions.ts";
-import type { AgentService } from "../src/main/agent-service.ts";
-import { SessionError } from "../src/main/chat-session.ts";
-import { createSessionManager } from "../src/main/session-manager.ts";
-import { createSettingsStore, type SecretBox } from "../src/main/settings-store.ts";
+import type { AgentService } from "../src/main/chat/agent-service.ts";
+import { SessionError } from "../src/main/chat/chat-session.ts";
+import { createSessionManager } from "../src/main/chat/session-manager.ts";
+import { createSettingsStore, type SecretBox } from "../src/main/store/settings-store.ts";
 
 const secrets: SecretBox = {
   isEncryptionAvailable: () => true,

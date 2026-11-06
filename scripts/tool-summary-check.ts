@@ -3,8 +3,8 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/tool-summary-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emitMessage, type AgentStreamEvent } from "../src/main/agent-service.ts";
-import { taskActivity, taskFields, toolDetail } from "../src/main/tool-summary.ts";
+import { emitMessage, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
+import { taskActivity, taskFields, toolDetail } from "../src/main/chat/tool-summary.ts";
 import { mergeSubagent } from "../src/shared/task.ts";
 
 const cwd = "/w/repo";

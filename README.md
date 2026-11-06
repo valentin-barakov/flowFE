@@ -4,6 +4,8 @@ A local Mac app that chats with Cursor agents in a workspace folder you pick. Ea
 
 When the workspace has several repos, the left menu lists the chats that are running or already have history. Remove clears that chat and takes it off the list. If that chat is the one on screen, the window returns to New chat.
 
+The rightmost icon in the chat header opens that repo in Cursor's Agents window. Each chat in the left menu has an icon that opens that folder in the Cursor IDE. A workspace with one repo shows that folder icon in the header as well. The Cursor chat starts empty: it is not this app's conversation, and the reply already running here keeps going. Cursor has to be installed in `/Applications` or in your home `Applications` folder.
+
 The chat has an Agent or Plan control. Agent is the default. In Plan mode, a plan the agent writes is shown as a document in the thread.
 
 Jira is optional. In Setup, paste your Atlassian account email, the site address (`https://<your-site>.atlassian.net`), and an API token from `https://id.atlassian.com/manage-profile/security/api-tokens`. The token is encrypted with `safeStorage` and never shown again. It is not scoped: it can do what that account can do, and Mango only uses it to list the tickets assigned to you that are not Done. The Jira button opens that list in place of the chat (under New chat in the left menu, or in the chat header when the workspace has one repo). Back, or a left-menu agent, returns to the chat. A row opens the issue in your browser.
@@ -48,8 +50,9 @@ npm run check:tools
 npm run check:jira
 npm run check:github
 npm run check:context
+npm run check:cursor
 ```
 
-Question-argument parsing is covered by `npm run check:questions`. File-path checks live in `scripts/phase2-files-check.mjs`.
+Question-argument parsing is covered by `npm run check:questions`. File-path checks live in `scripts/phase2-files-check.mjs`. `check:cursor` covers the `--glass` and `--classic` argument lists, the two binary locations, a missing app, a failed start, and the `flow:cursor.open` schema. It does not launch Cursor.
 
 `check:mentions` covers `@repo` parsing. `check:repos` covers repo discovery, two sessions at once, and the text offset saved on each tool line and question. `check:sidebar` covers which left-menu rows remain after a chat is cleared, including the return to New chat when several repos are open. `check:fruits` covers which fruit icon a chat keeps, and that two chats one above the other do not share one. `check:plan` covers markdown rendering, diagram helpers, and the `createPlan` name match. `check:segments` covers how a run's text, tool calls, and cards are put in order. `check:tools` covers the one-line tool summary. `check:repos`, `check:segments`, and `check:tools` use `scripts/repos-check-resolve.mjs` so Node can load the app's `.js` specifiers. File-path checks stay in `scripts/phase2-files-check.mjs`. `check:jira` covers the site check, the issue key, the search request (Basic auth, the JQL, and the page token), and the renderer state that opens and closes the ticket list. The live list needs a real API token and is checked by hand. `check:github` covers the repo and project id checks, the `/user/repos` `Link` pagination and its cap, the pull request and project item requests and parsing, the done filter, the refusal of an unpicked repo or project, the fixed token-page table, each section being unavailable without its token, tokens never appearing in the status or on disk, and the reducer state that switches between Jira, Pull requests, and Projects. The live lists need real tokens and are checked by hand. `check:context` covers the remaining-context fraction, which chat files count as an agent id with no messages, the reducer that stores `chat.context`, and the mapping from an SDK usage or summary message onto that event.

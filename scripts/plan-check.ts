@@ -5,8 +5,8 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
-import { markdownOptions, mermaidSource } from "../src/renderer/markdown-config.ts";
-import { mermaidConfig, svgDataUrl, svgWidth } from "../src/renderer/mermaid-config.ts";
+import { markdownOptions, mermaidSource } from "../src/renderer/markdown/markdown-config.ts";
+import { mermaidConfig, svgDataUrl, svgWidth } from "../src/renderer/markdown/mermaid-config.ts";
 import { isCreatePlan } from "../src/shared/plan-markdown.ts";
 
 function render(text: string): string {

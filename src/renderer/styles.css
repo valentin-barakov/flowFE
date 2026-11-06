@@ -779,6 +779,7 @@ label { display: block; font-size: 13px; margin: 12px 0 4px; }
 .repo-row { flex: 1; min-width: 0; width: auto; }
 .repo-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-remove { flex: none; }
+.repo-cursor { flex: none; }
 .repo-row .bot { width: 40px; height: 40px; }
 .repo-row, .mention-hit {
   width: 100%;

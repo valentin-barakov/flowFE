@@ -1,0 +1,258 @@
+import { useEffect, useMemo, type Dispatch } from "react";
+import type { GithubProjectRef } from "../../shared/ipc.js";
+import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
+import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } from "../chat/fruits.js";
+import { NewChat } from "../chat/NewChat.js";
+import { GitHubPrs } from "../github/GitHubPrs.js";
+import { GitHubProjects } from "../github/GitHubProjects.js";
+import { JiraTickets } from "../jira/JiraTickets.js";
+import { RepoSidebar } from "../sidebar/RepoSidebar.js";
+import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
+import type { JiraSetupProps } from "../setup/JiraSetup.js";
+import { Setup } from "../setup/Setup.js";
+import { anyBusy, reviewPhase, screenOf, sidebarRows, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
+import { ChatPane, InstructionsPane } from "./RepoPanes.js";
+import type { ChatApi } from "./use-chat.js";
+import type { SessionApi } from "./use-session.js";
+import type { SetupApi } from "./use-setup.js";
+
+const BACK_LABEL: Record<PaneKey, string> = {
+  jiraOpen: "Back to tickets",
+  githubPrsOpen: "Back to pull requests",
+  githubProjectsOpen: "Back to projects",
+};
+
+const PANE_KEYS: readonly PaneKey[] = ["jiraOpen", "githubPrsOpen", "githubProjectsOpen"];
+
+type Props = {
+  state: AppState;
+  pending: boolean;
+  dispatch: Dispatch<Action>;
+  session: SessionApi;
+  setup: SetupApi;
+  chat: ChatApi;
+};
+
+export function AppScreen({ state, pending, dispatch, session, setup, chat }: Props) {
+  const screen = screenOf(state);
+  const hasSidebar = state.repos.length > 1;
+  const rows = sidebarRows(state);
+  const chatNamesKey = rows.map((row) => row.name).join("\0");
+  const assignedFruits = useMemo(
+    () => assignChatFruits(chatNamesKey === "" ? [] : chatNamesKey.split("\0"), loadFruitMemory()),
+    [chatNamesKey],
+  );
+  useEffect(() => {
+    saveFruitMemory(assignedFruits.memory);
+  }, [assignedFruits]);
+
+  const settings = state.settings;
+  const repo = state.view.kind === "repo" ? state.view.repo : state.repos.length === 1 ? (state.repos[0]?.name ?? null) : null;
+  function fruitFor(name: string): ChatFruit {
+    const index = rows.findIndex((row) => row.name === name);
+    return assignedFruits.fruits[index] ?? "mango";
+  }
+  const home = (
+    <NewChat
+      repos={state.repos.map((row) => row.name)}
+      draft={state.homeDraft}
+      notice={state.homeNotice}
+      pending={pending}
+      pickFolder={state.homePickFolder}
+      onDraft={(draft) => dispatch({ type: "home-draft", draft })}
+      onSend={() => void chat.sendHome()}
+    />
+  );
+  const jiraSetup: JiraSetupProps = {
+    status: setup.jira,
+    message: setup.jiraMessage,
+    onSave: (input) => setup.jiraUpdate(() => window.flow.invoke("flow:jira.save", input)),
+    onClear: () => setup.jiraUpdate(() => window.flow.invoke("flow:jira.clear", {})),
+  };
+  const githubSetup: GitHubSetupProps = {
+    status: setup.github,
+    message: setup.githubMessage,
+    onSaveToken: (kind: GithubTokenKind, token: string) =>
+      setup.githubUpdate(() =>
+        kind === "repos"
+          ? window.flow.invoke("flow:github.saveRepoToken", { token })
+          : window.flow.invoke("flow:github.saveProjectToken", { token }),
+      ),
+    onClearToken: (kind: GithubTokenKind) =>
+      setup.githubUpdate(() =>
+        kind === "repos"
+          ? window.flow.invoke("flow:github.clearRepoToken", {})
+          : window.flow.invoke("flow:github.clearProjectToken", {}),
+      ),
+    onSelectRepos: (repos: string[]) => setup.githubUpdate(() => window.flow.invoke("flow:github.selectRepos", { repos })),
+    onSelectProjects: (projects: GithubProjectRef[]) =>
+      setup.githubUpdate(() => window.flow.invoke("flow:github.selectProjects", { projects })),
+  };
+  const jiraPane = (
+    <JiraTickets
+      status={setup.jira}
+      onBack={() => dispatch({ type: "close-jira" })}
+      onSetup={() => dispatch({ type: "edit-setup" })}
+      onImplement={(text) => dispatch({ type: "implement-ticket", text })}
+    />
+  );
+  const githubPrsPane = (
+    <GitHubPrs
+      status={setup.github}
+      onBack={() => dispatch({ type: "close-github-prs" })}
+      onSetup={() => dispatch({ type: "edit-setup" })}
+      reviewPhase={(checkout, prompt) => reviewPhase(state.chats[checkout], prompt)}
+      onReview={chat.startReview}
+      onOpenChat={(checkout) => void session.openChat(checkout)}
+      onWatch={session.watchRepo}
+    />
+  );
+  const githubProjectsPane = (
+    <GitHubProjects
+      status={setup.github}
+      onBack={() => dispatch({ type: "close-github-projects" })}
+      onSetup={() => dispatch({ type: "edit-setup" })}
+      onImplement={(text) => dispatch({ type: "implement-ticket", text })}
+    />
+  );
+  const openPane = PANE_KEYS.find((key) => state[key]);
+  const sidePane = (() => {
+    switch (screen) {
+      case "jira":
+        return jiraPane;
+      case "githubPrs":
+        return githubPrsPane;
+      case "githubProjects":
+        return githubProjectsPane;
+      default:
+        return null;
+    }
+  })();
+  const chatPane = repo !== null && settings !== null ? (
+    <ChatPane
+      repoName={repo}
+      settings={settings}
+      state={state}
+      pending={pending}
+      hasSidebar={hasSidebar}
+      github={setup.github}
+      fruit={fruitFor(repo)}
+      dispatch={dispatch}
+      sendRepo={chat.sendRepo}
+      stop={chat.stop}
+      saveSettings={setup.saveSettings}
+      resetChat={chat.resetChat}
+      openInCursor={chat.openInCursor}
+      answer={chat.answer}
+      skip={chat.skip}
+      retryFor={chat.retryFor}
+    />
+  ) : null;
+  const instructionsPane = repo !== null ? (
+    <InstructionsPane
+      repoName={repo}
+      state={state}
+      dispatch={dispatch}
+      retryFor={chat.retryFor}
+      refreshInstructions={chat.refreshInstructions}
+    />
+  ) : null;
+
+  return (
+    <div className="app">
+      <div className="stripe" />
+      {screen === "loading" || settings === null ? (
+        <p className="loading">Opening…</p>
+      ) : screen === "setup" ? (
+        <>
+          {state.banner ? (
+            <BannerView
+              banner={state.banner}
+              onDismiss={() => {
+                if (state.view.kind !== "repo") return;
+                dispatch({ type: "dismiss-banner", repo: state.view.repo });
+              }}
+            />
+          ) : null}
+          <Setup
+            settings={settings}
+            models={state.models}
+            modelsError={state.modelsError}
+            pending={pending}
+            repos={state.repos}
+            locked={anyBusy(state)}
+            onSaveKey={setup.saveKey}
+            onClearKey={setup.clearKey}
+            onPickFolder={setup.pickFolder}
+            onModel={(model) => setup.saveSettings({ model })}
+            onTheme={(theme) => void setup.saveSettings({ theme })}
+            onMode={(mode) => void setup.saveSettings({ mode })}
+            onBack={
+              settings.setupComplete
+                ? () => {
+                    setup.setJiraMessage(null);
+                    setup.setGithubMessage(null);
+                    dispatch({ type: "close-setup" });
+                  }
+                : null
+            }
+            backLabel={openPane === undefined ? "Back to chat" : BACK_LABEL[openPane]}
+            jira={jiraSetup}
+            github={githubSetup}
+          />
+        </>
+      ) : hasSidebar ? (
+        <div className="shell">
+          <RepoSidebar
+            rows={rows}
+            fruits={assignedFruits.fruits}
+            pending={pending}
+            jiraActive={state.jiraOpen}
+            githubPrs={prsReady(setup.github)}
+            githubProjects={projectsReady(setup.github)}
+            prsActive={state.githubPrsOpen}
+            projectsActive={state.githubProjectsOpen}
+            onOpen={(name) => void session.openChat(name)}
+            onNew={() => dispatch({ type: "open-home" })}
+            onJira={() => dispatch({ type: "open-jira" })}
+            onGithubPrs={() => dispatch({ type: "open-github-prs" })}
+            onGithubProjects={() => dispatch({ type: "open-github-projects" })}
+            onRemove={(name) => void chat.resetChat(name)}
+            onOpenFolder={(name) => void chat.openInCursor(name, "editor")}
+          />
+          {sidePane !== null
+            ? sidePane
+            : screen === "home"
+              ? home
+              : screen === "instructions" && instructionsPane !== null
+                ? instructionsPane
+                : chatPane}
+        </div>
+      ) : sidePane !== null ? (
+        sidePane
+      ) : screen === "instructions" && instructionsPane !== null ? (
+        instructionsPane
+      ) : chatPane !== null ? (
+        chatPane
+      ) : (
+        home
+      )}
+    </div>
+  );
+}
+
+function BannerView({ banner, onDismiss }: { banner: Banner; onDismiss: () => void }) {
+  return (
+    <div className="banners">
+      <div className="banner" role="status">
+        <strong>{banner.title}</strong>
+        {banner.body}
+        <span className="actions">
+          <button type="button" className="btn" onClick={onDismiss}>
+            Dismiss
+          </button>
+        </span>
+      </div>
+    </div>
+  );
+}

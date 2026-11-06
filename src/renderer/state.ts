@@ -915,7 +915,7 @@ function loadedSlice(
     lastUserText: lastUserText(items),
     instructionsPending,
     pendingQuestionId,
-    banner: folderMissing ? folderBanner() : null,
+    banner: folderMissing ? folderBanner() : base.banner,
     contextTokens,
     contextSerial: 0,
   };

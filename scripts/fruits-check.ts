@@ -2,7 +2,7 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/fruits-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assignChatFruits, parseFruitMemory, type ChatFruit } from "../src/renderer/fruits.ts";
+import { assignChatFruits, parseFruitMemory, type ChatFruit } from "../src/renderer/chat/fruits.ts";
 
 function neighborsDiffer(fruits: readonly ChatFruit[]): void {
   for (let i = 1; i < fruits.length; i += 1) assert.notEqual(fruits[i], fruits[i - 1]);

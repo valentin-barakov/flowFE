@@ -12,7 +12,7 @@ import {
   parsePrsResponse,
   parseProjectsResponse,
   parseRepoRows,
-} from "../src/main/github-service.ts";
+} from "../src/main/github/github-service.ts";
 import {
   existingReviewFile,
   githubFullNameFromRemote,
@@ -20,7 +20,7 @@ import {
   localRepoPath,
   originFullName,
   readReviewVerdict,
-} from "../src/main/pr-review-file.ts";
+} from "../src/main/github/pr-review-file.ts";
 import {
   ciLabel,
   ciState,

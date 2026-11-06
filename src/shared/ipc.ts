@@ -471,6 +471,10 @@ export const COMMANDS = {
     input: z.object({ kind: GithubTokenKindSchema }).strict(),
     output: None,
   },
+  "flow:cursor.open": {
+    input: z.object({ repo: RepoNameSchema, target: z.enum(["agent", "editor"]) }).strict(),
+    output: None,
+  },
 } as const;
 
 export type CommandChannel = keyof typeof COMMANDS;

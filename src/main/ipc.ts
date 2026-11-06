@@ -2,12 +2,13 @@
 import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { ZodError } from "zod";
 import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, type OutputOf, type Result } from "../shared/ipc.js";
-import type { SessionManager } from "./session-manager.js";
-import { SessionError } from "./chat-session.js";
-import { GithubError, type GithubService } from "./github-service.js";
-import { JiraError, type JiraService } from "./jira-service.js";
-import type { RulesSkills } from "./rules-skills-service.js";
-import { FilesError } from "./rules-skills-service.js";
+import type { SessionManager } from "./chat/session-manager.js";
+import { SessionError } from "./chat/chat-session.js";
+import { GithubError, type GithubService } from "./github/github-service.js";
+import { CursorOpenError, openCursor } from "./cursor/cursor-open.js";
+import { JiraError, type JiraService } from "./jira/jira-service.js";
+import type { RulesSkills } from "./instructions/rules-skills-service.js";
+import { FilesError } from "./instructions/rules-skills-service.js";
 
 export type IpcHost = {
   window: BrowserWindow | null;
@@ -39,6 +40,7 @@ export function registerIpc(
         if (error instanceof FilesError) return failure(error.code, error.message, error.retryable);
         if (error instanceof JiraError) return failure(error.code, error.message, error.retryable);
         if (error instanceof GithubError) return failure(error.code, error.message, error.retryable);
+        if (error instanceof CursorOpenError) return failure(error.code, error.message, error.retryable);
         return failure("io_error", "Something went wrong", false);
       }
     });
@@ -202,6 +204,11 @@ async function run<C extends CommandChannel>(
     case "flow:github.openTokenPage":
       await github.openTokenPage(input as InputOf<"flow:github.openTokenPage">);
       return {} as OutputOf<C>;
+    case "flow:cursor.open": {
+      const body = input as InputOf<"flow:cursor.open">;
+      await openCursor(body.target, manager.repoPath(body.repo));
+      return {} as OutputOf<C>;
+    }
     default:
       return assertNever(channel);
   }

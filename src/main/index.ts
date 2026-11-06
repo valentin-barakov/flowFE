@@ -4,18 +4,18 @@ import { app, BrowserWindow, nativeImage, safeStorage, shell } from "electron";
 import { existsSync, renameSync } from "node:fs";
 import path from "node:path";
 import { QuestionRejected, QUESTION_CANCELLED } from "../shared/questions.js";
-import { createAgentService } from "./agent-service.js";
-import { createGithubService } from "./github-service.js";
+import { createAgentService } from "./chat/agent-service.js";
+import { createGithubService } from "./github/github-service.js";
 import {
   existingReviewFile,
   localRepoName,
   localRepoPath,
-} from "./pr-review-file.js";
+} from "./github/pr-review-file.js";
 import { publish, registerIpc, type IpcHost } from "./ipc.js";
-import { createJiraService } from "./jira-service.js";
-import { createRulesSkills } from "./rules-skills-service.js";
-import { createSessionManager } from "./session-manager.js";
-import { createSettingsStore } from "./settings-store.js";
+import { createJiraService } from "./jira/jira-service.js";
+import { createRulesSkills } from "./instructions/rules-skills-service.js";
+import { createSessionManager } from "./chat/session-manager.js";
+import { createSettingsStore } from "./store/settings-store.js";
 import { createMainWindow } from "./window.js";
 
 const distDir = path.resolve(import.meta.dirname, "..");

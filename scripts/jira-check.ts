@@ -35,7 +35,7 @@ import {
   JiraError,
   parseSearchResponse,
   type JiraService,
-} from "../src/main/jira-service.ts";
+} from "../src/main/jira/jira-service.ts";
 
 type Call = {
   url: string;

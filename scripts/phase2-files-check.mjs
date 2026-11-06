@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createRulesSkills } from "../src/main/rules-skills-service.ts";
+import { createRulesSkills } from "../src/main/instructions/rules-skills-service.ts";
 
 test("rules and skills round-trip inside the folder", () => {
   const root = tempFolder();

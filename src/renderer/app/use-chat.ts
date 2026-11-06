@@ -1,0 +1,196 @@
+// Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
+import { type Dispatch } from "react";
+import {
+  BUSY_CAP_MESSAGE,
+  MAX_BUSY_REPOS,
+  busyRepoMessage,
+  type Answers,
+  type Failure,
+} from "../../shared/ipc.js";
+import { parseMention } from "../../shared/mention.js";
+import { busyRepoNames, emptySlice, isBusyState, shouldLeaveAfterReset, type Action, type AppState } from "../state.js";
+import { bannerFrom } from "./banner.js";
+import type { SessionApi } from "./use-session.js";
+
+export function useChat(options: {
+  dispatch: Dispatch<Action>;
+  state: AppState;
+  stateRef: { current: AppState };
+  setPending: (pending: boolean) => void;
+  session: SessionApi;
+}) {
+  const { dispatch, state, stateRef, setPending, session } = options;
+
+  /** Resolves to the failure, or null when the run started. `restoreDraft: false` keeps the failed text out of the chat box. */
+  async function sendRepo(repo: string, text: string, sendOptions: { restoreDraft?: boolean } = {}): Promise<Failure | null> {
+    const box = session.bucket(repo);
+    box.hold = true;
+    dispatch({ type: "sending", repo, text });
+    setPending(true);
+    const result = await window.flow.invoke("flow:chat.send", { repo, text });
+    if (!result.ok) {
+      const [history, chat] = await Promise.all([
+        window.flow.invoke("flow:chat.history", { repo }),
+        window.flow.invoke("flow:chat.state", { repo }),
+      ]);
+      const queued = session.drainHold(box);
+      setPending(false);
+      const messages = history.ok ? history.value.messages : [];
+      dispatch({
+        type: "send-failed",
+        repo,
+        messages,
+        chatState: chat.ok ? chat.value.state : "ready",
+        banner: bannerFrom(result.error),
+      });
+      if (result.error.code === "not_found") void session.refreshRepos();
+      if (sendOptions.restoreDraft !== false && !messages.some((message) => message.role === "user" && message.text === text)) {
+        dispatch({ type: "draft", repo, draft: text });
+      }
+      session.replayHold(queued);
+      return result.error;
+    }
+    const queued = session.drainHold(box);
+    setPending(false);
+    dispatch({
+      type: "run-started",
+      repo,
+      runId: result.value.runId,
+      userMessageId: result.value.userMessageId,
+      agentMessageId: result.value.agentMessageId,
+      text,
+      restored: result.value.restored,
+    });
+    session.replayHold(queued);
+    return null;
+  }
+
+  /** The Review button on a pull request card. Resolves to an error text, or null when the run started. */
+  async function startReview(repo: string, text: string): Promise<string | null> {
+    const running = busyRepoNames(stateRef.current);
+    if (running.includes(repo)) return busyRepoMessage(repo);
+    if (running.length >= MAX_BUSY_REPOS) return BUSY_CAP_MESSAGE;
+    if (stateRef.current.chats[repo]?.loaded !== true) {
+      const loaded = await session.loadRepo(repo);
+      if (loaded !== null && isBusyState(loaded)) return busyRepoMessage(repo);
+    }
+    const failure = await sendRepo(repo, text, { restoreDraft: false });
+    return failure === null ? null : failure.message;
+  }
+
+  async function sendHome(): Promise<void> {
+    setPending(true);
+    let handedOff = false;
+    try {
+      const text = stateRef.current.homeDraft;
+      const names = stateRef.current.repos.map((row) => row.name);
+      const parsed = parseMention(text, names);
+      if (!parsed.ok) {
+        dispatch({ type: "home-notice", notice: parsed.reason === "many" ? "One repo per message." : "Pick a repo with @." });
+        return;
+      }
+      if (parsed.text === "") {
+        dispatch({ type: "home-notice", notice: "Write a message after the repo name." });
+        return;
+      }
+      const running = busyRepoNames(stateRef.current);
+      const blocked = busyRepoMessage(parsed.repo);
+      if (running.includes(parsed.repo)) {
+        dispatch({ type: "home-notice", notice: blocked });
+        return;
+      }
+      if (running.length >= MAX_BUSY_REPOS) {
+        dispatch({ type: "home-notice", notice: BUSY_CAP_MESSAGE });
+        return;
+      }
+      const slice = stateRef.current.chats[parsed.repo];
+      if (slice?.loaded !== true) {
+        const loaded = await session.loadRepo(parsed.repo);
+        if (loaded !== null && isBusyState(loaded)) {
+          dispatch({ type: "home-notice", notice: blocked });
+          return;
+        }
+      }
+      dispatch({ type: "home-draft", draft: "" });
+      dispatch({ type: "open-repo", repo: parsed.repo });
+      handedOff = true;
+      await sendRepo(parsed.repo, parsed.text);
+    } finally {
+      if (!handedOff) setPending(false);
+    }
+  }
+
+  function currentRepo(): string | null {
+    return stateRef.current.view.kind === "repo" ? stateRef.current.view.repo : null;
+  }
+
+  async function answer(questionId: string, answers: Answers): Promise<string | null> {
+    const repo = currentRepo();
+    if (repo === null) return null;
+    const result = await window.flow.invoke("flow:question.answer", { repo, questionId, answers });
+    if (!result.ok) return result.error.message;
+    dispatch({ type: "question-settled", repo, questionId, answers, skipped: false });
+    return null;
+  }
+
+  async function skip(questionId: string): Promise<string | null> {
+    const repo = currentRepo();
+    if (repo === null) return null;
+    const result = await window.flow.invoke("flow:question.skip", { repo, questionId });
+    if (!result.ok) return result.error.message;
+    dispatch({ type: "question-settled", repo, questionId, answers: null, skipped: true });
+    return null;
+  }
+
+  async function resetChat(repo: string): Promise<void> {
+    session.prepareReset(repo);
+    setPending(true);
+    const result = await window.flow.invoke("flow:chat.reset", { repo });
+    setPending(false);
+    if (!result.ok) {
+      dispatch({ type: "banner", repo, banner: bannerFrom(result.error) });
+      return;
+    }
+    const leave = shouldLeaveAfterReset(stateRef.current, repo);
+    dispatch({ type: "reset-chat", repo });
+    if (leave) dispatch({ type: "open-home" });
+  }
+
+  async function openInCursor(repo: string, target: "agent" | "editor"): Promise<void> {
+    const result = await window.flow.invoke("flow:cursor.open", { repo, target });
+    if (!result.ok) {
+      dispatch({
+        type: "banner",
+        repo,
+        banner: { title: "Cursor", body: result.error.message, retryable: false, setup: false },
+      });
+    }
+  }
+
+  async function stop(): Promise<void> {
+    const repo = currentRepo();
+    if (repo === null) return;
+    setPending(true);
+    const result = await window.flow.invoke("flow:chat.stop", { repo });
+    setPending(false);
+    if (!result.ok) dispatch({ type: "banner", repo, banner: bannerFrom(result.error) });
+  }
+
+  function retryFor(repo: string): void {
+    const slice = state.chats[repo] ?? emptySlice();
+    if (slice.lastUserText !== null) void sendRepo(repo, slice.lastUserText);
+  }
+
+  async function refreshInstructions(): Promise<boolean> {
+    const repo = currentRepo();
+    if (repo === null) return false;
+    const chat = await window.flow.invoke("flow:chat.state", { repo });
+    if (!chat.ok) return false;
+    dispatch({ type: "instructions-pending", repo, pending: chat.value.instructionsPending });
+    return chat.value.instructionsPending;
+  }
+
+  return { sendRepo, startReview, sendHome, answer, skip, resetChat, openInCursor, stop, retryFor, refreshInstructions };
+}
+
+export type ChatApi = ReturnType<typeof useChat>;

@@ -8,8 +8,8 @@ export function createMainWindow(distDir: string): BrowserWindow {
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 
   const window = new BrowserWindow({
-    width: 1100,
-    height: 760,
+    width: 1280,
+    height: 860,
     show: false,
     title: "Mango",
     backgroundColor: "#f6efe4",

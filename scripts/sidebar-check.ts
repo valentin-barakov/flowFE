@@ -115,3 +115,27 @@ test("a missing folder keeps the row because the folder banner comes back", () =
   assert.deepEqual(sidebarRows(missing).map((row) => row.name), ["api", "web"]);
   assert.equal(sidebarRows(missing)[0]?.status, "error");
 });
+
+test("a Cursor banner on an unloaded chat survives repo-loaded", () => {
+  const banner = { title: "Cursor", body: "Cursor is not installed.", retryable: false, setup: false };
+  const state = app(
+    [repo("api", false), repo("web", true)],
+    { kind: "repo", repo: "web" },
+    { api: chat({ loaded: false, banner }) },
+  );
+  assert.equal(state.chats.api?.loaded, false);
+  assert.equal(sidebarRows(state).find((row) => row.name === "api")?.status, "error");
+  const opened = reducer(
+    { ...state, settings },
+    {
+      type: "repo-loaded",
+      repo: "api",
+      messages: [],
+      chatState: "ready",
+      instructionsPending: false,
+      contextTokens: null,
+    },
+  );
+  assert.deepEqual(opened.chats.api?.banner, banner);
+  assert.equal(sidebarRows(opened).find((row) => row.name === "api")?.status, "error");
+});

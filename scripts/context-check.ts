@@ -12,10 +12,10 @@ import {
   remainingFraction,
   remainingPercent,
 } from "../src/shared/context.ts";
-import { isAgentIdOnly } from "../src/main/settings-store.ts";
+import { isAgentIdOnly } from "../src/main/store/settings-store.ts";
 import { emptySlice, initialState, reducer, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 import type { ChatStateName, RepoListItem } from "../src/shared/ipc.ts";
-import { contextUpdate, emitMessage, modelCallCount, type AgentStreamEvent } from "../src/main/agent-service.ts";
+import { contextUpdate, emitMessage, modelCallCount, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
 
 function repoRow(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return { name, state, pendingQuestion: state === "awaitingAnswer", hasHistory };
