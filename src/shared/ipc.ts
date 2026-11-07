@@ -1,6 +1,7 @@
 // Zod contracts for the window and the main process. No I/O.
 import { z } from "zod";
 import { isRepoFullName, MAX_SELECTED_PROJECTS, MAX_SELECTED_REPOS, PROJECT_ID } from "./github.js";
+import { MARKDOWN_PATH_MAX } from "./local-markdown.js";
 import { ISSUE_KEY, JIRA_EMAIL } from "./jira.js";
 import { AnswersSchema, PendingQuestionSchema, QuestionSchema } from "./questions.js";
 
@@ -306,6 +307,12 @@ const SendResultSchema = z.object({
 
 export type { Answers, PendingQuestion, Question } from "./questions.js";
 
+const MarkdownPathSchema = z
+  .string()
+  .min(1)
+  .max(MARKDOWN_PATH_MAX)
+  .refine((value) => !value.includes("\0"), "Bad path");
+
 export const COMMANDS = {
   "flow:settings.get": { input: None, output: SettingsSchema },
   "flow:settings.save": {
@@ -474,6 +481,16 @@ export const COMMANDS = {
   "flow:cursor.open": {
     input: z.object({ repo: RepoNameSchema, target: z.enum(["agent", "editor"]) }).strict(),
     output: None,
+  },
+  "flow:markdown.open": {
+    input: z.object({ repo: RepoNameSchema, path: MarkdownPathSchema }).strict(),
+    output: None,
+  },
+  "flow:markdown.read": {
+    input: z
+      .object({ repo: RepoNameSchema, path: MarkdownPathSchema, from: MarkdownPathSchema.optional() })
+      .strict(),
+    output: z.object({ text: z.string(), relativePath: z.string().min(1) }),
   },
 } as const;
 

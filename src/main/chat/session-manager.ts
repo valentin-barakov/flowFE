@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../../shared/questions.js";
 import { BUSY_CAP_MESSAGE, MAX_BUSY_REPOS, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
@@ -20,6 +21,8 @@ export type SessionManager = {
   answer(repo: string, questionId: string, answers: Answers): void;
   skip(repo: string, questionId: string): void;
   repoPath(repo: string): string;
+  /** The workspace root (real path) and its repos, for a path lookup across repos. */
+  workspace(): { root: string; repos: RepoRecord[] };
   shutdown(): Promise<void>;
   isShuttingDown(): boolean;
 };
@@ -47,11 +50,15 @@ export function createSessionManager(options: {
     return count;
   }
 
-  function resolve(name: string): RepoRecord {
+  function chosenFolder(): string {
     const current = store.view();
     if (current.folder === null) throw new SessionError("not_ready", "Choose a folder first", false);
     if (current.folderMissing) throw new SessionError("not_ready", "That folder is missing.", false);
-    const found = store.listRepos(current.folder).find((repo) => repo.name === name);
+    return current.folder;
+  }
+
+  function resolve(name: string): RepoRecord {
+    const found = store.listRepos(chosenFolder()).find((repo) => repo.name === name);
     if (found === undefined) throw new SessionError("not_found", "Unknown repo", false);
     return found;
   }
@@ -239,6 +246,16 @@ export function createSessionManager(options: {
     answer,
     skip,
     repoPath: (name) => resolve(name).path,
+    workspace() {
+      const folder = chosenFolder();
+      let root: string;
+      try {
+        root = realpathSync(folder);
+      } catch {
+        throw new SessionError("not_ready", "That folder is missing.", false);
+      }
+      return { root, repos: store.listRepos(folder) };
+    },
     shutdown,
     isShuttingDown: () => shuttingDown,
   };

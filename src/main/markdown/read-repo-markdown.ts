@@ -1,0 +1,160 @@
+// Reads one markdown file that lives inside one repo. Main process only.
+// The window sends a path as written in the chat. This file decides whether it may be read.
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
+import type { ErrorCode } from "../../shared/ipc.js";
+
+export const MARKDOWN_MAX_BYTES = 1_000_000;
+
+const NOT_FOUND = "No file at that path.";
+const NOT_MARKDOWN = "That file is not a markdown file in this repo.";
+const OUTSIDE_REPOS = "That file is outside the workspace's repos.";
+const TOO_BIG = "This file is too big to open here.";
+const UNREADABLE = "That file could not be read.";
+
+export class MarkdownError extends Error {
+  readonly code: ErrorCode;
+  readonly retryable = false;
+
+  constructor(code: ErrorCode, message: string) {
+    super(message);
+    this.name = "MarkdownError";
+    this.code = code;
+  }
+}
+
+export type MarkdownRequest = {
+  /** A path as written in the chat or in a link: relative, or absolute. */
+  path: string;
+  /** The repo-relative path of the file that holds the link. Tried first for a relative `path`. */
+  from?: string;
+};
+
+export type ResolvedMarkdown = {
+  /** Real path of the file. Never leaves main. */
+  file: string;
+  /** Path from the repo root, with `/` separators. */
+  relativePath: string;
+};
+
+function candidates(root: string, request: MarkdownRequest): string[] {
+  if (path.isAbsolute(request.path)) return [request.path];
+  const list: string[] = [];
+  if (request.from !== undefined) list.push(path.resolve(root, path.dirname(request.from), request.path));
+  list.push(path.resolve(root, request.path));
+  return list;
+}
+
+function isInside(root: string, real: string): boolean {
+  const relative = path.relative(root, real);
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function check(root: string, candidate: string): ResolvedMarkdown {
+  let real: string;
+  try {
+    real = realpathSync(candidate);
+  } catch {
+    throw new MarkdownError("not_found", NOT_FOUND);
+  }
+  const relative = path.relative(root, real);
+  if (!isInside(root, real)) {
+    throw new MarkdownError("not_allowed", NOT_MARKDOWN);
+  }
+  if (path.extname(real).toLowerCase() !== ".md") throw new MarkdownError("not_allowed", NOT_MARKDOWN);
+  let size: number;
+  try {
+    const stat = statSync(real);
+    if (!stat.isFile()) throw new MarkdownError("not_allowed", NOT_MARKDOWN);
+    size = stat.size;
+  } catch (error) {
+    if (error instanceof MarkdownError) throw error;
+    throw new MarkdownError("io_error", UNREADABLE);
+  }
+  if (size > MARKDOWN_MAX_BYTES) throw new MarkdownError("invalid_input", TOO_BIG);
+  return { file: real, relativePath: relative.split(path.sep).join("/") };
+}
+
+/**
+ * The real file for `request` inside `repoPath`. A candidate that does not exist is skipped.
+ * A candidate that exists but is outside the repo, not a regular `.md` file, or too big is refused at once.
+ */
+export function resolveRepoMarkdown(repoPath: string, request: MarkdownRequest): ResolvedMarkdown {
+  let root: string;
+  try {
+    root = realpathSync(repoPath);
+  } catch {
+    throw new MarkdownError("not_found", NOT_FOUND);
+  }
+  for (const candidate of candidates(root, request)) {
+    try {
+      return check(root, candidate);
+    } catch (error) {
+      if (error instanceof MarkdownError && error.code === "not_found") continue;
+      throw error;
+    }
+  }
+  throw new MarkdownError("not_found", NOT_FOUND);
+}
+
+export type WorkspaceRepo = { name: string; path: string };
+
+export type LocatedMarkdown = {
+  /** The repo that owns the file. May differ from the chat's repo. */
+  repo: string;
+  /** Path from that repo's root, with `/` separators. */
+  relativePath: string;
+};
+
+function owner(repos: readonly WorkspaceRepo[], real: string): WorkspaceRepo | null {
+  for (const repo of repos) {
+    let root: string;
+    try {
+      root = realpathSync(repo.path);
+    } catch {
+      continue;
+    }
+    if (isInside(root, real)) return repo;
+  }
+  return null;
+}
+
+/**
+ * Finds the file for a path clicked in a chat. Tries the path from the workspace root first, then from
+ * the chat's repo. A candidate that does not exist is skipped. One that exists but belongs to no
+ * workspace repo is refused at once, as are the cases `resolveRepoMarkdown` refuses.
+ */
+export function locateWorkspaceMarkdown(
+  workspace: { root: string; repos: readonly WorkspaceRepo[] },
+  chatRepoPath: string,
+  request: { path: string },
+): LocatedMarkdown {
+  const list = path.isAbsolute(request.path)
+    ? [request.path]
+    : [path.resolve(workspace.root, request.path), path.resolve(chatRepoPath, request.path)];
+  for (const candidate of new Set(list)) {
+    let real: string;
+    try {
+      real = realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    const found = owner(workspace.repos, real);
+    if (found === null) throw new MarkdownError("not_allowed", OUTSIDE_REPOS);
+    const resolved = resolveRepoMarkdown(found.path, { path: real });
+    return { repo: found.name, relativePath: resolved.relativePath };
+  }
+  throw new MarkdownError("not_found", NOT_FOUND);
+}
+
+export function readRepoMarkdown(repoPath: string, request: MarkdownRequest): { text: string; relativePath: string } {
+  const resolved = resolveRepoMarkdown(repoPath, request);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(resolved.file);
+  } catch {
+    throw new MarkdownError("io_error", UNREADABLE);
+  }
+  if (bytes.includes(0)) throw new MarkdownError("not_allowed", NOT_MARKDOWN);
+  return { text: bytes.toString("utf8"), relativePath: resolved.relativePath };
+}
