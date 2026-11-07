@@ -2,8 +2,9 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/sidebar-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
+import { EventSchema } from "../src/shared/ipc.ts";
 import type { ChatStateName, RepoListItem, Settings } from "../src/shared/ipc.ts";
-import { emptySlice, initialState, reducer, shouldLeaveAfterReset, sidebarRows, type AppState, type ChatSlice } from "../src/renderer/state.ts";
+import { emptySlice, initialState, reducer, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 
 function repo(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return { name, state, pendingQuestion: state === "awaitingAnswer", hasHistory };
@@ -138,4 +139,196 @@ test("a Cursor banner on an unloaded chat survives repo-loaded", () => {
   );
   assert.deepEqual(opened.chats.api?.banner, banner);
   assert.equal(sidebarRows(opened).find((row) => row.name === "api")?.status, "error");
+});
+
+test("side events parse, and a delta without text does not", () => {
+  const started = EventSchema.parse({ type: "side.started", repo: "web", runId: "run-1", role: "review" });
+  assert.equal(started.type, "side.started");
+  const tool = EventSchema.parse({
+    type: "side.tool",
+    repo: "web",
+    runId: "run-1",
+    toolCallId: "c1",
+    name: "read",
+    status: "running",
+    summary: "a.ts",
+    offset: 0,
+  });
+  assert.equal(tool.type, "side.tool");
+  assert.equal(EventSchema.safeParse({ type: "side.delta", repo: "web", runId: "run-1" }).success, false);
+  assert.equal(EventSchema.safeParse({ type: "side.ended", repo: "web", runId: "run-1", reason: "nope" }).success, false);
+});
+
+function sideStart(state: AppState, repoName: string, role: "review" | "architect" = "review", runId = "run-1"): AppState {
+  return reducer(state, { type: "event", event: { type: "side.started", repo: repoName, runId, role } });
+}
+
+test("side.started adds a child and does not change the parent items", () => {
+  const items = [{ id: "a1", role: "agent" as const, text: "hi", at: "t", status: "interrupted" as const }];
+  const state = app(
+    [repo("web", true, "streaming")],
+    { kind: "repo", repo: "web" },
+    { web: chat({ chatState: "streaming", items, contextTokens: 50 }) },
+  );
+  assert.equal(sidebarVisible(state), false);
+  const next = sideStart(state, "web");
+  assert.equal(sidebarVisible(next), true);
+  assert.equal(next.chats.web, state.chats.web);
+  assert.equal(next.chats.web?.unseen, false);
+  assert.equal(next.chats.web?.contextTokens, 50);
+  assert.equal(sidebarRows(next)[0]?.side?.role, "review");
+  assert.equal(sidebarRows(next)[0]?.side?.active, false);
+  assert.equal(sidebarRows(next)[0]?.active, true);
+});
+
+test("side.delta and side.tool update only the side items, with the tool before the agent text", () => {
+  const state = app(
+    [repo("web", true, "streaming"), repo("api", true)],
+    { kind: "home" },
+    { web: chat({ chatState: "streaming", unseen: false, contextTokens: 80 }) },
+  );
+  const started = sideStart(state, "web", "architect");
+  const withText = reducer(started, {
+    type: "event",
+    event: { type: "side.delta", repo: "web", runId: "run-1", text: "Hello" },
+  });
+  const withTool = reducer(withText, {
+    type: "event",
+    event: {
+      type: "side.tool",
+      repo: "web",
+      runId: "run-1",
+      toolCallId: "c1",
+      name: "read",
+      status: "running",
+      summary: "a.ts",
+      offset: 0,
+    },
+  });
+  const items = withTool.sides.web?.items ?? [];
+  assert.equal(items[0]?.role, "tool");
+  assert.equal(items[0]?.role === "tool" ? items[0].offset : undefined, 0);
+  assert.equal(items[1]?.role, "agent");
+  assert.equal(items[1]?.role === "agent" ? items[1].text : "", "Hello");
+  assert.equal(withTool.chats.web, state.chats.web);
+  assert.equal(withTool.chats.web?.unseen, false);
+  assert.equal(withTool.chats.web?.contextTokens, 80);
+  const stale = reducer(withTool, {
+    type: "event",
+    event: { type: "side.delta", repo: "web", runId: "other-run", text: "nope" },
+  });
+  assert.equal(stale, withTool);
+});
+
+test("side.ended removes the child and returns to the parent chat when that watch is open", () => {
+  const state = app(
+    [repo("web", true, "streaming")],
+    { kind: "repo", repo: "web" },
+    { web: chat({ chatState: "streaming" }) },
+  );
+  const watching = reducer(sideStart(state, "web"), { type: "watch-side", repo: "web" });
+  assert.equal(watching.watchingRepo, "web");
+  assert.equal(sidebarRows(watching)[0]?.active, false);
+  assert.equal(sidebarRows(watching)[0]?.side?.active, true);
+  const ended = reducer(watching, {
+    type: "event",
+    event: { type: "side.ended", repo: "web", runId: "run-1", reason: "end" },
+  });
+  assert.equal(ended.sides.web, undefined);
+  assert.equal(ended.watchingRepo, null);
+  assert.deepEqual(ended.view, { kind: "repo", repo: "web" });
+  assert.equal(sidebarVisible(ended), false);
+});
+
+test("side.ended leaves the view on another repo", () => {
+  const state = app(
+    [repo("web", true, "streaming"), repo("api", true)],
+    { kind: "repo", repo: "api" },
+    { web: chat({ chatState: "streaming" }), api: chat() },
+  );
+  const started = sideStart(state, "web");
+  const ended = reducer(started, {
+    type: "event",
+    event: { type: "side.ended", repo: "web", runId: "run-1", reason: "stopped" },
+  });
+  assert.equal(ended.sides.web, undefined);
+  assert.equal(ended.watchingRepo, null);
+  assert.deepEqual(ended.view, { kind: "repo", repo: "api" });
+});
+
+test("side.ended with the watch runId removes that watch after the parent is ready", () => {
+  const state = app([repo("web", true)], { kind: "repo", repo: "web" }, { web: chat({ chatState: "ready" }) });
+  const started = sideStart(state, "web");
+  const ignored = reducer(started, {
+    type: "event",
+    event: { type: "side.ended", repo: "web", runId: "run-2", reason: "end" },
+  });
+  assert.equal(ignored, started);
+  const ended = reducer(started, {
+    type: "event",
+    event: { type: "side.ended", repo: "web", runId: "run-1", reason: "end" },
+  });
+  assert.equal(ended.sides.web, undefined);
+});
+
+test("repos drops a watch whose repo left", () => {
+  const state = app(
+    [repo("web", true, "streaming"), repo("api", true)],
+    { kind: "repo", repo: "web" },
+    { web: chat({ chatState: "streaming" }), api: chat() },
+  );
+  const watching = reducer(sideStart(state, "web"), { type: "watch-side", repo: "web" });
+  const listed = reducer(watching, { type: "repos", repos: [repo("api", true)] });
+  assert.equal(listed.sides.web, undefined);
+  assert.equal(listed.watchingRepo, null);
+});
+
+test("reset-chat drops that repo's watch", () => {
+  const state = app(
+    [repo("web", true, "streaming")],
+    { kind: "repo", repo: "web" },
+    { web: chat({ chatState: "streaming" }) },
+  );
+  const watching = reducer(sideStart(state, "web"), { type: "watch-side", repo: "web" });
+  const reset = reducer(watching, { type: "reset-chat", repo: "web" });
+  assert.equal(reset.sides.web, undefined);
+  assert.equal(reset.watchingRepo, null);
+});
+
+test("settings with a changed folder clears sides and watchingRepo", () => {
+  const state = {
+    ...app([repo("web", true, "streaming")], { kind: "repo", repo: "web" }, { web: chat({ chatState: "streaming" }) }),
+    settings,
+  };
+  const watching = reducer(sideStart(state, "web"), { type: "watch-side", repo: "web" });
+  const next = reducer(watching, {
+    type: "settings",
+    settings: { ...settings, folder: "/tmp/other" },
+    repos: [repo("other", false)],
+  });
+  assert.deepEqual(next.sides, {});
+  assert.equal(next.watchingRepo, null);
+});
+
+test("watch-side for a repo with no watch returns the same state", () => {
+  const state = app([repo("web", true)], { kind: "repo", repo: "web" }, { web: chat() });
+  const next = reducer(state, { type: "watch-side", repo: "web" });
+  assert.equal(next, state);
+});
+
+test("opening home or Jira clears the side view and leaves the row", () => {
+  const state = app(
+    [repo("web", true, "streaming"), repo("api", true)],
+    { kind: "repo", repo: "web" },
+    { web: chat({ chatState: "streaming" }), api: chat() },
+  );
+  const watching = reducer(sideStart(state, "web"), { type: "watch-side", repo: "web" });
+  const home = reducer(watching, { type: "open-home" });
+  assert.equal(home.watchingRepo, null);
+  assert.equal(home.sides.web?.role, "review");
+  assert.equal(sidebarRows(home).find((row) => row.name === "web")?.side?.active, false);
+  const jira = reducer(watching, { type: "open-jira" });
+  assert.equal(jira.watchingRepo, null);
+  assert.equal(jira.jiraOpen, true);
+  assert.equal(jira.sides.web?.role, "review");
 });

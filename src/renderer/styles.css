@@ -137,6 +137,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .btn.icon-btn svg circle {
   fill: var(--panel);
 }
+.btn.mark-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.btn.mark-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: block;
+  fill: currentColor;
+  stroke: none;
+}
 .btn.danger { color: var(--danger); }
 .btn:disabled { opacity: .45; cursor: default; }
 .theme-switch { display: inline-flex; gap: 4px; }
@@ -775,7 +789,9 @@ label { display: block; font-size: 13px; margin: 12px 0 4px; }
   overflow: auto;
 }
 .repo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.repo-item { display: flex; align-items: center; gap: 4px; }
+.repo-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+.repo-line { display: flex; align-items: center; gap: 4px; }
+.side-row { padding-left: 16px; }
 .repo-row { flex: 1; min-width: 0; width: auto; }
 .repo-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-remove { flex: none; }

@@ -3,6 +3,7 @@ import type { GithubProjectRef } from "../../shared/ipc.js";
 import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
 import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } from "../chat/fruits.js";
 import { NewChat } from "../chat/NewChat.js";
+import { SideThread } from "../chat/SideThread.js";
 import { GitHubPrs } from "../github/GitHubPrs.js";
 import { GitHubProjects } from "../github/GitHubProjects.js";
 import { JiraTickets } from "../jira/JiraTickets.js";
@@ -10,7 +11,7 @@ import { RepoSidebar } from "../sidebar/RepoSidebar.js";
 import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
 import type { JiraSetupProps } from "../setup/JiraSetup.js";
 import { Setup } from "../setup/Setup.js";
-import { anyBusy, reviewPhase, screenOf, sidebarRows, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
+import { anyBusy, reviewPhase, screenOf, sidebarRows, sidebarVisible, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
 import { ChatPane, InstructionsPane } from "./RepoPanes.js";
 import type { ChatApi } from "./use-chat.js";
 import type { SessionApi } from "./use-session.js";
@@ -35,7 +36,7 @@ type Props = {
 
 export function AppScreen({ state, pending, dispatch, session, setup, chat }: Props) {
   const screen = screenOf(state);
-  const hasSidebar = state.repos.length > 1;
+  const hasSidebar = sidebarVisible(state);
   const rows = sidebarRows(state);
   const chatNamesKey = rows.map((row) => row.name).join("\0");
   const assignedFruits = useMemo(
@@ -52,6 +53,19 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     const index = rows.findIndex((row) => row.name === name);
     return assignedFruits.fruits[index] ?? "mango";
   }
+  const watching = state.watchingRepo;
+  const watch = watching !== null ? state.sides[watching] : undefined;
+  const sideThread =
+    watch !== undefined && watching !== null ? (
+      <SideThread
+        repoName={watching}
+        role={watch.role}
+        items={watch.items}
+        fruit={fruitFor(watching)}
+        stopping={state.chats[watching]?.chatState === "stopping"}
+        onStop={() => void chat.stop()}
+      />
+    ) : null;
   const home = (
     <NewChat
       repos={state.repos.map((row) => row.name)}
@@ -213,6 +227,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             prsActive={state.githubPrsOpen}
             projectsActive={state.githubProjectsOpen}
             onOpen={(name) => void session.openChat(name)}
+            onOpenSide={(name) => void session.openSide(name)}
             onNew={() => dispatch({ type: "open-home" })}
             onJira={() => dispatch({ type: "open-jira" })}
             onGithubPrs={() => dispatch({ type: "open-github-prs" })}
@@ -226,7 +241,9 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
               ? home
               : screen === "instructions" && instructionsPane !== null
                 ? instructionsPane
-                : chatPane}
+                : sideThread !== null
+                  ? sideThread
+                  : chatPane}
         </div>
       ) : sidePane !== null ? (
         sidePane

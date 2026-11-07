@@ -93,7 +93,7 @@ type Answers = Record<string /* questionId */, { selected: string[] /* optionIds
 
 ## Events
 
-All events arrive on `flow:event` with a `type` discriminator and a `runId`. Every event includes `repo` as well as `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies an event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed.
+All events arrive on `flow:event` with a `type` discriminator and a `runId`. Every event includes `repo` as well as `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
 
 | `type` | Payload | Meaning |
 |--------|---------|---------|
@@ -105,6 +105,10 @@ All events arrive on `flow:event` with a `type` discriminator and a `runId`. Eve
 | `chat.context` | `{ inputTokens: number \| null }` | The context still in use for this repo. `inputTokens` is the last turn's prompt tokens. `null` means the glass is full: no report yet, a reset, or a completed summary. The window shows the percent still free against a fixed 200 000 token window |
 | `question.asked` | `{ questionId, title?, questions: Question[], offset? }` | Show the form. `offset` is the number of characters of the agent message that existed when the question was asked, so the form sits under the text written before it |
 | `question.closed` | `{ questionId, reason: "answered" \| "skipped" \| "cancelled" }` | Disable the form |
+| `side.started` | `{ role: "review" \| "architect" }` | A reviewer or architect started. The window adds a temporary left-menu row for that repo. The chat slice is unchanged |
+| `side.delta` | `{ text }` | Append `text` to that side thread's agent message. Not saved, and not applied to the chat slice |
+| `side.tool` | `{ toolCallId, name, status, summary, offset?, plan?, truncated?, subagent? }` | A tool line on the side thread. Same fields as `chat.tool`. Not saved |
+| `side.ended` | `{ reason: "end" \| "stopped" \| "error", message? }` | The side agent finished. The row leaves. If that thread is on screen, the window shows the parent chat. The transcript is dropped |
 
 ```typescript
 type Question = {

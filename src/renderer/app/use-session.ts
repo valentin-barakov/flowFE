@@ -8,6 +8,7 @@ export type SessionApi = {
   loadRepo(repo: string): Promise<ChatStateName | null>;
   refreshRepos(cancelled?: () => boolean): Promise<void>;
   openChat(repo: string): Promise<void>;
+  openSide(repo: string): Promise<void>;
   watchRepo(repo: string): void;
   invalidateRepoLoads(): void;
   holdBoot(): void;
@@ -216,6 +217,15 @@ export function useSession(options: {
     dispatch({ type: "open-repo", repo });
   }
 
+  async function openSide(repo: string): Promise<void> {
+    try {
+      await openChat(repo);
+    } catch {
+      return;
+    }
+    dispatch({ type: "watch-side", repo });
+  }
+
   function prepareReset(repo: string): void {
     const box = holds.current.get(repo);
     if (box !== undefined) {
@@ -229,6 +239,7 @@ export function useSession(options: {
     loadRepo,
     refreshRepos,
     openChat,
+    openSide,
     watchRepo,
     invalidateRepoLoads,
     holdBoot,

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Bot } from "../chat/Bot.js";
 import { CursorIcon } from "../chat/CursorIcon.js";
+import { GitHubIcon } from "../chat/GitHubIcon.js";
+import { JiraIcon } from "../chat/JiraIcon.js";
 import type { ChatFruit } from "../chat/fruits.js";
 import type { SidebarRow } from "../state.js";
 
@@ -16,6 +18,7 @@ type RepoSidebarProps = {
   prsActive: boolean;
   projectsActive: boolean;
   onOpen: (name: string) => void;
+  onOpenSide: (name: string) => void;
   onNew: () => void;
   onJira: () => void;
   onGithubPrs: () => void;
@@ -34,6 +37,7 @@ export function RepoSidebar({
   prsActive,
   projectsActive,
   onOpen,
+  onOpenSide,
   onNew,
   onJira,
   onGithubPrs,
@@ -50,16 +54,19 @@ export function RepoSidebar({
       <button type="button" className="btn" onClick={onNew}>
         New chat
       </button>
-      <button type="button" className="btn" aria-current={jiraActive ? "page" : undefined} onClick={onJira}>
+      <button type="button" className="btn mark-btn" aria-current={jiraActive ? "page" : undefined} onClick={onJira}>
+        <JiraIcon />
         Jira
       </button>
       {githubPrs ? (
-        <button type="button" className="btn" aria-current={prsActive ? "page" : undefined} onClick={onGithubPrs}>
+        <button type="button" className="btn mark-btn" aria-current={prsActive ? "page" : undefined} onClick={onGithubPrs}>
+          <GitHubIcon />
           Pull requests
         </button>
       ) : null}
       {githubProjects ? (
-        <button type="button" className="btn" aria-current={projectsActive ? "page" : undefined} onClick={onGithubProjects}>
+        <button type="button" className="btn mark-btn" aria-current={projectsActive ? "page" : undefined} onClick={onGithubProjects}>
+          <GitHubIcon />
           Projects
         </button>
       ) : null}
@@ -68,37 +75,52 @@ export function RepoSidebar({
           const blocked = row.status === "running" || row.status === "waiting" || pending;
           return (
             <li key={row.name} className="repo-item">
-              <button
-                type="button"
-                className={row.active ? "repo-row active" : "repo-row"}
-                aria-current={row.active ? "page" : undefined}
-                onClick={() => onOpen(row.name)}
-              >
-                <span className="sr">{statusText(row.status)}</span>
-                <Bot kind="agent" fruit={fruits[index] ?? "mango"} running={row.status === "running"} />
-                <span className="repo-name">{row.name}</span>
-                {row.unseen ? <span className="unseen">new</span> : null}
-                <span className={`dot ${row.status}`} />
-              </button>
-              <button
-                type="button"
-                className="btn icon-btn repo-cursor"
-                title={`Open ${row.name} in Cursor`}
-                aria-label={`Open ${row.name} in Cursor`}
-                onClick={() => onOpenFolder(row.name)}
-              >
-                <CursorIcon />
-              </button>
-              <button
-                type="button"
-                className="btn icon-btn repo-remove"
-                title={`Remove ${row.name}`}
-                aria-label={`Remove ${row.name}`}
-                disabled={blocked}
-                onClick={() => setConfirmName(row.name)}
-              >
-                <TrashIcon />
-              </button>
+              <div className="repo-line">
+                <button
+                  type="button"
+                  className={row.active ? "repo-row active" : "repo-row"}
+                  aria-current={row.active ? "page" : undefined}
+                  onClick={() => onOpen(row.name)}
+                >
+                  <span className="sr">{statusText(row.status)}</span>
+                  <Bot kind="agent" fruit={fruits[index] ?? "mango"} running={row.status === "running"} />
+                  <span className="repo-name">{row.name}</span>
+                  {row.unseen ? <span className="unseen">new</span> : null}
+                  <span className={`dot ${row.status}`} />
+                </button>
+                <button
+                  type="button"
+                  className="btn icon-btn repo-cursor"
+                  title={`Open ${row.name} in Cursor`}
+                  aria-label={`Open ${row.name} in Cursor`}
+                  onClick={() => onOpenFolder(row.name)}
+                >
+                  <CursorIcon />
+                </button>
+                <button
+                  type="button"
+                  className="btn icon-btn repo-remove"
+                  title={`Remove ${row.name}`}
+                  aria-label={`Remove ${row.name}`}
+                  disabled={blocked}
+                  onClick={() => setConfirmName(row.name)}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+              {row.side ? (
+                <button
+                  type="button"
+                  className={row.side.active ? "repo-row side-row active" : "repo-row side-row"}
+                  aria-current={row.side.active ? "page" : undefined}
+                  onClick={() => onOpenSide(row.name)}
+                >
+                  <span className="sr">Running</span>
+                  <Bot kind="agent" fruit={fruits[index] ?? "mango"} running />
+                  <span className="repo-name">{row.side.role === "review" ? "Reviewer" : "Architect"}</span>
+                  <span className="dot running" />
+                </button>
+              ) : null}
             </li>
           );
         })}

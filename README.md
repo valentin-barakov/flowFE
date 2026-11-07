@@ -2,7 +2,7 @@
 
 A local Mac app that chats with Cursor agents in a workspace folder you pick. Each git repo in that folder has its own chat, and agents in different repos can run at the same time. You can edit the open repo's rules and skills in the app. Cursor skills from your user folder are listed on that screen and loaded into the agent. The app does not change them. The agent can ask you questions as a form.
 
-When the workspace has several repos, the left menu lists the chats that are running or already have history. Remove clears that chat and takes it off the list. If that chat is the one on screen, the window returns to New chat.
+When the workspace has several repos, the left menu lists the chats that are running or already have history. Remove clears that chat and takes it off the list. If that chat is the one on screen, the window returns to New chat. While a reviewer or an architect is running, that menu also shows a row under the repo. Opening it shows what that agent is doing, and the row leaves when it finishes. A workspace with one repo shows the menu only while that row is there.
 
 The rightmost icon in the chat header opens that repo in Cursor's Agents window. Each chat in the left menu has an icon that opens that folder in the Cursor IDE. A workspace with one repo shows that folder icon in the header as well. The Cursor chat starts empty: it is not this app's conversation, and the reply already running here keeps going. Cursor has to be installed in `/Applications` or in your home `Applications` folder.
 

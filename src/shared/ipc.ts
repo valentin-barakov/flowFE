@@ -485,6 +485,9 @@ export const EVENT_CHANNEL = "flow:event";
 
 const RunId = z.string().min(1);
 
+export const SideRoleSchema = z.enum(["review", "architect"]);
+export type SideRole = z.infer<typeof SideRoleSchema>;
+
 export const EventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("chat.state"), repo: RepoNameSchema, runId: RunId, state: ChatStateSchema }),
   z.object({
@@ -543,6 +546,38 @@ export const EventSchema = z.discriminatedUnion("type", [
     repo: RepoNameSchema,
     runId: RunId,
     inputTokens: z.number().int().nonnegative().nullable(),
+  }),
+  z.object({
+    type: z.literal("side.started"),
+    repo: RepoNameSchema,
+    runId: RunId,
+    role: SideRoleSchema,
+  }),
+  z.object({
+    type: z.literal("side.delta"),
+    repo: RepoNameSchema,
+    runId: RunId,
+    text: z.string(),
+  }),
+  z.object({
+    type: z.literal("side.tool"),
+    repo: RepoNameSchema,
+    runId: RunId,
+    toolCallId: z.string().min(1),
+    name: z.string().min(1),
+    status: z.enum(["running", "ok", "error"]),
+    summary: z.string(),
+    plan: z.string().max(PLAN_TEXT_MAX).optional(),
+    truncated: z.boolean().optional(),
+    subagent: SubagentSchema.optional(),
+    offset: z.number().int().min(0).optional(),
+  }),
+  z.object({
+    type: z.literal("side.ended"),
+    repo: RepoNameSchema,
+    runId: RunId,
+    reason: z.enum(["end", "stopped", "error"]),
+    message: z.string().min(1).optional(),
   }),
 ]);
 

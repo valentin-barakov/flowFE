@@ -1,4 +1,4 @@
-import type { Answers, ChatStateName, FlowEvent, Message, PendingQuestion, Question, RepoListItem, Settings, Subagent } from "../shared/ipc.js";
+import type { Answers, ChatStateName, FlowEvent, Message, PendingQuestion, Question, RepoListItem, Settings, SideRole, Subagent } from "../shared/ipc.js";
 import { mergeSubagent } from "../shared/task.js";
 
 export type Item =
@@ -78,6 +78,9 @@ export type AppState = {
   view: View;
   repos: RepoListItem[];
   chats: Record<string, ChatSlice>;
+  sides: Record<string, SideWatch>;
+  /** The repo whose side thread is on screen. Null shows that repo's chat. */
+  watchingRepo: string | null;
   homeDraft: string;
   homeNotice: string | null;
   /** New chat is showing folder buttons for an Implement draft. */
@@ -147,11 +150,22 @@ function closePane(state: AppState, key: PaneKey): AppState {
   return next;
 }
 
+export type { SideRole };
+
+export const SIDE_AGENT_ID = "side-agent";
+
+export type SideWatch = {
+  role: SideRole;
+  runId: string;
+  items: Item[];
+};
+
 export type SidebarRow = {
   name: string;
   status: "idle" | "running" | "waiting" | "error";
   unseen: boolean;
   active: boolean;
+  side: { role: SideRole; active: boolean } | null;
 };
 
 export function sidebarRows(state: AppState): SidebarRow[] {
@@ -159,9 +173,11 @@ export function sidebarRows(state: AppState): SidebarRow[] {
   for (const row of state.repos) {
     const slice = state.chats[row.name];
     const current = state.view.kind === "repo" && state.view.repo === row.name;
-    // While a pane is open no row looks selected, but the chat underneath keeps its row.
-    const active = current && !paneOpen(state);
+    const watch = state.sides[row.name];
+    const watchingHere = state.watchingRepo === row.name;
+    const active = current && !paneOpen(state) && !watchingHere;
     if (
+      watch === undefined &&
       !current &&
       !row.hasHistory &&
       !isBusyState(row.state) &&
@@ -178,9 +194,18 @@ export function sidebarRows(state: AppState): SidebarRow[] {
       status,
       unseen: slice?.unseen === true,
       active,
+      side:
+        watch === undefined
+          ? null
+          : { role: watch.role, active: watchingHere && !paneOpen(state) && !state.instructionsOpen },
     });
   }
   return rows;
+}
+
+export function sidebarVisible(state: AppState): boolean {
+  if (state.repos.length > 1) return true;
+  return Object.keys(state.sides).length > 0;
 }
 
 export function shouldLeaveAfterReset(state: AppState, repo: string): boolean {
@@ -256,6 +281,7 @@ export type Action =
   | { type: "close-github-projects" }
   | { type: "open-home" }
   | { type: "open-repo"; repo: string }
+  | { type: "watch-side"; repo: string }
   | {
       type: "repo-loaded";
       repo: string;
@@ -305,6 +331,8 @@ export const initialState: AppState = {
   view: { kind: "home" },
   repos: [],
   chats: {},
+  sides: {},
+  watchingRepo: null,
   homeDraft: "",
   homeNotice: null,
   homePickFolder: false,
@@ -354,6 +382,8 @@ export function reducer(state: AppState, action: Action): AppState {
         editing: action.settings.setupComplete ? state.editing : false,
         instructionsOpen: folderChanged ? false : state.instructionsOpen,
         chats: folderChanged ? {} : state.chats,
+        sides: folderChanged ? {} : state.sides,
+        watchingRepo: folderChanged ? null : state.watchingRepo,
         view: folderChanged ? viewForRepos(action.repos) : state.view,
         banner: folderChanged || becameMissing ? (action.settings.folderMissing ? folderBanner() : null) : state.banner,
         homePickFolder: folderChanged ? false : state.homePickFolder,
@@ -373,19 +403,19 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, editing: false };
     case "open-instructions":
       if (state.view.kind !== "repo") return state;
-      return { ...state, instructionsOpen: true };
+      return { ...state, instructionsOpen: true, watchingRepo: null };
     case "close-instructions":
       return { ...state, instructionsOpen: false };
     case "open-jira":
-      return { ...state, ...NO_PANE, jiraOpen: true };
+      return { ...state, ...NO_PANE, jiraOpen: true, watchingRepo: null };
     case "close-jira":
       return closePane(state, "jiraOpen");
     case "open-github-prs":
-      return { ...state, ...NO_PANE, githubPrsOpen: true };
+      return { ...state, ...NO_PANE, githubPrsOpen: true, watchingRepo: null };
     case "close-github-prs":
       return closePane(state, "githubPrsOpen");
     case "open-github-projects":
-      return { ...state, ...NO_PANE, githubProjectsOpen: true };
+      return { ...state, ...NO_PANE, githubProjectsOpen: true, watchingRepo: null };
     case "close-github-projects":
       return closePane(state, "githubProjectsOpen");
     case "open-home":
@@ -395,6 +425,7 @@ export function reducer(state: AppState, action: Action): AppState {
         instructionsOpen: false,
         ...NO_PANE,
         homePickFolder: false,
+        watchingRepo: null,
       };
     case "implement-ticket":
       return {
@@ -405,12 +436,27 @@ export function reducer(state: AppState, action: Action): AppState {
         homeDraft: action.text,
         homeNotice: null,
         homePickFolder: true,
+        watchingRepo: null,
       };
     case "open-repo": {
       const current = state.chats[action.repo] ?? emptySlice();
       return {
         ...state,
         view: { kind: "repo", repo: action.repo },
+        instructionsOpen: false,
+        ...NO_PANE,
+        watchingRepo: null,
+        chats: { ...state.chats, [action.repo]: { ...current, unseen: false } },
+      };
+    }
+    case "watch-side": {
+      const watch = state.sides[action.repo];
+      if (watch === undefined) return state;
+      const current = state.chats[action.repo] ?? emptySlice();
+      return {
+        ...state,
+        view: { kind: "repo", repo: action.repo },
+        watchingRepo: action.repo,
         instructionsOpen: false,
         ...NO_PANE,
         chats: { ...state.chats, [action.repo]: { ...current, unseen: false } },
@@ -443,8 +489,12 @@ export function reducer(state: AppState, action: Action): AppState {
             : row,
         ),
       };
-    case "repos":
-      return { ...state, repos: mergeListedRepos(state, action.repos) };
+    case "repos": {
+      const names = new Set(action.repos.map((row) => row.name));
+      const sides = Object.fromEntries(Object.entries(state.sides).filter(([name]) => names.has(name)));
+      const watchingRepo = state.watchingRepo !== null && names.has(state.watchingRepo) ? state.watchingRepo : null;
+      return { ...state, repos: mergeListedRepos(state, action.repos), sides, watchingRepo };
+    }
     case "home-draft":
       return { ...state, homeDraft: action.draft };
     case "home-notice":
@@ -483,7 +533,14 @@ export function reducer(state: AppState, action: Action): AppState {
         contextTokens: null,
         contextSerial: 0,
       };
-      return placeSlice(state, action.repo, slice, { hasHistory: false });
+      const placed = placeSlice(state, action.repo, slice, { hasHistory: false });
+      const sides = { ...placed.sides };
+      delete sides[action.repo];
+      return {
+        ...placed,
+        sides,
+        watchingRepo: placed.watchingRepo === action.repo ? null : placed.watchingRepo,
+      };
     }
     case "run-started": {
       const at = new Date().toISOString();
@@ -601,7 +658,25 @@ export function toItems(messages: readonly Message[], openQuestionId: string | n
   });
 }
 
-function applyEvent(state: ChatSlice, event: FlowEvent): ChatSlice {
+type SideEvent = Extract<FlowEvent, { type: "side.started" | "side.delta" | "side.tool" | "side.ended" }>;
+type ChatStreamEvent = Exclude<FlowEvent, SideEvent>;
+
+function toolItem(event: Extract<FlowEvent, { type: "chat.tool" | "side.tool" }>): Extract<Item, { role: "tool" }> {
+  return {
+    id: event.toolCallId,
+    role: "tool",
+    name: event.name,
+    summary: event.summary,
+    status: event.status,
+    at: new Date().toISOString(),
+    ...(event.plan !== undefined ? { plan: event.plan } : {}),
+    ...(event.truncated === true ? { truncated: true } : {}),
+    ...(event.subagent !== undefined ? { subagent: event.subagent } : {}),
+    ...(event.offset !== undefined ? { offset: event.offset } : {}),
+  };
+}
+
+function applyEvent(state: ChatSlice, event: ChatStreamEvent): ChatSlice {
   if (event.type === "chat.state") {
     const busy = isBusyState(event.state);
     return {
@@ -642,18 +717,7 @@ function applyEvent(state: ChatSlice, event: FlowEvent): ChatSlice {
     return { ...state, activeRunId: state.activeRunId ?? event.runId, liveAgentId: event.messageId, items };
   }
   if (event.type === "chat.tool") {
-    const tool = {
-      id: event.toolCallId,
-      role: "tool" as const,
-      name: event.name,
-      summary: event.summary,
-      status: event.status,
-      at: new Date().toISOString(),
-      ...(event.plan !== undefined ? { plan: event.plan } : {}),
-      ...(event.truncated === true ? { truncated: true } : {}),
-      ...(event.subagent !== undefined ? { subagent: event.subagent } : {}),
-      ...(event.offset !== undefined ? { offset: event.offset } : {}),
-    };
+    const tool = toolItem(event);
     return {
       ...state,
       activeRunId: state.activeRunId ?? event.runId,
@@ -689,6 +753,14 @@ function applyEvent(state: ChatSlice, event: FlowEvent): ChatSlice {
 }
 
 function routeEvent(state: AppState, event: FlowEvent): AppState {
+  if (
+    event.type === "side.started" ||
+    event.type === "side.delta" ||
+    event.type === "side.tool" ||
+    event.type === "side.ended"
+  ) {
+    return applySide(state, event);
+  }
   const known = state.repos.some((row) => row.name === event.repo) || state.chats[event.repo] !== undefined;
   if (!known) return state;
   const current = state.chats[event.repo] ?? emptySlice();
@@ -724,6 +796,53 @@ function routeEvent(state: AppState, event: FlowEvent): AppState {
         hasHistory: markHistory ? true : row.hasHistory,
       };
     }),
+  };
+}
+
+function applySide(state: AppState, event: SideEvent): AppState {
+  const known = state.repos.some((row) => row.name === event.repo) || state.chats[event.repo] !== undefined;
+  if (!known) return state;
+  if (event.type === "side.started") {
+    const at = new Date().toISOString();
+    return {
+      ...state,
+      sides: {
+        ...state.sides,
+        [event.repo]: {
+          role: event.role,
+          runId: event.runId,
+          items: [{ id: SIDE_AGENT_ID, role: "agent", text: "", at, status: "interrupted" }],
+        },
+      },
+    };
+  }
+  const watch = state.sides[event.repo];
+  if (watch === undefined || watch.runId !== event.runId) return state;
+  if (event.type === "side.delta") {
+    return {
+      ...state,
+      sides: {
+        ...state.sides,
+        [event.repo]: { ...watch, items: appendDelta(watch.items, SIDE_AGENT_ID, event.text) },
+      },
+    };
+  }
+  if (event.type === "side.tool") {
+    const tool = toolItem(event);
+    return {
+      ...state,
+      sides: {
+        ...state.sides,
+        [event.repo]: { ...watch, items: upsertTool(watch.items, SIDE_AGENT_ID, tool) },
+      },
+    };
+  }
+  const sides = { ...state.sides };
+  delete sides[event.repo];
+  return {
+    ...state,
+    sides,
+    watchingRepo: state.watchingRepo === event.repo ? null : state.watchingRepo,
   };
 }
 

@@ -1,15 +1,8 @@
 // GitHub pull requests and Projects for the signed-in account. Main process only.
-// github.bin holds two optional tokens, their logins, and the picked repos and projects,
-// encrypted with safeStorage. Requests go to https://api.github.com and nowhere else.
 // Mango only reads. The window never sees a token.
-import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
-import { z } from "zod";
 import {
-  ciState,
   ENOUGH_ITEMS,
   GITHUB_API_ORIGIN,
-  isDoneStatus,
   isRepoFullName,
   ITEM_PAGE_SIZE,
   itemUrl,
@@ -20,17 +13,13 @@ import {
   nextLink,
   PR_PAGE_SIZE,
   PROJECT_ID,
-  reviewState,
   type GithubItemKind,
   type GithubTokenKind,
 } from "../../shared/github.js";
 import { isSavedReviewPath, readReviewVerdict } from "./pr-review-file.js";
-import { writeAtomic } from "../store/atomic-write.js";
 import type {
-  ErrorCode,
   GithubItem,
   GithubItemsResult,
-  GithubPr,
   GithubPrsResult,
   GithubProjectRef,
   GithubProjectsResult,
@@ -39,197 +28,30 @@ import type {
   GithubStatus,
 } from "../../shared/ipc.js";
 import type { SecretBox } from "../store/settings-store.js";
+import { createGithubClient } from "./github-client.js";
+import { GithubError, httpFailure, unreadable } from "./github-error.js";
+import {
+  clip,
+  parseItemsPage,
+  parsePrsResponse,
+  parseProjectsResponse,
+  parseRepoRows,
+  parseUserLogin,
+  parseViewerLogin,
+} from "./github-parse.js";
+import {
+  ITEMS_QUERY,
+  PRS_QUERY,
+  PROJECTS_QUERY,
+  REPOS_URL,
+  TOKEN_PAGES,
+  USER_URL,
+  VIEWER_QUERY,
+} from "./github-queries.js";
+import { createGithubStore } from "./github-store.js";
 
-export class GithubError extends Error {
-  readonly code: ErrorCode;
-  readonly retryable: boolean;
-
-  constructor(code: ErrorCode, message: string, retryable: boolean) {
-    super(message);
-    this.name = "GithubError";
-    this.code = code;
-    this.retryable = retryable;
-  }
-}
-
-const REQUEST_TIMEOUT_MS = 20_000;
-const GRAPHQL_URL = `${GITHUB_API_ORIGIN}/graphql`;
-const USER_URL = `${GITHUB_API_ORIGIN}/user`;
-const REPOS_URL = `${GITHUB_API_ORIGIN}/user/repos?per_page=100&sort=full_name&affiliation=owner,collaborator,organization_member`;
-
-/** The only pages the window can ask main to open besides an item. A kind that is not a key here is refused. */
-const TOKEN_PAGES: Record<GithubTokenKind, string> = {
-  repos: "https://github.com/settings/tokens/new?scopes=repo&description=Mango%20pull%20requests",
-  projects: "https://github.com/settings/tokens/new?scopes=read:project&description=Mango%20projects",
-};
-
-const VIEWER_QUERY = "query { viewer { login } }";
-
-const PRS_QUERY = `query($owner: String!, $name: String!, $first: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: $first, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      totalCount
-      nodes {
-        number
-        title
-        isDraft
-        updatedAt
-        author { login }
-        headRefName
-        baseRefName
-        reviewDecision
-        viewerLatestReview { state }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-      }
-    }
-  }
-}`;
-
-const PROJECTS_QUERY = "query { viewer { projectsV2(first: 50) { nodes { id title number closed } } } }";
-
-const ITEMS_QUERY = `query($id: ID!, $first: Int!, $after: String) {
-  node(id: $id) {
-    ... on ProjectV2 {
-      items(first: $first, after: $after) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          id
-          status: fieldValueByName(name: "Status") {
-            ... on ProjectV2ItemFieldSingleSelectValue { name }
-          }
-          content {
-            __typename
-            ... on Issue { number title state repository { nameWithOwner } }
-            ... on PullRequest { number title state repository { nameWithOwner } }
-            ... on DraftIssue { title }
-          }
-        }
-      }
-    }
-  }
-}`;
-
-const ProjectRefSchema = z.object({
-  id: z.string().regex(PROJECT_ID),
-  title: z.string().max(200),
-});
-
-const GithubDataSchema = z.object({
-  repoToken: z.string().nullable(),
-  repoLogin: z.string().nullable(),
-  projectToken: z.string().nullable(),
-  projectLogin: z.string().nullable(),
-  selectedRepos: z.array(z.string().refine(isRepoFullName)).max(MAX_SELECTED_REPOS),
-  selectedProjects: z.array(ProjectRefSchema).max(MAX_SELECTED_PROJECTS),
-});
-type GithubData = z.infer<typeof GithubDataSchema>;
-
-const EMPTY_DATA: GithubData = {
-  repoToken: null,
-  repoLogin: null,
-  projectToken: null,
-  projectLogin: null,
-  selectedRepos: [],
-  selectedProjects: [],
-};
-
-const UserSchema = z.object({ login: z.string().min(1).max(100) });
-const ViewerSchema = z.object({ viewer: UserSchema });
-
-const GraphqlEnvelopeSchema = z.object({
-  data: z.unknown().nullish(),
-  errors: z
-    .array(z.object({ type: z.string().nullish(), message: z.string().nullish() }))
-    .nullish(),
-});
-
-const ApiRepoSchema = z.object({
-  full_name: z.string(),
-  private: z.boolean().nullish(),
-  archived: z.boolean().nullish(),
-});
-
-const PrNodeSchema = z.object({
-  number: z.number().int().positive(),
-  title: z.string().nullish(),
-  isDraft: z.boolean().nullish(),
-  updatedAt: z.string().nullish(),
-  author: z.object({ login: z.string() }).nullish(),
-  headRefName: z.string().nullish(),
-  baseRefName: z.string().nullish(),
-  reviewDecision: z.string().nullish(),
-  viewerLatestReview: z.object({ state: z.string() }).nullish(),
-  commits: z
-    .object({
-      nodes: z
-        .array(
-          z
-            .object({
-              commit: z
-                .object({
-                  statusCheckRollup: z.object({ state: z.string() }).nullish(),
-                })
-                .nullish(),
-            })
-            .nullish(),
-        )
-        .nullish(),
-    })
-    .nullish(),
-});
-
-const PrsDataSchema = z.object({
-  repository: z
-    .object({
-      pullRequests: z.object({
-        totalCount: z.number().int().min(0),
-        nodes: z.array(z.unknown()).nullish(),
-      }),
-    })
-    .nullable(),
-});
-
-const ProjectNodeSchema = z.object({
-  id: z.string(),
-  title: z.string().nullish(),
-  closed: z.boolean().nullish(),
-});
-
-const ProjectsDataSchema = z.object({
-  viewer: z.object({
-    projectsV2: z.object({ nodes: z.array(z.unknown()).nullish() }),
-  }),
-});
-
-const ItemContentSchema = z.object({
-  __typename: z.string(),
-  number: z.number().int().positive().nullish(),
-  title: z.string().nullish(),
-  state: z.string().nullish(),
-  repository: z.object({ nameWithOwner: z.string() }).nullish(),
-});
-
-const ItemNodeSchema = z.object({
-  id: z.string(),
-  status: z.object({ name: z.string().nullish() }).nullish(),
-  content: ItemContentSchema.nullish(),
-});
-
-const ItemsDataSchema = z.object({
-  node: z
-    .object({
-      items: z
-        .object({
-          pageInfo: z.object({
-            hasNextPage: z.boolean(),
-            endCursor: z.string().nullish(),
-          }),
-          nodes: z.array(z.unknown()).nullish(),
-        })
-        .optional(),
-    })
-    .nullable(),
-});
+export { GithubError };
+export { parseItemsPage, parsePrsResponse, parseProjectsResponse, parseRepoRows };
 
 export type GithubService = {
   status(): GithubStatus;
@@ -274,152 +96,12 @@ export type GithubOptions = {
   fetch?: typeof globalThis.fetch;
 };
 
-/** Rows that do not parse, or whose name is odd, are skipped. */
-export function parseRepoRows(rows: readonly unknown[]): GithubRepo[] {
-  const repos: GithubRepo[] = [];
-  for (const raw of rows) {
-    const row = ApiRepoSchema.safeParse(raw);
-    if (!row.success || !isRepoFullName(row.data.full_name)) continue;
-    repos.push({
-      fullName: row.data.full_name,
-      private: row.data.private === true,
-      archived: row.data.archived === true,
-    });
-  }
-  return repos;
-}
-
-/** `null` when the answer is not the expected shape, `"missing"` when the repo is not visible to the token. */
-export function parsePrsResponse(data: unknown): Omit<GithubPrsResult, "checkout"> | "missing" | null {
-  const parsed = PrsDataSchema.safeParse(data);
-  if (!parsed.success) return null;
-  const repository = parsed.data.repository;
-  if (repository === null) return "missing";
-  const prs: GithubPr[] = [];
-  for (const raw of repository.pullRequests.nodes ?? []) {
-    const node = PrNodeSchema.safeParse(raw);
-    if (!node.success) continue;
-    const row = node.data;
-    prs.push({
-      number: row.number,
-      title: clip(row.title ?? "", 500),
-      author: clip(row.author?.login ?? "", 100),
-      headRefName: clip(row.headRefName ?? "", 200),
-      baseRefName: clip(row.baseRefName ?? "", 200),
-      isDraft: row.isDraft === true,
-      updatedAt: clip(row.updatedAt ?? "", 60),
-      review: reviewState(row.reviewDecision),
-      approvedByYou: row.viewerLatestReview?.state === "APPROVED",
-      ci: ciState(row.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
-      hasReview: false,
-      verdict: null,
-    });
-  }
-  return { prs, total: repository.pullRequests.totalCount };
-}
-
-/** Open personal projects only. A closed project or an odd id is skipped. */
-export function parseProjectsResponse(data: unknown): GithubProjectRef[] | null {
-  const parsed = ProjectsDataSchema.safeParse(data);
-  if (!parsed.success) return null;
-  const projects: GithubProjectRef[] = [];
-  for (const raw of parsed.data.viewer.projectsV2.nodes ?? []) {
-    const node = ProjectNodeSchema.safeParse(raw);
-    if (!node.success || node.data.closed === true || !PROJECT_ID.test(node.data.id)) continue;
-    projects.push({ id: node.data.id, title: clip(node.data.title ?? "", 200) });
-  }
-  return projects;
-}
-
-/**
- * One page of project items. Closed or merged issues and pull requests, and items whose Status
- * is a done name, are dropped. Drafts are kept. `"missing"` when the id is not a project.
- */
-export function parseItemsPage(
-  data: unknown,
-): { items: GithubItem[]; hasNext: boolean; endCursor: string | null } | "missing" | null {
-  const parsed = ItemsDataSchema.safeParse(data);
-  if (!parsed.success) return null;
-  const items = parsed.data.node?.items;
-  if (items === undefined) return "missing";
-  const kept: GithubItem[] = [];
-  for (const raw of items.nodes ?? []) {
-    const item = toItem(raw);
-    if (item !== null) kept.push(item);
-  }
-  return {
-    items: kept,
-    hasNext: items.pageInfo.hasNextPage,
-    endCursor: items.pageInfo.endCursor ?? null,
-  };
-}
-
-function toItem(raw: unknown): GithubItem | null {
-  const node = ItemNodeSchema.safeParse(raw);
-  if (!node.success) return null;
-  const content = node.data.content;
-  if (content === null || content === undefined) return null;
-  const status = clip(node.data.status?.name ?? "", 100);
-  if (isDoneStatus(status)) return null;
-  const id = clip(node.data.id, 200);
-  const title = clip(content.title ?? "", 500);
-  if (id === "") return null;
-  if (content.__typename === "DraftIssue") {
-    return { id, kind: "draft", repo: null, number: null, title, status };
-  }
-  if (content.__typename !== "Issue" && content.__typename !== "PullRequest") return null;
-  if (content.state !== "OPEN") return null;
-  const repo = content.repository?.nameWithOwner;
-  const number = content.number;
-  if (repo === undefined || repo === null || !isRepoFullName(repo)) return null;
-  if (number === undefined || number === null) return null;
-  return {
-    id,
-    kind: content.__typename === "PullRequest" ? "pr" : "issue",
-    repo,
-    number,
-    title,
-    status,
-  };
-}
-
 export function createGithubService(options: GithubOptions): GithubService {
-  const file = path.join(options.userDataDir, "github.bin");
-  const doFetch = options.fetch ?? globalThis.fetch;
-  let cache: GithubData | null = null;
-
-  function load(): GithubData {
-    if (cache === null) cache = readData();
-    return cache;
-  }
-
-  function readData(): GithubData {
-    if (!existsSync(file) || !options.secrets.isEncryptionAvailable()) return EMPTY_DATA;
-    try {
-      const parsed = GithubDataSchema.safeParse(
-        JSON.parse(options.secrets.decryptString(readFileSync(file))) as unknown,
-      );
-      return parsed.success ? parsed.data : EMPTY_DATA;
-    } catch {
-      return EMPTY_DATA;
-    }
-  }
-
-  function save(next: GithubData): void {
-    if (!options.secrets.isEncryptionAvailable()) {
-      throw new GithubError(
-        "io_error",
-        "This Mac cannot encrypt the GitHub tokens right now.",
-        false,
-      );
-    }
-    try {
-      writeAtomic(file, options.secrets.encryptString(JSON.stringify(next)));
-    } catch {
-      throw new GithubError("io_error", "Could not save the GitHub settings.", false);
-    }
-    cache = next;
-  }
+  const { load, save } = createGithubStore({
+    userDataDir: options.userDataDir,
+    secrets: options.secrets,
+  });
+  const { send, readJson, graphql } = createGithubClient(options.fetch ?? globalThis.fetch);
 
   function status(): GithubStatus {
     const data = load();
@@ -460,66 +142,14 @@ export function createGithubService(options: GithubOptions): GithubService {
     return token;
   }
 
-  /** One request to api.github.com. The token is never sent to another host. */
-  async function send(token: string, url: string, body?: string): Promise<Response> {
-    if (!url.startsWith(`${GITHUB_API_ORIGIN}/`)) {
-      throw new GithubError("invalid_input", "Refused a request to another host.", false);
-    }
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "Mango",
-    };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    try {
-      return await doFetch(url, {
-        method: body === undefined ? "GET" : "POST",
-        headers,
-        ...(body !== undefined ? { body } : {}),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch {
-      throw new GithubError(
-        "io_error",
-        "Could not reach GitHub. Check the connection and try again.",
-        true,
-      );
-    }
-  }
-
-  async function readJson(response: Response): Promise<unknown> {
-    try {
-      return (await response.json()) as unknown;
-    } catch {
-      throw unreadable();
-    }
-  }
-
-  async function graphql(
-    token: string,
-    scope: "repo" | "read:project",
-    query: string,
-    variables: Record<string, unknown>,
-  ): Promise<unknown> {
-    const response = await send(token, GRAPHQL_URL, JSON.stringify({ query, variables }));
-    if (!response.ok) throw httpFailure(response);
-    const envelope = GraphqlEnvelopeSchema.safeParse(await readJson(response));
-    if (!envelope.success) throw unreadable();
-    const errors = envelope.data.errors ?? [];
-    if (errors.length > 0) throw graphqlFailure(errors, scope);
-    if (envelope.data.data === undefined || envelope.data.data === null) throw unreadable();
-    return envelope.data.data;
-  }
-
   async function saveRepoToken(input: { token: string }): Promise<GithubStatus> {
     const token = input.token.trim();
     if (token === "") throw new GithubError("invalid_input", "Paste a token.", false);
     const response = await send(token, USER_URL);
     if (!response.ok) throw httpFailure(response);
-    const user = UserSchema.safeParse(await readJson(response));
-    if (!user.success) throw unreadable();
-    save({ ...load(), repoToken: token, repoLogin: user.data.login });
+    const login = parseUserLogin(await readJson(response));
+    if (login === null) throw unreadable();
+    save({ ...load(), repoToken: token, repoLogin: login });
     return status();
   }
 
@@ -536,9 +166,9 @@ export function createGithubService(options: GithubOptions): GithubService {
     const token = input.token.trim();
     if (token === "") throw new GithubError("invalid_input", "Paste a token.", false);
     const data = await graphql(token, "read:project", VIEWER_QUERY, {});
-    const viewer = ViewerSchema.safeParse(data);
-    if (!viewer.success) throw unreadable();
-    save({ ...load(), projectToken: token, projectLogin: viewer.data.viewer.login });
+    const login = parseViewerLogin(data);
+    if (login === null) throw unreadable();
+    save({ ...load(), projectToken: token, projectLogin: login });
     return status();
   }
 
@@ -723,15 +353,8 @@ export function createGithubService(options: GithubOptions): GithubService {
     ready: boolean;
     verdict: "yes" | "no" | null;
   } {
-    if (
-      !isRepoFullName(input.repo) ||
-      !load().selectedRepos.includes(input.repo)
-    ) {
-      throw new GithubError(
-        "invalid_input",
-        "Pick that repository in Setup first.",
-        false,
-      );
+    if (!isRepoFullName(input.repo) || !load().selectedRepos.includes(input.repo)) {
+      throw new GithubError("invalid_input", "Pick that repository in Setup first.", false);
     }
     const file = options.reviewFile?.(input.repo, input.number) ?? null;
     const mark = reviewMark(file, input.number);
@@ -799,72 +422,4 @@ function nextApiLink(header: string | null): string | null {
   } catch {
     return null;
   }
-}
-
-function unreadable(): GithubError {
-  return new GithubError("io_error", "GitHub sent an answer the app could not read.", true);
-}
-
-function httpFailure(response: Response): GithubError {
-  const status = response.status;
-  if (status === 401) {
-    return new GithubError("auth", "GitHub rejected the token. Check it in Setup.", false);
-  }
-  if (status === 403 || status === 429) {
-    const limited =
-      status === 429 ||
-      response.headers.get("x-ratelimit-remaining") === "0" ||
-      response.headers.get("retry-after") !== null;
-    if (limited) {
-      return new GithubError("io_error", "GitHub is limiting requests. Try again in a moment.", true);
-    }
-    return new GithubError(
-      "auth",
-      "GitHub refused this request for that token. Check its scope in Setup.",
-      false,
-    );
-  }
-  if (status === 404) {
-    return new GithubError(
-      "not_found",
-      "GitHub could not find that. Check the token and the picks in Setup.",
-      false,
-    );
-  }
-  if (status >= 500) {
-    return new GithubError("io_error", `GitHub had a problem (HTTP ${status}). Try again.`, true);
-  }
-  return new GithubError("io_error", `GitHub refused the request (HTTP ${status}).`, false);
-}
-
-function graphqlFailure(
-  errors: readonly { type?: string | null | undefined }[],
-  scope: "repo" | "read:project",
-): GithubError {
-  const types = errors.map((error) => error.type ?? "");
-  if (types.includes("INSUFFICIENT_SCOPES")) {
-    return new GithubError(
-      "auth",
-      `The token needs the ${scope} scope. Use Get token to make a new one.`,
-      false,
-    );
-  }
-  if (types.includes("FORBIDDEN")) {
-    return new GithubError(
-      "auth",
-      "GitHub refused this request for that token. Check its scope in Setup.",
-      false,
-    );
-  }
-  if (types.includes("NOT_FOUND")) {
-    return new GithubError("not_found", "GitHub could not find that for this token.", false);
-  }
-  if (types.includes("RATE_LIMITED")) {
-    return new GithubError("io_error", "GitHub is limiting requests. Try again in a moment.", true);
-  }
-  return new GithubError("io_error", "GitHub could not answer that request.", false);
-}
-
-function clip(value: string, max: number): string {
-  return value.length > max ? value.slice(0, max) : value;
 }

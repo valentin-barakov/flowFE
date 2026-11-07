@@ -21,7 +21,7 @@ import {
   type AskRequest,
   type Question,
 } from "../../shared/questions.js";
-import { AgentCallError, Cancelled, debugContext, type AgentService, type AgentStreamEvent } from "./agent-service.js";
+import { AgentCallError, Cancelled, debugContext, type AgentService, type AgentStreamEvent, type SideUpdate } from "./agent-service.js";
 import { buildPrompt, selectSeed } from "./prompt.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
 import type { ChatFile, SettingsStore } from "../store/settings-store.js";
@@ -98,6 +98,9 @@ export function createRepoSession(options: {
   };
   let state: ChatStateName = store.view().setupComplete ? "ready" : "needsSetup";
   let run: RunRecord | null = null;
+  let sideText = "";
+  let sideOffsets = new Map<string, number>();
+  let sideRunId: string | null = null;
   let pending: Pending | null = null;
   let generation = 0;
   let shuttingDown = false;
@@ -216,6 +219,7 @@ export function createRepoSession(options: {
         mode: current.mode,
         prompt,
         onEvent: (event) => handleStream(nextGeneration, event),
+        onSide: (event) => handleSide(nextGeneration, event),
       });
       if (isStale(nextGeneration)) return { ...ids, restored: false };
       return { ...ids, restored: ensured.restored };
@@ -404,6 +408,54 @@ export function createRepoSession(options: {
       }
       settle(current, "error", new SessionError(event.code, event.message, event.retryable));
     }
+  }
+
+  function handleSide(current: number, event: SideUpdate): void {
+    // Ended keeps the runId from started. Stop settles the parent, and a new send can move the generation, before this arrives.
+    if (event.type === "ended") {
+      const runId = sideRunId;
+      sideText = "";
+      sideOffsets = new Map();
+      sideRunId = null;
+      if (runId === null) return;
+      emit({
+        type: "side.ended",
+        runId,
+        reason: event.reason,
+        ...(event.message !== undefined ? { message: event.message } : {}),
+      });
+      return;
+    }
+    if (run === null || run.generation !== current || run.settled) return;
+    if (event.type === "started") {
+      sideText = "";
+      sideOffsets = new Map();
+      sideRunId = run.id;
+      emit({ type: "side.started", runId: run.id, role: event.role });
+      return;
+    }
+    if (event.type === "delta") {
+      sideText += event.text;
+      emit({ type: "side.delta", runId: run.id, text: event.text });
+      return;
+    }
+    let offset = sideOffsets.get(event.toolCallId);
+    if (offset === undefined) {
+      offset = sideText.length;
+      sideOffsets.set(event.toolCallId, offset);
+    }
+    emit({
+      type: "side.tool",
+      runId: run.id,
+      toolCallId: event.toolCallId,
+      name: event.name,
+      status: event.status,
+      summary: event.summary,
+      offset,
+      ...(event.plan !== undefined ? { plan: event.plan } : {}),
+      ...(event.truncated === true ? { truncated: true } : {}),
+      ...(event.subagent !== undefined ? { subagent: event.subagent } : {}),
+    });
   }
 
   function persistTool(current: number, event: Extract<AgentStreamEvent, { type: "tool" }>, offset: number): void {

@@ -1,18 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import type { AgentMode, Answers, ChatStateName, Theme } from "../../shared/ipc.js";
-import { Markdown } from "../markdown/Markdown.js";
 import type { Banner, Item, ModelChoice } from "../state.js";
 import { ModeSwitch, modelChoices, ThemeSwitch } from "../setup/Setup.js";
 import { BeerGlass } from "./BeerGlass.js";
+import { BlockView } from "./BlockView.js";
 import { Bot } from "./Bot.js";
 import { CursorIcon } from "./CursorIcon.js";
-import { FlyingBird } from "./FlyingBird.js";
+import { GitHubIcon } from "./GitHubIcon.js";
+import { JiraIcon } from "./JiraIcon.js";
 import type { ChatFruit } from "./fruits.js";
-import { PlanCard } from "./PlanCard.js";
-import { QuestionForm } from "./QuestionForm.js";
-import { buildBlocks, type Block } from "./segments.js";
-import { SubagentCard } from "./SubagentCard.js";
-import { ToolStrip } from "./ToolStrip.js";
+import { buildBlocks } from "./segments.js";
+import { useStickToBottom } from "./use-stick-to-bottom.js";
 
 type ChatProps = {
   repoName: string;
@@ -59,19 +57,12 @@ type ChatProps = {
 
 export function Chat(props: ChatProps) {
   const busy = props.chatState === "streaming" || props.chatState === "stopping" || props.chatState === "awaitingAnswer";
-  const threadRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
+  const { threadRef, onScroll } = useStickToBottom(props.items, props.chatState);
   const waiting = props.chatState === "awaitingAnswer";
   const liveId = busy ? lastAgent(props.items) : null;
   const blocks = useMemo(() => buildBlocks(props.items), [props.items]);
   const [confirmReset, setConfirmReset] = useState(false);
   const choices = modelChoices(props.models, props.model === "" ? null : props.model);
-
-  useEffect(() => {
-    const thread = threadRef.current;
-    if (!thread || !stickRef.current) return;
-    thread.scrollTop = thread.scrollHeight;
-  }, [props.items, props.chatState]);
 
   return (
     <section className="chat">
@@ -117,17 +108,20 @@ export function Chat(props: ChatProps) {
             <TrashIcon />
           </button>
           {props.onJira ? (
-            <button type="button" className="btn" onClick={props.onJira}>
+            <button type="button" className="btn mark-btn" onClick={props.onJira}>
+              <JiraIcon />
               Jira
             </button>
           ) : null}
           {props.onGithubPrs ? (
-            <button type="button" className="btn" onClick={props.onGithubPrs}>
+            <button type="button" className="btn mark-btn" onClick={props.onGithubPrs}>
+              <GitHubIcon />
               Pull requests
             </button>
           ) : null}
           {props.onGithubProjects ? (
-            <button type="button" className="btn" onClick={props.onGithubProjects}>
+            <button type="button" className="btn mark-btn" onClick={props.onGithubProjects}>
+              <GitHubIcon />
               Projects
             </button>
           ) : null}
@@ -216,11 +210,7 @@ export function Chat(props: ChatProps) {
         className="thread"
         ref={threadRef}
         aria-label="Conversation"
-        onScroll={() => {
-          const thread = threadRef.current;
-          if (!thread) return;
-          stickRef.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
-        }}
+        onScroll={onScroll}
       >
         {props.items.length === 0 ? (
           <div className="empty">
@@ -283,116 +273,6 @@ export function Chat(props: ChatProps) {
       </form>
     </section>
   );
-}
-
-function BlockView({
-  block,
-  liveId,
-  models,
-  selectedModel,
-  stopping,
-  waiting,
-  fruit,
-  onAnswer,
-  onSkip,
-}: {
-  block: Block;
-  liveId: string | null;
-  models: readonly ModelChoice[];
-  selectedModel: string;
-  stopping: boolean;
-  waiting: boolean;
-  fruit: ChatFruit;
-  onAnswer: (questionId: string, answers: Answers) => Promise<string | null>;
-  onSkip: (questionId: string) => Promise<string | null>;
-}) {
-  if (block.kind === "question") {
-    const item = block.item;
-    return (
-      <QuestionForm
-        {...(item.title !== undefined ? { title: item.title } : {})}
-        questions={item.questions}
-        answers={item.answers}
-        open={item.open}
-        skipped={item.skipped}
-        cancelled={item.cancelled}
-        onAnswer={(answers) => onAnswer(item.questionId, answers)}
-        onSkip={() => onSkip(item.questionId)}
-      />
-    );
-  }
-  if (block.kind === "plan") {
-    return <PlanCard markdown={block.plan} truncated={block.item.truncated === true} />;
-  }
-  if (block.kind === "subagent") {
-    return (
-      <SubagentCard
-        item={block.item}
-        live={block.agentId !== null && block.agentId === liveId}
-        models={models}
-        selectedModel={selectedModel}
-      />
-    );
-  }
-  if (block.kind === "tools") {
-    return (
-      <div className="tool-row">
-        <ToolStrip tools={block.tools} live={block.agentId !== null && block.agentId === liveId} />
-      </div>
-    );
-  }
-  if (block.kind === "user") {
-    return (
-      <div className="bubble from-user">
-        <Bot kind="user" />
-        <div>
-          <div className="who">You</div>
-          <p>{block.item.text}</p>
-        </div>
-      </div>
-    );
-  }
-  const agent = block.agent;
-  const live = agent.id === liveId;
-  const running = live && !stopping && !waiting;
-  const status = live ? (stopping ? "stopping" : waiting ? "waiting" : "streaming") : agent.status;
-  const empty = block.text === "";
-  const note = block.last && !live ? endNote(agent.status, empty) : null;
-  if (empty && !(block.last && live) && note === null) return null;
-  return (
-    <div className="bubble from-agent">
-      {block.header ? <Bot kind="agent" fruit={fruit} running={running} /> : <span aria-hidden="true" />}
-      <div>
-        {block.header ? (
-          <div className="who">
-            Mango
-            {status === "done" ? null : (
-              <span className="pill" data-status={live ? "running" : status}>
-                {status}
-              </span>
-            )}
-            {status === "streaming" ? <FlyingBird flying /> : null}
-          </div>
-        ) : null}
-        {empty ? (
-          live ? (
-            <p className="meta">{waiting ? "Waiting for an answer" : "Working…"}</p>
-          ) : null
-        ) : (
-          <Markdown text={block.text} live={running && block.last} />
-        )}
-        {note !== null ? <p className="meta">{note}</p> : null}
-      </div>
-    </div>
-  );
-}
-
-function endNote(status: "done" | "stopped" | "interrupted" | "error", empty: boolean): string | null {
-  if (status === "interrupted") return "Interrupted when the app closed";
-  if (!empty) return null;
-  if (status === "stopped") return "Stopped";
-  if (status === "error") return "The run failed";
-  return null;
 }
 
 function lastAgent(items: readonly Item[]): string | null {
