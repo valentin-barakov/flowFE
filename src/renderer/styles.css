@@ -231,6 +231,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .md :not(pre) > code { background: var(--soft); border-radius: 4px; padding: 1px 5px; }
 .md-link { color: var(--info); text-decoration: underline dotted; }
+button.md-link {
+  display: inline;
+  overflow-wrap: anywhere;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+button.md-link:hover { text-decoration-style: solid; }
 .md-table { overflow-x: auto; margin: 0 0 10px; }
 .md table { border-collapse: collapse; font-size: 13px; min-width: 100%; }
 .md th, .md td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; vertical-align: top; }
@@ -1205,3 +1216,28 @@ label { display: block; font-size: 13px; margin: 12px 0 4px; }
   color: var(--warn);
   border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
 }
+.preview-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%);
+}
+.preview-path {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview-error { padding-top: 8px; color: var(--danger); }
+.preview-body { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 32px; }
+.preview-body .md { max-width: 860px; margin: 0 auto; font-size: 14px; line-height: 1.55; }
+.preview-body .md p { white-space: normal; }
+.preview-body .md h1 { font-size: 22px; }
+.preview-body .md h2 { font-size: 18px; }

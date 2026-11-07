@@ -1,7 +1,9 @@
 import { Children, isValidElement, memo, useMemo, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import { markdownPathFromHref } from "../../shared/local-markdown.js";
 import { markdownOptions, mermaidSource } from "./markdown-config.js";
 import { MermaidBlock } from "./MermaidBlock.js";
+import { useOpenFile, type OpenFile } from "./open-file-context.js";
 
 function textOf(node: ReactNode): string {
   if (typeof node === "string") return node;
@@ -9,14 +11,23 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
-// The window refuses navigation and has no open-external command, so a link is styled text.
-function makeComponents(live: boolean): Components {
+// The window refuses navigation and has no open-external command, so an http(s) link is styled text.
+// A link to a local markdown file is a button that opens the preview window (D-21).
+function makeComponents(live: boolean, openFile: OpenFile | null): Components {
   return {
     a({ href, children }) {
+      const target = href === undefined ? null : markdownPathFromHref(href);
+      if (target === null || openFile === null) {
+        return (
+          <span className="md-link" title={href}>
+            {children}
+          </span>
+        );
+      }
       return (
-        <span className="md-link" title={href}>
+        <button type="button" className="md-link" title={`Open ${target}`} onClick={() => openFile(target)}>
           {children}
-        </span>
+        </button>
       );
     },
     table({ children }) {
@@ -38,7 +49,8 @@ function makeComponents(live: boolean): Components {
 }
 
 export const Markdown = memo(function Markdown({ text, live = false }: { text: string; live?: boolean }) {
-  const components = useMemo(() => makeComponents(live), [live]);
+  const openFile = useOpenFile();
+  const components = useMemo(() => makeComponents(live, openFile), [live, openFile]);
   return (
     <div className={live ? "md md-live" : "md"}>
       <ReactMarkdown {...markdownOptions} components={{ ...markdownOptions.components, ...components }}>

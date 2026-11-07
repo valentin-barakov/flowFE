@@ -4,9 +4,10 @@
 // Raw HTML is not enabled, so it is shown as text.
 import type { Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { remarkLocalFiles } from "./local-file-links.js";
 
 export const markdownOptions = {
-  remarkPlugins: [remarkGfm],
+  remarkPlugins: [remarkGfm, remarkLocalFiles],
   components: {
     img({ alt }) {
       return alt === undefined || alt === "" ? null : alt;
