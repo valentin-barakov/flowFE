@@ -1,3 +1,10 @@
+---
+name: ""
+overview: ""
+todos: []
+isProject: false
+---
+
 # Multi-repo parallel chats
 
 Source sketch: `.cursor/plans/multi-repo_parallel_chats_afc56e47.plan.md`. This file is the one to execute. Do not edit the sketch while implementing.
@@ -113,6 +120,7 @@ Landed `src/shared/mention.ts`, `scripts/mention-check.ts`, and `check:mentions`
 **Code**
 
 `src/shared/mention.ts` (new file)
+
 ```ts
 // Pure @repo parsing. No I/O. The renderer and scripts/mention-check.ts both use this.
 
@@ -139,7 +147,10 @@ export function findMentions(text: string): MentionHit[] {
   return hits;
 }
 
-export function parseMention(text: string, repos: readonly string[]): ParsedMention {
+export function parseMention(
+  text: string,
+  repos: readonly string[],
+): ParsedMention {
   const known = new Set(repos);
   const matched = findMentions(text).filter((hit) => known.has(hit.name));
   const names = [...new Set(matched.map((hit) => hit.name))];
@@ -147,12 +158,18 @@ export function parseMention(text: string, repos: readonly string[]): ParsedMent
   if (names.length > 1) return { ok: false, reason: "many" };
   const repo = names[0];
   const hit = matched[0];
-  if (repo === undefined || hit === undefined) return { ok: false, reason: "none" };
-  const next = `${text.slice(0, hit.start)}${text.slice(hit.end)}`.replace(/[ \t]{2,}/g, " ").trim();
+  if (repo === undefined || hit === undefined)
+    return { ok: false, reason: "none" };
+  const next = `${text.slice(0, hit.start)}${text.slice(hit.end)}`
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
   return { ok: true, repo, text: next };
 }
 
-export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
+export function mentionQuery(
+  text: string,
+  caret: number,
+): { start: number; query: string } | null {
   const before = text.slice(0, Math.max(0, caret));
   const match = OPEN_QUERY.exec(before);
   if (match === null) return null;
@@ -160,19 +177,29 @@ export function mentionQuery(text: string, caret: number): { start: number; quer
   return { start: before.length - query.length - 1, query };
 }
 
-export function filterRepoNames(repos: readonly string[], query: string): string[] {
+export function filterRepoNames(
+  repos: readonly string[],
+  query: string,
+): string[] {
   const needle = query.toLowerCase();
-  return repos.filter((name) => name !== "." && name.toLowerCase().startsWith(needle));
+  return repos.filter(
+    (name) => name !== "." && name.toLowerCase().startsWith(needle),
+  );
 }
 ```
 
 `scripts/mention-check.ts` (new file)
+
 ```ts
 // Checks @repo parsing. No network and no Electron.
 //   node --experimental-strip-types scripts/mention-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { filterRepoNames, mentionQuery, parseMention } from "../src/shared/mention.ts";
+import {
+  filterRepoNames,
+  mentionQuery,
+  parseMention,
+} from "../src/shared/mention.ts";
 
 const repos = ["api", "web"];
 
@@ -194,12 +221,21 @@ test("a mention in the middle of a sentence matches", () => {
 
 test("no mention, a prefix, and the wrong case do not match", () => {
   assert.deepEqual(parseMention("hello", repos), { ok: false, reason: "none" });
-  assert.deepEqual(parseMention("@ap hello", repos), { ok: false, reason: "none" });
-  assert.deepEqual(parseMention("@API hello", repos), { ok: false, reason: "none" });
+  assert.deepEqual(parseMention("@ap hello", repos), {
+    ok: false,
+    reason: "none",
+  });
+  assert.deepEqual(parseMention("@API hello", repos), {
+    ok: false,
+    reason: "none",
+  });
 });
 
 test("two different repos are refused", () => {
-  assert.deepEqual(parseMention("@api and @web", repos), { ok: false, reason: "many" });
+  assert.deepEqual(parseMention("@api and @web", repos), {
+    ok: false,
+    reason: "many",
+  });
 });
 
 test("the same repo named twice is one target", () => {
@@ -211,8 +247,14 @@ test("the same repo named twice is one target", () => {
 });
 
 test("an email address is not a mention", () => {
-  assert.deepEqual(parseMention("mail user@api.com", repos), { ok: false, reason: "none" });
-  assert.equal(mentionQuery("mail user@api.com", "mail user@api.com".length), null);
+  assert.deepEqual(parseMention("mail user@api.com", repos), {
+    ok: false,
+    reason: "none",
+  });
+  assert.equal(
+    mentionQuery("mail user@api.com", "mail user@api.com".length),
+    null,
+  );
 });
 
 test("the open query follows the caret", () => {
@@ -229,6 +271,7 @@ test("the popup filters by prefix and hides the root repo name", () => {
 ```
 
 `package.json` (add to `scripts`, after `check:questions`)
+
 ```json
 "check:mentions": "node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/mention-check.ts"
 ```
@@ -245,6 +288,7 @@ Landed `RepoNameSchema`, `flow:repos.list`, required `repo` on chat, question, r
 **Code**
 
 `src/shared/ipc.ts` (add after `ChatStateSchema`)
+
 ```ts
 /** A direct child directory name, or "." when the workspace folder is the only repo. */
 export const RepoNameSchema = z
@@ -252,7 +296,12 @@ export const RepoNameSchema = z
   .min(1)
   .max(255)
   .refine(
-    (name) => name === "." || (name !== ".." && !name.includes("/") && !name.includes("\\") && !name.includes("\0")),
+    (name) =>
+      name === "." ||
+      (name !== ".." &&
+        !name.includes("/") &&
+        !name.includes("\\") &&
+        !name.includes("\0")),
     "Unknown repo",
   );
 export type RepoName = z.infer<typeof RepoNameSchema>;
@@ -267,12 +316,14 @@ export type RepoListItem = z.infer<typeof RepoListItemSchema>;
 ```
 
 `src/shared/ipc.ts` (replace the `folder` line inside `SettingsSchema`)
+
 ```ts
   /** Workspace folder. Repos are its child git directories, or this folder when it is the only repo. */
   folder: z.string().nullable(),
 ```
 
 `src/shared/ipc.ts` (replace the command entries from `flow:chat.send` through `flow:agentsmd.write`)
+
 ```ts
   "flow:repos.list": {
     input: None,
@@ -331,6 +382,7 @@ export type RepoListItem = z.infer<typeof RepoListItemSchema>;
 `src/shared/ipc.ts` (add `repo: RepoNameSchema` as the first field of every object inside `EventSchema`, including `chat.state`, `chat.delta`, `chat.tool`, `chat.done`, `chat.error`, `question.asked`, and `question.closed`)
 
 `flow:chat.send` example of the same edit on an event:
+
 ```ts
   z.object({ type: z.literal("chat.delta"), repo: RepoNameSchema, runId: RunId, messageId: z.string().min(1), text: z.string() }),
 ```
@@ -351,6 +403,7 @@ Landed `listRepos`, `chatPath`, and path-addressed `readChat` / `writeChat` in `
 `src/main/settings-store.ts` (add `readdirSync` and `Dirent` to the `node:fs` import)
 
 `src/main/settings-store.ts` (replace the `SettingsStore` type's chat methods and add `listRepos`)
+
 ```ts
 export type RepoRecord = { name: string; path: string };
 
@@ -367,67 +420,75 @@ export type SettingsStore = {
 ```
 
 `src/main/settings-store.ts` (replace `chatFile`, `readChat`, and `writeChat`, and add `listRepos` to the returned object)
+
 ```ts
-  function listRepos(root: string): RepoRecord[] {
-    let resolved: string;
+function listRepos(root: string): RepoRecord[] {
+  let resolved: string;
+  try {
+    resolved = realpathSync(root);
+  } catch {
+    return [];
+  }
+  if (!isDirectory(resolved)) return [];
+  if (hasGit(resolved)) return [{ name: ".", path: resolved }];
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(resolved, { withFileTypes: true });
+  } catch {
+    return [{ name: ".", path: resolved }];
+  }
+  const found: RepoRecord[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (
+      entry.name.startsWith(".") ||
+      entry.name === ".." ||
+      entry.name.includes("/") ||
+      entry.name.includes("\\")
+    )
+      continue;
+    const child = path.join(resolved, entry.name);
+    let real: string;
     try {
-      resolved = realpathSync(root);
+      real = realpathSync(child);
     } catch {
-      return [];
+      continue;
     }
-    if (!isDirectory(resolved)) return [];
-    if (hasGit(resolved)) return [{ name: ".", path: resolved }];
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(resolved, { withFileTypes: true });
-    } catch {
-      return [{ name: ".", path: resolved }];
-    }
-    const found: RepoRecord[] = [];
-    const seen = new Set<string>();
-    for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === ".." || entry.name.includes("/") || entry.name.includes("\\")) continue;
-      const child = path.join(resolved, entry.name);
-      let real: string;
-      try {
-        real = realpathSync(child);
-      } catch {
-        continue;
-      }
-      if (!isDirectory(real) || !hasGit(real) || seen.has(real)) continue;
-      seen.add(real);
-      found.push({ name: entry.name, path: real });
-    }
-    found.sort((left, right) => left.name.localeCompare(right.name));
-    if (found.length === 0) return [{ name: ".", path: resolved }];
-    return found;
+    if (!isDirectory(real) || !hasGit(real) || seen.has(real)) continue;
+    seen.add(real);
+    found.push({ name: entry.name, path: real });
   }
+  found.sort((left, right) => left.name.localeCompare(right.name));
+  if (found.length === 0) return [{ name: ".", path: resolved }];
+  return found;
+}
 
-  function chatPath(repoPath: string): string | null {
-    let resolved: string;
-    try {
-      resolved = realpathSync(repoPath);
-    } catch {
-      return null;
-    }
-    if (!isDirectory(resolved)) return null;
-    return path.join(chatsDir, `${folderId(resolved)}.json`);
+function chatPath(repoPath: string): string | null {
+  let resolved: string;
+  try {
+    resolved = realpathSync(repoPath);
+  } catch {
+    return null;
   }
+  if (!isDirectory(resolved)) return null;
+  return path.join(chatsDir, `${folderId(resolved)}.json`);
+}
 
-  function readChat(repoPath: string): ChatFile {
-    const file = chatPath(repoPath);
-    if (file === null) return EMPTY_CHAT;
-    return readJson(file, ChatFileSchema, EMPTY_CHAT);
-  }
+function readChat(repoPath: string): ChatFile {
+  const file = chatPath(repoPath);
+  if (file === null) return EMPTY_CHAT;
+  return readJson(file, ChatFileSchema, EMPTY_CHAT);
+}
 
-  function writeChat(repoPath: string, chat: ChatFile): void {
-    const file = chatPath(repoPath);
-    if (file === null) throw new Error("Choose a folder before saving the chat.");
-    writeJson(file, chat);
-  }
+function writeChat(repoPath: string, chat: ChatFile): void {
+  const file = chatPath(repoPath);
+  if (file === null) throw new Error("Choose a folder before saving the chat.");
+  writeJson(file, chat);
+}
 ```
 
 Return `listRepos` from the factory object. Add this helper next to `isDirectory`:
+
 ```ts
 function hasGit(dir: string): boolean {
   try {
@@ -451,6 +512,7 @@ Landed repo-path arguments on every `RulesSkills` read and write, and updated `s
 **Code**
 
 `src/main/rules-skills-service.ts` (replace the `RulesSkills` type and the factory signature)
+
 ```ts
 export type RulesSkills = {
   listRules(repoPath: string): RuleSummary[];
@@ -473,6 +535,7 @@ export function createRulesSkills(): RulesSkills {
 Inside each method below, replace `const root = projectRoot(options.folder());` with `const root = projectRoot(repoPath);`. `writeAgents` must call `return readAgents(repoPath);` instead of `return readAgents();`.
 
 `listRules` (the rest of the function stays as it is):
+
 ```ts
   function listRules(repoPath: string): RuleSummary[] {
     const root = projectRoot(repoPath);
@@ -483,31 +546,38 @@ Apply that parameter and `projectRoot(repoPath)` change to `readRule(repoPath, n
 `scripts/phase2-files-check.mjs` (every test): replace `createRulesSkills({ folder: () => root })` with `createRulesSkills()`, and pass `root` as the first argument of `listRules`, `readRule`, `writeRule`, `deleteRule`, `listSkills`, `readSkill`, `writeSkill`, `deleteSkill`, `readAgents`, and `writeAgents`. Leave `seenDirty(root)` and `clearDirty(root, seen)` as they are.
 
 First test, the call shape:
+
 ```js
-    const files = createRulesSkills();
-    const rule = files.writeRule(root, {
-      name: "pirate",
-      description: "Speak like a pirate",
-      alwaysApply: true,
-      globs: "",
-      body: "Always answer in pirate speak.",
-    });
-    assert.deepEqual(
-      files.listRules(root).map((item) => item.name),
-      ["pirate"],
-    );
-    const skill = files.writeSkill(root, {
-      name: "pirate-voice",
-      description: "Voice",
-      body: "Use pirate speak for every answer.",
-    });
-    assert.equal(files.readSkill(root, "pirate-voice").body, "Use pirate speak for every answer.");
-    const agents = files.writeAgents(root, "Project notes.\n");
-    assert.equal(files.readAgents(root).body, "Project notes.");
-    files.deleteRule(root, "pirate");
-    assert.equal(files.listRules(root).length, 0);
-    assert.throws(() => files.readRule(root, "pirate"), (error) => error.code === "not_found");
-    files.deleteSkill(root, "pirate-voice");
+const files = createRulesSkills();
+const rule = files.writeRule(root, {
+  name: "pirate",
+  description: "Speak like a pirate",
+  alwaysApply: true,
+  globs: "",
+  body: "Always answer in pirate speak.",
+});
+assert.deepEqual(
+  files.listRules(root).map((item) => item.name),
+  ["pirate"],
+);
+const skill = files.writeSkill(root, {
+  name: "pirate-voice",
+  description: "Voice",
+  body: "Use pirate speak for every answer.",
+});
+assert.equal(
+  files.readSkill(root, "pirate-voice").body,
+  "Use pirate speak for every answer.",
+);
+const agents = files.writeAgents(root, "Project notes.\n");
+assert.equal(files.readAgents(root).body, "Project notes.");
+files.deleteRule(root, "pirate");
+assert.equal(files.listRules(root).length, 0);
+assert.throws(
+  () => files.readRule(root, "pirate"),
+  (error) => error.code === "not_found",
+);
+files.deleteSkill(root, "pirate-voice");
 ```
 
 The dirty test keeps `files.seenDirty(root)` and `files.clearDirty(root, seen)`, and changes `files.writeRule(rule)` to `files.writeRule(root, rule)`. The name, symlink, and rules-symlink tests change `files.listRules()`, `files.readRule(name)`, `files.writeRule(rule)`, and `files.readAgents()` the same way.
@@ -526,6 +596,7 @@ Landed `createRepoSession` in `src/main/chat-session.ts`. The emit wrapper stamp
 Add `statSync` to a new import from `node:fs`.
 
 Replace the `ChatSession` type and `createChatSession` with:
+
 ```ts
 type OmitKey<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type EventWithoutRepo = OmitKey<FlowEvent, "repo">;
@@ -564,32 +635,41 @@ export function createRepoSession(options: {
 Delete `view`, `save`, `setKey`, `clearKey`, and `listModels` from this factory. Keep `refreshIdle`, `emitState`, `isBusy`, `ask`, `answer`, `skip`, `finish`, `closePending`, `handleStream`, `persistTool`, `settle`, and `isStale`.
 
 `history` and `instructionsPending`:
-```ts
-  function history(): { messages: Message[] } {
-    return { messages: store.readChat(repoPath).messages };
-  }
 
-  function instructionsPending(): boolean {
-    return files.seenDirty(repoPath) !== 0;
-  }
+```ts
+function history(): { messages: Message[] } {
+  return { messages: store.readChat(repoPath).messages };
+}
+
+function instructionsPending(): boolean {
+  return files.seenDirty(repoPath) !== 0;
+}
 ```
 
 `reset`:
+
 ```ts
-  async function reset(): Promise<void> {
-    if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
-    if (isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
-    if (repoGone()) throw new SessionError("not_ready", "That folder is missing.", false);
-    closePending();
-    await agents.dispose();
-    try {
-      store.writeChat(repoPath, { agentId: null, messages: [] });
-    } catch (error) {
-      throw new SessionError("io_error", errorText(error), false);
-    }
-    refreshIdle();
-    emitState();
+async function reset(): Promise<void> {
+  if (shuttingDown)
+    throw new SessionError("not_ready", "The app is closing", false);
+  if (isBusy())
+    throw new SessionError(
+      "conflict",
+      "Wait for the current message to finish",
+      false,
+    );
+  if (repoGone())
+    throw new SessionError("not_ready", "That folder is missing.", false);
+  closePending();
+  await agents.dispose();
+  try {
+    store.writeChat(repoPath, { agentId: null, messages: [] });
+  } catch (error) {
+    throw new SessionError("io_error", errorText(error), false);
   }
+  refreshIdle();
+  emitState();
+}
 ```
 
 In `send`, keep the current body and apply these replacements:
@@ -605,6 +685,7 @@ In `send`, keep the current body and apply these replacements:
 In `ask`, `finish`, `persistTool`, and `settle`, replace every `store.readChat()` with `store.readChat(repoPath)` and every `store.writeChat(value)` with `store.writeChat(repoPath, value)`. Leave the rest of those functions as they are. `emit(...)` already receives `repo` from the wrapper.
 
 Replace `shutdown` and the returned object:
+
 ```ts
   function repoGone(): boolean {
     try {
@@ -662,26 +743,61 @@ Landed `src/main/session-manager.ts`, `scripts/repos-check.ts`, and `check:repos
 **Code**
 
 `src/main/session-manager.ts` (new file)
+
 ```ts
-import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../shared/questions.js";
-import type { ChatStateName, FlowEvent, Message, PendingQuestion, RepoListItem, Settings, Theme } from "../shared/ipc.js";
+import {
+  QuestionRejected,
+  QUESTION_CANCELLED,
+  type Answers,
+  type AskUser,
+} from "../shared/questions.js";
+import type {
+  ChatStateName,
+  FlowEvent,
+  Message,
+  PendingQuestion,
+  RepoListItem,
+  Settings,
+  Theme,
+} from "../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
-import { createRepoSession, SessionError, type RepoSession } from "./chat-session.js";
+import {
+  createRepoSession,
+  SessionError,
+  type RepoSession,
+} from "./chat-session.js";
 import type { RulesSkills } from "./rules-skills-service.js";
 import type { RepoRecord, SettingsStore } from "./settings-store.js";
 
 export type SessionManager = {
   view(): Settings;
-  save(partial: { folder?: string; model?: string; theme?: Theme }): Promise<Settings>;
+  save(partial: {
+    folder?: string;
+    model?: string;
+    theme?: Theme;
+  }): Promise<Settings>;
   setKey(key: string): Promise<void>;
   clearKey(): Promise<void>;
   listModels(): Promise<{ id: string; label: string }[]>;
   repos(): RepoListItem[];
-  send(repo: string, text: string): Promise<{ runId: string; userMessageId: string; agentMessageId: string; restored: boolean }>;
+  send(
+    repo: string,
+    text: string,
+  ): Promise<{
+    runId: string;
+    userMessageId: string;
+    agentMessageId: string;
+    restored: boolean;
+  }>;
   stop(repo: string): Promise<void>;
   reset(repo: string): Promise<void>;
   history(repo: string): { messages: Message[] };
-  state(repo: string): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion };
+  state(repo: string): {
+    state: ChatStateName;
+    runId?: string;
+    instructionsPending: boolean;
+    pendingQuestion?: PendingQuestion;
+  };
   answer(repo: string, questionId: string, answers: Answers): void;
   skip(repo: string, questionId: string): void;
   repoPath(repo: string): string;
@@ -714,10 +830,15 @@ export function createSessionManager(options: {
 
   function resolve(name: string): RepoRecord {
     const current = store.view();
-    if (current.folder === null) throw new SessionError("not_ready", "Choose a folder first", false);
-    if (current.folderMissing) throw new SessionError("not_ready", "That folder is missing.", false);
-    const found = store.listRepos(current.folder).find((repo) => repo.name === name);
-    if (found === undefined) throw new SessionError("not_found", "Unknown repo", false);
+    if (current.folder === null)
+      throw new SessionError("not_ready", "Choose a folder first", false);
+    if (current.folderMissing)
+      throw new SessionError("not_ready", "That folder is missing.", false);
+    const found = store
+      .listRepos(current.folder)
+      .find((repo) => repo.name === name);
+    if (found === undefined)
+      throw new SessionError("not_found", "Unknown repo", false);
     return found;
   }
 
@@ -732,7 +853,10 @@ export function createSessionManager(options: {
     const bridge: { ask: AskUser | null } = { ask: null };
     const agents = options.createAgents((request) => {
       const ask = bridge.ask;
-      if (ask === null) return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
+      if (ask === null)
+        return Promise.reject(
+          new QuestionRejected("cancelled", QUESTION_CANCELLED),
+        );
       return ask(request);
     });
     const session = createRepoSession({
@@ -765,9 +889,20 @@ export function createSessionManager(options: {
     return store.view();
   }
 
-  async function save(partial: { folder?: string; model?: string; theme?: Theme }): Promise<Settings> {
-    if ((partial.folder !== undefined || partial.model !== undefined) && anyBusy()) {
-      throw new SessionError("conflict", "Wait for every running agent to finish", false);
+  async function save(partial: {
+    folder?: string;
+    model?: string;
+    theme?: Theme;
+  }): Promise<Settings> {
+    if (
+      (partial.folder !== undefined || partial.model !== undefined) &&
+      anyBusy()
+    ) {
+      throw new SessionError(
+        "conflict",
+        "Wait for every running agent to finish",
+        false,
+      );
     }
     const previous = store.view().folder;
     let next: Settings;
@@ -781,7 +916,12 @@ export function createSessionManager(options: {
   }
 
   async function setKey(key: string): Promise<void> {
-    if (anyBusy()) throw new SessionError("conflict", "Wait for every running agent to finish", false);
+    if (anyBusy())
+      throw new SessionError(
+        "conflict",
+        "Wait for every running agent to finish",
+        false,
+      );
     try {
       store.setKey(key);
     } catch (error) {
@@ -791,19 +931,26 @@ export function createSessionManager(options: {
   }
 
   async function clearKey(): Promise<void> {
-    if (anyBusy()) throw new SessionError("conflict", "Wait for every running agent to finish", false);
+    if (anyBusy())
+      throw new SessionError(
+        "conflict",
+        "Wait for every running agent to finish",
+        false,
+      );
     store.clearKey();
     await disposeAll();
   }
 
   async function listModels(): Promise<{ id: string; label: string }[]> {
     const key = store.readKey();
-    if (key === null) throw new SessionError("auth", "Save a Cursor key first", false);
+    if (key === null)
+      throw new SessionError("auth", "Save a Cursor key first", false);
     try {
       return await options.listModels(key);
     } catch (error) {
       if (error instanceof SessionError) throw error;
-      if (error instanceof AgentCallError) throw new SessionError(error.code, error.message, error.retryable);
+      if (error instanceof AgentCallError)
+        throw new SessionError(error.code, error.message, error.retryable);
       throw new SessionError("agent_error", errorText(error), false);
     }
   }
@@ -813,7 +960,8 @@ export function createSessionManager(options: {
     if (current.folder === null || current.folderMissing) return [];
     return store.listRepos(current.folder).map((repo) => {
       const session = sessions.get(repo.name);
-      const live = session && session.path() === repo.path ? session.state() : null;
+      const live =
+        session && session.path() === repo.path ? session.state() : null;
       return {
         name: repo.name,
         state: live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
@@ -829,7 +977,12 @@ export function createSessionManager(options: {
     return { messages: store.readChat(resolve(name).path).messages };
   }
 
-  function state(name: string): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion } {
+  function state(name: string): {
+    state: ChatStateName;
+    runId?: string;
+    instructionsPending: boolean;
+    pendingQuestion?: PendingQuestion;
+  } {
     const session = existing(name);
     if (session) return session.state();
     const repo = resolve(name);
@@ -841,17 +994,23 @@ export function createSessionManager(options: {
   }
 
   async function send(name: string, text: string) {
-    if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
+    if (shuttingDown)
+      throw new SessionError("not_ready", "The app is closing", false);
     const session = await sessionFor(name);
     if (!session.isBusy() && busyCount() >= 7) {
-      throw new SessionError("conflict", "Seven agents are already running. Stop one before starting another.", false);
+      throw new SessionError(
+        "conflict",
+        "Seven agents are already running. Stop one before starting another.",
+        false,
+      );
     }
     return session.send(text);
   }
 
   async function stop(name: string): Promise<void> {
     const session = existing(name);
-    if (session === null) throw new SessionError("not_ready", "Nothing is running", false);
+    if (session === null)
+      throw new SessionError("not_ready", "Nothing is running", false);
     await session.stop();
   }
 
@@ -871,13 +1030,15 @@ export function createSessionManager(options: {
 
   function answer(name: string, questionId: string, answers: Answers): void {
     const session = existing(name);
-    if (session === null) throw new SessionError("not_found", "That question is closed", false);
+    if (session === null)
+      throw new SessionError("not_found", "That question is closed", false);
     session.answer(questionId, answers);
   }
 
   function skip(name: string, questionId: string): void {
     const session = existing(name);
-    if (session === null) throw new SessionError("not_found", "That question is closed", false);
+    if (session === null)
+      throw new SessionError("not_found", "That question is closed", false);
     session.skip(questionId);
   }
 
@@ -885,7 +1046,10 @@ export function createSessionManager(options: {
     if (shuttingDown) return;
     shuttingDown = true;
     const closing = [...sessions.values()].map((session) => session.shutdown());
-    await Promise.race([Promise.all(closing), new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 3_000))]);
+    await Promise.race([
+      Promise.all(closing),
+      new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 3_000)),
+    ]);
   }
 
   return {
@@ -909,17 +1073,25 @@ export function createSessionManager(options: {
 }
 
 function errorText(error: unknown): string {
-  if (error instanceof Error && error.message.trim() !== "") return error.message.slice(0, 400);
+  if (error instanceof Error && error.message.trim() !== "")
+    return error.message.slice(0, 400);
   return "Something went wrong";
 }
 ```
 
 `scripts/repos-check.ts` (new file)
+
 ```ts
 // Checks repo discovery, two sessions at once, and the cap of 7. No Electron and no SDK.
 //   node --experimental-strip-types scripts/repos-check.ts
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -928,7 +1100,10 @@ import type { AskUser } from "../src/shared/questions.ts";
 import type { AgentService } from "../src/main/agent-service.ts";
 import { SessionError } from "../src/main/chat-session.ts";
 import { createSessionManager } from "../src/main/session-manager.ts";
-import { createSettingsStore, type SecretBox } from "../src/main/settings-store.ts";
+import {
+  createSettingsStore,
+  type SecretBox,
+} from "../src/main/settings-store.ts";
 
 const secrets: SecretBox = {
   isEncryptionAvailable: () => true,
@@ -950,8 +1125,13 @@ test("a git workspace is the only repo", () => {
     gitRepo(root);
     mkdirSync(path.join(root, "child"));
     gitRepo(path.join(root, "child"));
-    const store = createSettingsStore({ userDataDir: path.join(root, "data"), secrets });
-    assert.deepEqual(store.listRepos(root), [{ name: ".", path: realpathSync(root) }]);
+    const store = createSettingsStore({
+      userDataDir: path.join(root, "data"),
+      secrets,
+    });
+    assert.deepEqual(store.listRepos(root), [
+      { name: ".", path: realpathSync(root) },
+    ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -960,15 +1140,24 @@ test("a git workspace is the only repo", () => {
 test("child git directories are repos, and a folder with none is itself", () => {
   const root = workspace();
   try {
-    const store = createSettingsStore({ userDataDir: path.join(root, "data"), secrets });
-    assert.deepEqual(store.listRepos(root).map((repo) => repo.name), ["."]);
+    const store = createSettingsStore({
+      userDataDir: path.join(root, "data"),
+      secrets,
+    });
+    assert.deepEqual(
+      store.listRepos(root).map((repo) => repo.name),
+      ["."],
+    );
     mkdirSync(path.join(root, "web"));
     gitRepo(path.join(root, "web"));
     mkdirSync(path.join(root, "api"));
     gitRepo(path.join(root, "api"));
     mkdirSync(path.join(root, ".hidden"));
     gitRepo(path.join(root, ".hidden"));
-    assert.deepEqual(store.listRepos(root).map((repo) => repo.name), ["api", "web"]);
+    assert.deepEqual(
+      store.listRepos(root).map((repo) => repo.name),
+      ["api", "web"],
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -980,7 +1169,10 @@ test("a symlink to a repo is not a second repo", () => {
     mkdirSync(path.join(root, "api"));
     gitRepo(path.join(root, "api"));
     symlinkSync(path.join(root, "api"), path.join(root, "alias"));
-    const store = createSettingsStore({ userDataDir: path.join(root, "data"), secrets });
+    const store = createSettingsStore({
+      userDataDir: path.join(root, "data"),
+      secrets,
+    });
     const repos = store.listRepos(root);
     assert.equal(repos.length, 1);
     assert.equal(repos[0]?.path, realpathSync(path.join(root, "api")));
@@ -994,7 +1186,10 @@ test("two repos run, the same repo conflicts, and a question stays in its repo",
   try {
     gitRepo(path.join(root, "api"));
     gitRepo(path.join(root, "web"));
-    const store = createSettingsStore({ userDataDir: path.join(root, "data"), secrets });
+    const store = createSettingsStore({
+      userDataDir: path.join(root, "data"),
+      secrets,
+    });
     store.save({ folder: root, model: "composer" });
     store.setKey("test-key");
     const gates: { resolve: () => void }[] = [];
@@ -1019,11 +1214,19 @@ test("two repos run, the same repo conflicts, and a question stays in its repo",
             if (!asked) {
               asked = true;
               const result = await ask({
-                questions: [{ id: "q", prompt: "Pick", options: [{ id: "yes", label: "Yes" }] }],
+                questions: [
+                  {
+                    id: "q",
+                    prompt: "Pick",
+                    options: [{ id: "yes", label: "Yes" }],
+                  },
+                ],
               });
               seen.push(result);
             }
-            await new Promise<void>((resolvePromise) => gates.push({ resolve: () => resolvePromise() }));
+            await new Promise<void>((resolvePromise) =>
+              gates.push({ resolve: () => resolvePromise() }),
+            );
           },
           async cancel() {},
           async dispose() {},
@@ -1034,7 +1237,11 @@ test("two repos run, the same repo conflicts, and a question stays in its repo",
     const pending = await waitFor(() => manager.state("api").pendingQuestion);
     assert.equal(pending.questions[0]?.id, "q");
     assert.equal(manager.state("web").pendingQuestion, undefined);
-    await assert.rejects(manager.send("api", "again"), (error: unknown) => error instanceof SessionError && error.code === "conflict");
+    await assert.rejects(
+      manager.send("api", "again"),
+      (error: unknown) =>
+        error instanceof SessionError && error.code === "conflict",
+    );
     const second = manager.send("web", "other");
     await waitFor(() => (gates.length >= 1 ? true : null));
     manager.answer("api", pending.questionId, { q: { selected: ["yes"] } });
@@ -1044,9 +1251,24 @@ test("two repos run, the same repo conflicts, and a question stays in its repo",
     await second;
     assert.equal(seen.length, 1);
     assert.match(seen[0] ?? "", /yes/);
-    assert.equal(store.readChat(path.join(root, "web")).messages.some((message) => message.role === "question"), false);
-    assert.equal(store.readChat(path.join(root, "api")).messages.some((message) => message.role === "question"), true);
-    assert.equal(events.some((event) => event.repo === "web" && event.type === "question.asked"), false);
+    assert.equal(
+      store
+        .readChat(path.join(root, "web"))
+        .messages.some((message) => message.role === "question"),
+      false,
+    );
+    assert.equal(
+      store
+        .readChat(path.join(root, "api"))
+        .messages.some((message) => message.role === "question"),
+      true,
+    );
+    assert.equal(
+      events.some(
+        (event) => event.repo === "web" && event.type === "question.asked",
+      ),
+      false,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1057,7 +1279,10 @@ test("an eighth busy repo is refused", async () => {
   try {
     const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
     for (const name of names) gitRepo(path.join(root, name));
-    const store = createSettingsStore({ userDataDir: path.join(root, "data"), secrets });
+    const store = createSettingsStore({
+      userDataDir: path.join(root, "data"),
+      secrets,
+    });
     store.save({ folder: root, model: "composer" });
     store.setKey("test-key");
     const manager = createSessionManager({
@@ -1083,9 +1308,20 @@ test("an eighth busy repo is refused", async () => {
       },
     });
     for (const name of names.slice(0, 7)) void manager.send(name, "hello");
-    await waitFor(() => (names.slice(0, 7).every((name) => manager.state(name).state === "streaming") ? true : null));
+    await waitFor(() =>
+      names
+        .slice(0, 7)
+        .every((name) => manager.state(name).state === "streaming")
+        ? true
+        : null,
+    );
     await assert.rejects(manager.send("h", "too many"), (error: unknown) => {
-      return error instanceof SessionError && error.code === "conflict" && error.message === "Seven agents are already running. Stop one before starting another.";
+      return (
+        error instanceof SessionError &&
+        error.code === "conflict" &&
+        error.message ===
+          "Seven agents are already running. Stop one before starting another."
+      );
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1097,14 +1333,15 @@ async function waitFor<T>(read: () => T | null | undefined): Promise<T> {
   for (;;) {
     const value = read();
     if (value !== null && value !== undefined) return value;
-    if (Date.now() - started > 2_000) throw new Error("timed out waiting for the session");
+    if (Date.now() - started > 2_000)
+      throw new Error("timed out waiting for the session");
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
   }
 }
-
 ```
 
 `package.json` (add to `scripts`)
+
 ```json
 "check:repos": "node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/repos-check.ts"
 ```
@@ -1121,6 +1358,7 @@ Landed `SessionManager` dispatch in `src/main/ipc.ts` and `createSessionManager`
 **Code**
 
 `src/main/ipc.ts` (replace the `ChatSession` import)
+
 ```ts
 import type { SessionManager } from "./session-manager.js";
 import { SessionError } from "./chat-session.js";
@@ -1129,6 +1367,7 @@ import { SessionError } from "./chat-session.js";
 `registerIpc` and `run` take `manager: SessionManager` instead of `session: ChatSession`.
 
 `src/main/ipc.ts` (replace the chat, question, and file cases inside `run`)
+
 ```ts
     case "flow:settings.get":
       return manager.view() as OutputOf<C>;
@@ -1219,31 +1458,37 @@ import { SessionError } from "./chat-session.js";
 ```
 
 `src/main/index.ts` (replace the session construction inside `start`)
+
 ```ts
-  const store = createSettingsStore({ userDataDir: app.getPath("userData"), secrets: safeStorage });
-  const files = createRulesSkills();
-  const models = createAgentService({
-    ask() {
-      return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
-    },
-  });
-  const manager = createSessionManager({
-    store,
-    files,
-    emit: (event) => publish(host, event),
-    listModels: (key) => models.listModels(key),
-    createAgents: (ask) => createAgentService({ ask }),
-  });
-  registerIpc(host, manager, files);
-  attach(createMainWindow(distDir));
-  app.on("activate", () => {
-    if (host.window === null) attach(createMainWindow(distDir));
-  });
-  app.on("before-quit", (event) => {
-    if (manager.isShuttingDown()) return;
-    event.preventDefault();
-    void manager.shutdown().finally(() => app.quit());
-  });
+const store = createSettingsStore({
+  userDataDir: app.getPath("userData"),
+  secrets: safeStorage,
+});
+const files = createRulesSkills();
+const models = createAgentService({
+  ask() {
+    return Promise.reject(
+      new QuestionRejected("cancelled", QUESTION_CANCELLED),
+    );
+  },
+});
+const manager = createSessionManager({
+  store,
+  files,
+  emit: (event) => publish(host, event),
+  listModels: (key) => models.listModels(key),
+  createAgents: (ask) => createAgentService({ ask }),
+});
+registerIpc(host, manager, files);
+attach(createMainWindow(distDir));
+app.on("activate", () => {
+  if (host.window === null) attach(createMainWindow(distDir));
+});
+app.on("before-quit", (event) => {
+  if (manager.isShuttingDown()) return;
+  event.preventDefault();
+  void manager.shutdown().finally(() => app.quit());
+});
 ```
 
 Add imports for `createSessionManager` from `./session-manager.js`. Remove the `askBridge` block and the `createChatSession` import. Keep the `QuestionRejected` import.
@@ -1260,8 +1505,18 @@ Landed per-repo `chats` slices, `routeEvent`, and the new reducer actions in `sr
 **Code**
 
 `src/renderer/state.ts` (add these types and replace `AppState`, `Action`, `initialState`, `reducer`, and `screenOf`)
+
 ```ts
-import type { Answers, ChatStateName, FlowEvent, Message, PendingQuestion, Question, RepoListItem, Settings } from "../shared/ipc.js";
+import type {
+  Answers,
+  ChatStateName,
+  FlowEvent,
+  Message,
+  PendingQuestion,
+  Question,
+  RepoListItem,
+  Settings,
+} from "../shared/ipc.js";
 
 export type ChatSlice = {
   loaded: boolean;
@@ -1315,12 +1570,16 @@ export function emptySlice(): ChatSlice {
 }
 
 export function isBusyState(state: ChatStateName): boolean {
-  return state === "streaming" || state === "stopping" || state === "awaitingAnswer";
+  return (
+    state === "streaming" || state === "stopping" || state === "awaitingAnswer"
+  );
 }
 
 export function anyBusy(state: AppState): boolean {
   if (state.repos.some((row) => isBusyState(row.state))) return true;
-  return Object.values(state.chats).some((slice) => isBusyState(slice.chatState));
+  return Object.values(state.chats).some((slice) =>
+    isBusyState(slice.chatState),
+  );
 }
 ```
 
@@ -1338,26 +1597,45 @@ export function anyBusy(state: AppState): boolean {
 - `event`: call `routeEvent(state, action.event)` below.
 
 `src/renderer/state.ts` (event routing used by the `event` case)
+
 ```ts
 function routeEvent(state: AppState, event: FlowEvent): AppState {
-  const known = state.repos.some((row) => row.name === event.repo) || state.chats[event.repo] !== undefined;
+  const known =
+    state.repos.some((row) => row.name === event.repo) ||
+    state.chats[event.repo] !== undefined;
   if (!known) return state;
   const current = state.chats[event.repo] ?? emptySlice();
   let slice = applyEvent(current, event);
   const onScreen = state.view.kind === "repo" && state.view.repo === event.repo;
-  if (!onScreen && (event.type === "chat.done" || event.type === "chat.error" || event.type === "question.asked")) {
+  if (
+    !onScreen &&
+    (event.type === "chat.done" ||
+      event.type === "chat.error" ||
+      event.type === "question.asked")
+  ) {
     slice = { ...slice, unseen: true };
   }
-  const repos = state.repos.map((row) => (row.name === event.repo ? rowAfterEvent(row, event) : row));
+  const repos = state.repos.map((row) =>
+    row.name === event.repo ? rowAfterEvent(row, event) : row,
+  );
   return { ...state, repos, chats: { ...state.chats, [event.repo]: slice } };
 }
 
 function rowAfterEvent(row: RepoListItem, event: FlowEvent): RepoListItem {
   if (event.type === "chat.state") {
-    return { ...row, state: event.state, pendingQuestion: event.state === "awaitingAnswer" };
+    return {
+      ...row,
+      state: event.state,
+      pendingQuestion: event.state === "awaitingAnswer",
+    };
   }
   if (event.type === "question.asked") {
-    return { ...row, state: "awaitingAnswer", pendingQuestion: true, hasHistory: true };
+    return {
+      ...row,
+      state: "awaitingAnswer",
+      pendingQuestion: true,
+      hasHistory: true,
+    };
   }
   if (event.type === "chat.done" || event.type === "chat.error") {
     return { ...row, state: "ready", pendingQuestion: false, hasHistory: true };
@@ -1370,11 +1648,15 @@ function rowAfterEvent(row: RepoListItem, event: FlowEvent): RepoListItem {
 ```
 
 `screenOf`:
+
 ```ts
-export function screenOf(state: AppState): "loading" | "setup" | "instructions" | "home" | "chat" {
+export function screenOf(
+  state: AppState,
+): "loading" | "setup" | "instructions" | "home" | "chat" {
   if (!state.booted || state.settings === null) return "loading";
   if (!state.settings.setupComplete || state.editing) return "setup";
-  if (state.instructionsOpen && state.view.kind === "repo") return "instructions";
+  if (state.instructionsOpen && state.view.kind === "repo")
+    return "instructions";
   if (state.view.kind === "home") return "home";
   return "chat";
 }
@@ -1396,6 +1678,7 @@ Landed `MentionComposer`, `NewChat`, and `RepoSidebar`, and appended the home an
 **Code**
 
 `src/renderer/MentionComposer.tsx` (new file)
+
 ```tsx
 import { useState } from "react";
 import { filterRepoNames, mentionQuery } from "../shared/mention.js";
@@ -1410,7 +1693,15 @@ type MentionComposerProps = {
   onSend: () => void;
 };
 
-export function MentionComposer({ id, value, repos, disabled, placeholder, onChange, onSend }: MentionComposerProps) {
+export function MentionComposer({
+  id,
+  value,
+  repos,
+  disabled,
+  placeholder,
+  onChange,
+  onSend,
+}: MentionComposerProps) {
   const [caret, setCaret] = useState(0);
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(0);
@@ -1435,7 +1726,9 @@ export function MentionComposer({ id, value, repos, disabled, placeholder, onCha
                 type="button"
                 role="option"
                 aria-selected={index === selected}
-                className={index === selected ? "mention-hit active" : "mention-hit"}
+                className={
+                  index === selected ? "mention-hit active" : "mention-hit"
+                }
                 onMouseDown={(event) => {
                   event.preventDefault();
                   choose(name);
@@ -1459,7 +1752,9 @@ export function MentionComposer({ id, value, repos, disabled, placeholder, onCha
           setOpen(true);
           setSelected(0);
         }}
-        onKeyUp={(event) => setCaret((event.target as HTMLTextAreaElement).selectionStart ?? 0)}
+        onKeyUp={(event) =>
+          setCaret((event.target as HTMLTextAreaElement).selectionStart ?? 0)
+        }
         onClick={(event) => {
           setCaret(event.currentTarget.selectionStart ?? 0);
           setOpen(true);
@@ -1472,10 +1767,16 @@ export function MentionComposer({ id, value, repos, disabled, placeholder, onCha
           }
           if (shown && event.key === "ArrowUp") {
             event.preventDefault();
-            setSelected((index) => (index - 1 + matches.length) % matches.length);
+            setSelected(
+              (index) => (index - 1 + matches.length) % matches.length,
+            );
             return;
           }
-          if (shown && (event.key === "Tab" || event.key === "Enter") && matches[selected] !== undefined) {
+          if (
+            shown &&
+            (event.key === "Tab" || event.key === "Enter") &&
+            matches[selected] !== undefined
+          ) {
             event.preventDefault();
             choose(matches[selected]);
             return;
@@ -1497,6 +1798,7 @@ export function MentionComposer({ id, value, repos, disabled, placeholder, onCha
 ```
 
 `src/renderer/NewChat.tsx` (new file)
+
 ```tsx
 import { MentionComposer } from "./MentionComposer.js";
 
@@ -1509,12 +1811,21 @@ type NewChatProps = {
   onSend: () => void;
 };
 
-export function NewChat({ repos, draft, notice, pending, onDraft, onSend }: NewChatProps) {
+export function NewChat({
+  repos,
+  draft,
+  notice,
+  pending,
+  onDraft,
+  onSend,
+}: NewChatProps) {
   return (
     <section className="home">
       <div className="titles">
         <h2>New chat</h2>
-        <p className="lead">Type @ and a repo name. The agent runs in that repo.</p>
+        <p className="lead">
+          Type @ and a repo name. The agent runs in that repo.
+        </p>
       </div>
       {notice ? <p className="notice">{notice}</p> : null}
       <form
@@ -1536,7 +1847,11 @@ export function NewChat({ repos, draft, notice, pending, onDraft, onSend }: NewC
           onChange={onDraft}
           onSend={onSend}
         />
-        <button type="submit" className="btn primary" disabled={pending || draft.trim() === ""}>
+        <button
+          type="submit"
+          className="btn primary"
+          disabled={pending || draft.trim() === ""}
+        >
           Send
         </button>
       </form>
@@ -1546,6 +1861,7 @@ export function NewChat({ repos, draft, notice, pending, onDraft, onSend }: NewC
 ```
 
 `src/renderer/RepoSidebar.tsx` (new file)
+
 ```tsx
 export type SidebarRow = {
   name: string;
@@ -1569,7 +1885,11 @@ export function RepoSidebar({ rows, onOpen, onNew }: RepoSidebarProps) {
       <ul className="repo-list">
         {rows.map((row) => (
           <li key={row.name}>
-            <button type="button" className={row.active ? "repo-row active" : "repo-row"} onClick={() => onOpen(row.name)}>
+            <button
+              type="button"
+              className={row.active ? "repo-row active" : "repo-row"}
+              onClick={() => onOpen(row.name)}
+            >
               <span className={`dot ${row.status}`} />
               <span>{row.name}</span>
               {row.unseen ? <span className="unseen">new</span> : null}
@@ -1583,8 +1903,14 @@ export function RepoSidebar({ rows, onOpen, onNew }: RepoSidebarProps) {
 ```
 
 `src/renderer/styles.css` (append)
+
 ```css
-.app > .shell { flex: 1; display: flex; min-height: 0; min-width: 0; }
+.app > .shell {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
 .sidebar {
   width: 196px;
   flex: none;
@@ -1595,8 +1921,16 @@ export function RepoSidebar({ rows, onOpen, onNew }: RepoSidebarProps) {
   padding: 8px;
   overflow: auto;
 }
-.repo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.repo-row, .mention-hit {
+.repo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.repo-row,
+.mention-hit {
   width: 100%;
   text-align: left;
   border: 1px solid transparent;
@@ -1607,16 +1941,49 @@ export function RepoSidebar({ rows, onOpen, onNew }: RepoSidebarProps) {
   gap: 8px;
   align-items: center;
 }
-.repo-row.active, .mention-hit.active { background: var(--soft); border-color: var(--line); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
-.dot.running { background: var(--info); }
-.dot.waiting { background: var(--warn); }
-.dot.error { background: var(--danger); }
-.dot.idle { background: var(--ok); }
-.unseen { margin-left: auto; color: var(--accent); font-size: 11px; }
-.home { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
-.mention { position: relative; flex: 1; }
-.mention textarea { width: 100%; }
+.repo-row.active,
+.mention-hit.active {
+  background: var(--soft);
+  border-color: var(--line);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.dot.running {
+  background: var(--info);
+}
+.dot.waiting {
+  background: var(--warn);
+}
+.dot.error {
+  background: var(--danger);
+}
+.dot.idle {
+  background: var(--ok);
+}
+.unseen {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 11px;
+}
+.home {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.mention {
+  position: relative;
+  flex: 1;
+}
+.mention textarea {
+  width: 100%;
+}
 .mention-list {
   position: absolute;
   left: 0;
@@ -1630,7 +1997,12 @@ export function RepoSidebar({ rows, onOpen, onNew }: RepoSidebarProps) {
   border-radius: 8px;
   box-shadow: var(--shadow);
 }
-.shell > .chat, .shell > .editor, .shell > .home { flex: 1; min-width: 0; }
+.shell > .chat,
+.shell > .editor,
+.shell > .home {
+  flex: 1;
+  min-width: 0;
+}
 ```
 
 The mention check from Step 1 covers `mentionQuery` and `filterRepoNames`. The popup keys are checked manually in Step 11.
@@ -1653,120 +2025,142 @@ Add a ref `holds: Map<string, { hold: boolean; events: FlowEvent[] }>` and `load
 `dispatchEvent(event)` dispatches `{ type: "event", event }` and, for `chat.done` or `chat.error`, reloads history for `event.repo` only when `loadTokens` for that repo is unchanged.
 
 `src/renderer/App.tsx` (`loadRepo`, `sendRepo`, and `sendHome`)
+
 ```tsx
-  async function loadRepo(repo: string): Promise<ChatStateName | null> {
-    const token = (loadTokens.current.get(repo) ?? 0) + 1;
-    loadTokens.current.set(repo, token);
-    const box = bucket(repo);
-    box.hold = true;
+async function loadRepo(repo: string): Promise<ChatStateName | null> {
+  const token = (loadTokens.current.get(repo) ?? 0) + 1;
+  loadTokens.current.set(repo, token);
+  const box = bucket(repo);
+  box.hold = true;
+  const [history, chat] = await Promise.all([
+    window.flow.invoke("flow:chat.history", { repo }),
+    window.flow.invoke("flow:chat.state", { repo }),
+  ]);
+  if (loadTokens.current.get(repo) !== token) return null;
+  const queued = box.events.splice(0);
+  box.hold = false;
+  if (!history.ok || !chat.ok) {
+    for (const event of queued) dispatchEvent(event);
+    return null;
+  }
+  dispatch({
+    type: "repo-loaded",
+    repo,
+    messages: history.value.messages,
+    chatState: chat.value.state,
+    ...(chat.value.runId ? { runId: chat.value.runId } : {}),
+    instructionsPending: chat.value.instructionsPending,
+    ...(chat.value.pendingQuestion
+      ? { pendingQuestion: chat.value.pendingQuestion }
+      : {}),
+  });
+  for (const event of queued) dispatchEvent(event);
+  return chat.value.state;
+}
+
+async function sendRepo(repo: string, text: string): Promise<void> {
+  const box = bucket(repo);
+  box.hold = true;
+  dispatch({ type: "sending", repo, text });
+  setPending(true);
+  const result = await window.flow.invoke("flow:chat.send", { repo, text });
+  if (!result.ok) {
     const [history, chat] = await Promise.all([
       window.flow.invoke("flow:chat.history", { repo }),
       window.flow.invoke("flow:chat.state", { repo }),
     ]);
-    if (loadTokens.current.get(repo) !== token) return null;
-    const queued = box.events.splice(0);
-    box.hold = false;
-    if (!history.ok || !chat.ok) {
-      for (const event of queued) dispatchEvent(event);
-      return null;
-    }
-    dispatch({
-      type: "repo-loaded",
-      repo,
-      messages: history.value.messages,
-      chatState: chat.value.state,
-      ...(chat.value.runId ? { runId: chat.value.runId } : {}),
-      instructionsPending: chat.value.instructionsPending,
-      ...(chat.value.pendingQuestion ? { pendingQuestion: chat.value.pendingQuestion } : {}),
-    });
-    for (const event of queued) dispatchEvent(event);
-    return chat.value.state;
-  }
-
-  async function sendRepo(repo: string, text: string): Promise<void> {
-    const box = bucket(repo);
-    box.hold = true;
-    dispatch({ type: "sending", repo, text });
-    setPending(true);
-    const result = await window.flow.invoke("flow:chat.send", { repo, text });
-    if (!result.ok) {
-      const [history, chat] = await Promise.all([
-        window.flow.invoke("flow:chat.history", { repo }),
-        window.flow.invoke("flow:chat.state", { repo }),
-      ]);
-      const queued = box.events.splice(0);
-      box.hold = false;
-      setPending(false);
-      const messages = history.ok ? history.value.messages : [];
-      dispatch({
-        type: "send-failed",
-        repo,
-        messages,
-        chatState: chat.ok ? chat.value.state : "ready",
-        banner: bannerFrom(result.error),
-      });
-      if (!messages.some((message) => message.role === "user" && message.text === text)) {
-        dispatch({ type: "draft", repo, draft: text });
-      }
-      for (const event of queued) dispatchEvent(event);
-      return;
-    }
     const queued = box.events.splice(0);
     box.hold = false;
     setPending(false);
+    const messages = history.ok ? history.value.messages : [];
     dispatch({
-      type: "run-started",
+      type: "send-failed",
       repo,
-      runId: result.value.runId,
-      userMessageId: result.value.userMessageId,
-      agentMessageId: result.value.agentMessageId,
-      text,
-      restored: result.value.restored,
+      messages,
+      chatState: chat.ok ? chat.value.state : "ready",
+      banner: bannerFrom(result.error),
     });
+    if (
+      !messages.some(
+        (message) => message.role === "user" && message.text === text,
+      )
+    ) {
+      dispatch({ type: "draft", repo, draft: text });
+    }
     for (const event of queued) dispatchEvent(event);
+    return;
   }
+  const queued = box.events.splice(0);
+  box.hold = false;
+  setPending(false);
+  dispatch({
+    type: "run-started",
+    repo,
+    runId: result.value.runId,
+    userMessageId: result.value.userMessageId,
+    agentMessageId: result.value.agentMessageId,
+    text,
+    restored: result.value.restored,
+  });
+  for (const event of queued) dispatchEvent(event);
+}
 
-  async function sendHome(): Promise<void> {
-    const text = stateRef.current.homeDraft;
-    const names = stateRef.current.repos.map((row) => row.name);
-    const parsed = parseMention(text, names);
-    if (!parsed.ok) {
-      dispatch({ type: "home-notice", notice: parsed.reason === "many" ? "One repo per message." : "Pick a repo with @." });
-      return;
-    }
-    if (parsed.text === "") {
-      dispatch({ type: "home-notice", notice: "Write a message after the repo name." });
-      return;
-    }
-    const row = stateRef.current.repos.find((item) => item.name === parsed.repo);
-    const slice = stateRef.current.chats[parsed.repo];
-    const busy = isBusyState(row?.state ?? "ready") || (slice !== undefined && isBusyState(slice.chatState));
-    const blocked = `${parsed.repo} already has a running agent. Open it or stop it first.`;
-    if (busy) {
+async function sendHome(): Promise<void> {
+  const text = stateRef.current.homeDraft;
+  const names = stateRef.current.repos.map((row) => row.name);
+  const parsed = parseMention(text, names);
+  if (!parsed.ok) {
+    dispatch({
+      type: "home-notice",
+      notice:
+        parsed.reason === "many"
+          ? "One repo per message."
+          : "Pick a repo with @.",
+    });
+    return;
+  }
+  if (parsed.text === "") {
+    dispatch({
+      type: "home-notice",
+      notice: "Write a message after the repo name.",
+    });
+    return;
+  }
+  const row = stateRef.current.repos.find((item) => item.name === parsed.repo);
+  const slice = stateRef.current.chats[parsed.repo];
+  const busy =
+    isBusyState(row?.state ?? "ready") ||
+    (slice !== undefined && isBusyState(slice.chatState));
+  const blocked = `${parsed.repo} already has a running agent. Open it or stop it first.`;
+  if (busy) {
+    dispatch({ type: "home-notice", notice: blocked });
+    return;
+  }
+  const running = new Set<string>();
+  for (const item of stateRef.current.repos) {
+    if (isBusyState(item.state)) running.add(item.name);
+  }
+  for (const [name, chat] of Object.entries(stateRef.current.chats)) {
+    if (isBusyState(chat.chatState)) running.add(name);
+  }
+  if (running.size >= 7) {
+    dispatch({
+      type: "home-notice",
+      notice:
+        "Seven agents are already running. Stop one before starting another.",
+    });
+    return;
+  }
+  if (slice?.loaded !== true) {
+    const loaded = await loadRepo(parsed.repo);
+    if (loaded !== null && isBusyState(loaded)) {
       dispatch({ type: "home-notice", notice: blocked });
       return;
     }
-    const running = new Set<string>();
-    for (const item of stateRef.current.repos) {
-      if (isBusyState(item.state)) running.add(item.name);
-    }
-    for (const [name, chat] of Object.entries(stateRef.current.chats)) {
-      if (isBusyState(chat.chatState)) running.add(name);
-    }
-    if (running.size >= 7) {
-      dispatch({ type: "home-notice", notice: "Seven agents are already running. Stop one before starting another." });
-      return;
-    }
-    if (slice?.loaded !== true) {
-      const loaded = await loadRepo(parsed.repo);
-      if (loaded !== null && isBusyState(loaded)) {
-        dispatch({ type: "home-notice", notice: blocked });
-        return;
-      }
-    }
-    dispatch({ type: "open-repo", repo: parsed.repo });
-    await sendRepo(parsed.repo, parsed.text);
   }
+  dispatch({ type: "open-repo", repo: parsed.repo });
+  await sendRepo(parsed.repo, parsed.text);
+}
 ```
 
 `bucket(repo)` returns the hold record for that repo, creating `{ hold: false, events: [] }` the first time. `openChat(repo)` calls `loadRepo` when the slice is not `loaded`, then dispatches `open-repo`.
@@ -1791,10 +2185,14 @@ Landed `repoName` and `workspaceBusy` on Chat, `repo` on the rules, skills, and 
 **Code**
 
 `src/renderer/Chat.tsx` (props): replace `folder: string` with `repoName: string` and add `workspaceBusy: boolean`. Keep `folder` as well so a `.` repo can show the workspace folder's last path segment. Header:
+
 ```tsx
-          <span className="meta" title={props.repoName === "." ? props.folder : props.repoName}>
-            {props.repoName === "." ? folderName(props.folder) : props.repoName}
-          </span>
+<span
+  className="meta"
+  title={props.repoName === "." ? props.folder : props.repoName}
+>
+  {props.repoName === "." ? folderName(props.folder) : props.repoName}
+</span>
 ```
 
 Disable the model `<select>` when `props.workspaceBusy` is true as well as `busy`. Disable the Setup button when `props.workspaceBusy` is true. Change the reset button label and the dialog title from "New chat" to "Reset chat", and the dialog sentence to "This clears the conversation for this repo. The next message starts a new agent." Change the empty-state sentence to "Messages start here. The agent works in this repo."
@@ -1802,33 +2200,42 @@ Disable the model `<select>` when `props.workspaceBusy` is true as well as `busy
 `src/renderer/Instructions.tsx`: add `repo: string` to `InstructionsProps` and pass `repo={repo}` to `RulesEditor`, `SkillsEditor`, and `AgentsEditor`.
 
 `AgentsEditor` takes `repo: string` and uses it in both invokes:
+
 ```tsx
     void window.flow.invoke("flow:agentsmd.read", { repo }).then((result) => {
 ```
+
 ```tsx
-    const result = await window.flow.invoke("flow:agentsmd.write", { repo, body });
+const result = await window.flow.invoke("flow:agentsmd.write", { repo, body });
 ```
+
 Add `repo` to that effect's dependency array.
 
 `src/renderer/RulesEditor.tsx`: add `repo: string` to the props. Each invoke gains `repo`:
+
 ```tsx
-    const listed = await window.flow.invoke("flow:rules.list", { repo });
-    const result = await window.flow.invoke("flow:rules.read", { repo, name });
-    const result = await window.flow.invoke("flow:rules.write", {
-      repo,
-      name,
-      description: draft.description,
-      alwaysApply: draft.alwaysApply,
-      globs: draft.globs,
-      body: draft.body,
-    });
-    const result = await window.flow.invoke("flow:rules.delete", { repo, name: selected });
+const listed = await window.flow.invoke("flow:rules.list", { repo });
+const result = await window.flow.invoke("flow:rules.read", { repo, name });
+const result = await window.flow.invoke("flow:rules.write", {
+  repo,
+  name,
+  description: draft.description,
+  alwaysApply: draft.alwaysApply,
+  globs: draft.globs,
+  body: draft.body,
+});
+const result = await window.flow.invoke("flow:rules.delete", {
+  repo,
+  name: selected,
+});
 ```
+
 Add `repo` to the load effect's dependency list.
 
 `src/renderer/SkillsEditor.tsx`: the same `repo` prop and the same four edits for `flow:skills.list`, `flow:skills.read`, `flow:skills.write`, and `flow:skills.delete`.
 
 `src/renderer/Setup.tsx`: add `repos: { name: string }[]` and `locked: boolean` to `SetupProps`. Disable the key buttons, the folder button, and the model `<select>` when `locked` is true. Replace the folder block:
+
 ```tsx
         <label>Workspace folder</label>
         <div className="secret">
@@ -1947,18 +2354,19 @@ Landed the decision, architecture, session, IPC, README, docs README, and packag
 
 **Affected documents**
 
-| Document | What changes | Status |
-|----------|--------------|--------|
-| `docs/decisions.md` | Replace D-5 and Q-1 with one chat per repo. Adjust the D-6 reason line. | done |
-| `docs/architecture.md` | Workspace, `SessionManager`, one agent per repo, folder layout, out of scope. | done |
-| `docs/session-and-questions.md` | Per-repo state, home screen, global busy rules. | done |
-| `docs/ipc-contract.md` | `repo` on commands and events, `flow:repos.list`. | done |
-| `README.md` | Workspace wording and the new checks. | done |
-| `docs/README.md` | Opening description and the status line for the new checks. | done |
+| Document                        | What changes                                                                  | Status |
+| ------------------------------- | ----------------------------------------------------------------------------- | ------ |
+| `docs/decisions.md`             | Replace D-5 and Q-1 with one chat per repo. Adjust the D-6 reason line.       | done   |
+| `docs/architecture.md`          | Workspace, `SessionManager`, one agent per repo, folder layout, out of scope. | done   |
+| `docs/session-and-questions.md` | Per-repo state, home screen, global busy rules.                               | done   |
+| `docs/ipc-contract.md`          | `repo` on commands and events, `flow:repos.list`.                             | done   |
+| `README.md`                     | Workspace wording and the new checks.                                         | done   |
+| `docs/README.md`                | Opening description and the status line for the new checks.                   | done   |
 
 **Edits**
 
 `docs/decisions.md` (replace section D-5)
+
 ```markdown
 ### D-5: One chat per repo (accepted)
 
@@ -1968,16 +2376,19 @@ The saved folder is a workspace. Each git repo in it has one chat file, `chats/<
 ```
 
 `docs/decisions.md` (D-6 reason sentence)
+
 ```markdown
 **Reason:** one conversation per repo and a small message list. A database adds a dependency and a native build for no query need.
 ```
 
 `docs/decisions.md` (Q-1 row)
+
 ```markdown
 | Q-1 | One chat per folder, or several? | **Answered (Valentin, 2026-11-06):** one chat per repo inside a workspace folder. Several repos run at once. See D-5 | none |
 ```
 
 `docs/architecture.md` (replace the opening paragraph, the context diagram's Folder node label, and the main-process diagram's Session node)
+
 ```markdown
 Mango is two processes. The Electron **main** process owns everything with authority: the API key, the workspace folder, the repo files, one agent per repo, and each repo's pending question. The **renderer** is a React view with no Node access. It sends validated commands and paints events. Main is the source of truth; the renderer holds nothing that cannot be rebuilt by asking main.
 ```
@@ -1990,6 +2401,7 @@ Mango is two processes. The Electron **main** process owns everything with autho
 ```
 
 Add a row to the module table:
+
 ```markdown
 | `session-manager.ts` | The repo map, lazy `AgentService` per repo, global busy checks, shutdown | Call the SDK itself |
 ```
@@ -1997,6 +2409,7 @@ Add a row to the module table:
 Change the `chat-session.ts` row's Owns cell to "One repo's state machine, current run, and pending question".
 
 Replace the chat data row and the sentence under the table:
+
 ```markdown
 | Chat messages and `agentId` | `settings-store` | `userData/chats/<repoId>.json` | Messages, yes; `agentId`, no |
 ```
@@ -2006,24 +2419,27 @@ Replace the chat data row and the sentence under the table:
 ```
 
 Replace the folder-layout `src/main` and `src/shared` and `src/renderer` and `scripts` lines:
+
 ```markdown
-  main/       index.ts, window.ts, ipc.ts, session-manager.ts, chat-session.ts,
-              agent-service.ts, prompt.ts, rules-skills-service.ts, settings-store.ts
-  shared/     ipc.ts, questions.ts, mention.ts
-  renderer/   main.tsx, App.tsx, state.ts, Setup.tsx, Chat.tsx, NewChat.tsx,
-              MentionComposer.tsx, RepoSidebar.tsx, QuestionForm.tsx,
-              Instructions.tsx, RulesEditor.tsx, SkillsEditor.tsx, Bot.tsx,
-              global.d.ts, styles.css
-scripts/      phase0-spike.ts, phase2-files-check.mjs, phase3-questions-check.ts,
-              mention-check.ts, repos-check.ts, packaged-sdk-check.mjs, after-pack.cjs
+main/ index.ts, window.ts, ipc.ts, session-manager.ts, chat-session.ts,
+agent-service.ts, prompt.ts, rules-skills-service.ts, settings-store.ts
+shared/ ipc.ts, questions.ts, mention.ts
+renderer/ main.tsx, App.tsx, state.ts, Setup.tsx, Chat.tsx, NewChat.tsx,
+MentionComposer.tsx, RepoSidebar.tsx, QuestionForm.tsx,
+Instructions.tsx, RulesEditor.tsx, SkillsEditor.tsx, Bot.tsx,
+global.d.ts, styles.css
+scripts/ phase0-spike.ts, phase2-files-check.mjs, phase3-questions-check.ts,
+mention-check.ts, repos-check.ts, packaged-sdk-check.mjs, after-pack.cjs
 ```
 
 Replace the out-of-scope sentence's "several agents" phrase:
+
 ```markdown
 Windows and Linux, signing and auto-update, the cloud runtime, several chats per repo, an orchestrator, a database, user-level `~/.cursor` editing, and GitHub integration. At most 7 repo agents run at once.
 ```
 
 `docs/session-and-questions.md` (replace the opening paragraph and the New chat paragraph)
+
 ```markdown
 One chat per repo. `session-manager` owns the map of repos. Each `RepoSession` owns one state, one current run, and at most one pending question. The renderer mirrors that state per repo; it never decides it. A workspace with several repos shows a home screen. The user picks a repo by typing `@name`. A workspace with one repo opens that chat directly.
 ```
@@ -2033,6 +2449,7 @@ One chat per repo. `session-manager` owns the map of repos. Each `RepoSession` o
 ```
 
 Add this section after the state table:
+
 ```markdown
 ## Several repos
 
@@ -2040,11 +2457,13 @@ Each repo runs the state machine above on its own. `flow:chat.send` for a repo t
 ```
 
 `docs/ipc-contract.md` (add after the rule about `runId`)
+
 ```markdown
 - Commands that touch a chat, a question, rules, skills, or `AGENTS.md` take `repo`. `repo` is `.` when the workspace folder is the only repo, otherwise a direct child directory name. Main resolves it against the scanned repo list. An unknown name returns `not_found`. No command returns a repo path.
 ```
 
 Add this row to the command table, and add `repo` to the input cells of `flow:chat.send`, `flow:chat.stop`, `flow:chat.history`, `flow:chat.state`, `flow:chat.reset`, `flow:question.answer`, `flow:question.skip`, every `flow:rules.*` and `flow:skills.*` command, and both `flow:agentsmd.*` commands:
+
 ```markdown
 | `flow:repos.list` | none | `{ repos: { name, state, pendingQuestion, hasHistory }[] }` | `hasHistory` is true when that repo's chat file has any message. `pendingQuestion` is true while a form is open in that repo |
 ```
@@ -2054,6 +2473,7 @@ Change the `flow:chat.send` notes so `conflict` is "that repo is not `ready`", a
 In the events section, say every event includes `repo` as well as `runId`. The renderer applies an event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run.
 
 `README.md` (replace the opening paragraph and add checks)
+
 ```markdown
 A local Mac app that chats with Cursor agents in a workspace folder you pick. Each git repo in that folder has its own chat, and agents in different repos can run at the same time. You can edit the open repo's rules and skills in the app. The agent can ask you questions as a form.
 ```
@@ -2068,11 +2488,13 @@ npm run check:repos
 Add one sentence under Checks: `check:mentions` covers `@repo` parsing. `check:repos` covers repo discovery and two sessions at once. File-path checks stay in `scripts/phase2-files-check.mjs`.
 
 `package.json` `description`:
+
 ```json
 "description": "Mango is a local Mac app that chats with Cursor agents, one per repo, in a workspace folder.",
 ```
 
 `docs/README.md` (replace the first paragraph)
+
 ```markdown
 Mango is a small Electron + React Mac app that runs local Cursor agents (`@cursor/sdk`, local runtime) in a workspace folder the user picks. Each git repo has one chat. The user edits the open repo's rules and skills in the app and chats with that repo's agent. The agent can ask the user questions as forms.
 ```
