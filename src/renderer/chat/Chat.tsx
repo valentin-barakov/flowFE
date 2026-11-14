@@ -8,6 +8,8 @@ import { Bot } from "./Bot.js";
 import { CursorIcon } from "./CursorIcon.js";
 import { GitHubIcon } from "./GitHubIcon.js";
 import { JiraIcon } from "./JiraIcon.js";
+import { OpenFileProvider } from "../markdown/open-file-context.js";
+import { useOpenFile } from "../markdown/use-open-file.js";
 import type { ChatFruit } from "./fruits.js";
 import { buildBlocks } from "./segments.js";
 import { useStickToBottom } from "./use-stick-to-bottom.js";
@@ -62,6 +64,7 @@ export function Chat(props: ChatProps) {
   const liveId = busy ? lastAgent(props.items) : null;
   const blocks = useMemo(() => buildBlocks(props.items), [props.items]);
   const [confirmReset, setConfirmReset] = useState(false);
+  const files = useOpenFile(props.repoName);
   const choices = modelChoices(props.models, props.model === "" ? null : props.model);
 
   return (
@@ -206,35 +209,42 @@ export function Chat(props: ChatProps) {
           </div>
         </div>
       ) : null}
-      <div
-        className="thread"
-        ref={threadRef}
-        aria-label="Conversation"
-        onScroll={onScroll}
-      >
-        {props.items.length === 0 ? (
-          <div className="empty">
-            <Bot kind="agent" fruit={props.fruit} large />
-            <h2>No messages yet</h2>
-            <p>Messages start here. The agent works in this repo.</p>
-          </div>
-        ) : (
-          blocks.map((block) => (
-            <BlockView
-              key={block.key}
-              block={block}
-              liveId={liveId}
-              models={props.models}
-              selectedModel={props.model}
-              stopping={props.chatState === "stopping"}
-              waiting={waiting}
-              fruit={props.fruit}
-              onAnswer={props.onAnswer}
-              onSkip={props.onSkip}
-            />
-          ))
-        )}
-      </div>
+      <OpenFileProvider markdown={files.markdown} code={files.code}>
+        <div
+          className="thread"
+          ref={threadRef}
+          aria-label="Conversation"
+          onScroll={onScroll}
+        >
+          {props.items.length === 0 ? (
+            <div className="empty">
+              <Bot kind="agent" fruit={props.fruit} large />
+              <h2>No messages yet</h2>
+              <p>Messages start here. The agent works in this repo.</p>
+            </div>
+          ) : (
+            blocks.map((block) => (
+              <BlockView
+                key={block.key}
+                block={block}
+                liveId={liveId}
+                models={props.models}
+                selectedModel={props.model}
+                stopping={props.chatState === "stopping"}
+                waiting={waiting}
+                fruit={props.fruit}
+                onAnswer={props.onAnswer}
+                onSkip={props.onSkip}
+              />
+            ))
+          )}
+        </div>
+      </OpenFileProvider>
+      {files.message !== null ? (
+        <p className="notice" role="status" data-testid="markdown-open-notice">
+          {files.message}
+        </p>
+      ) : null}
       {waiting ? <p className="notice">The agent is waiting for an answer.</p> : null}
       {props.instructionsPending ? <p className="notice">Saved rules and skills apply to the next message.</p> : null}
       {props.notice ? <p className="notice">{props.notice}</p> : null}

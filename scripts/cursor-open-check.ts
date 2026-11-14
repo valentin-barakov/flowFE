@@ -1,8 +1,20 @@
 // Argv and schema for opening Cursor. This check does not start Cursor.
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/cursor-open-check.ts
 import assert from "node:assert/strict";
-import test from "node:test";
-import { CURSOR_BINS, CursorOpenError, cursorArgs, openCursor } from "../src/main/cursor/cursor-open.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { after } from "node:test";
+import {
+  CURSOR_BINS,
+  CursorOpenError,
+  cursorArgs,
+  cursorGotoArgs,
+  openCursor,
+  openCursorFile,
+  type CursorIo,
+  type Workspace,
+} from "../src/main/cursor/cursor-open.ts";
 import { COMMANDS } from "../src/shared/ipc.ts";
 
 test("agent and editor args", () => {
@@ -70,4 +82,86 @@ test("the command accepts a repo name and a target, and rejects a path", () => {
   assert.equal(open.input.safeParse({ repo: "../up", target: "agent" }).success, false);
   assert.deepEqual(open.output.parse({}), {});
   assert.equal(open.output.safeParse({ path: "/tmp" }).success, false);
+});
+
+test("goto args put the file, line, and column in one argument, defaulting to 1", () => {
+  assert.deepEqual(cursorGotoArgs("/tmp/repo/src/a.ts", 10, 5), ["--goto", "/tmp/repo/src/a.ts:10:5"]);
+  assert.deepEqual(cursorGotoArgs("/tmp/repo/src/a.ts"), ["--goto", "/tmp/repo/src/a.ts:1:1"]);
+  assert.deepEqual(cursorGotoArgs("/tmp/repo/src/a.ts", 7), ["--goto", "/tmp/repo/src/a.ts:7:1"]);
+});
+
+test("the openFile command takes a repo, a path, and an optional line and column", () => {
+  const openFile = COMMANDS["flow:cursor.openFile"];
+  assert.deepEqual(openFile.input.parse({ repo: "web", path: "src/a.ts" }), { repo: "web", path: "src/a.ts" });
+  assert.deepEqual(openFile.input.parse({ repo: "web", path: "src/a.ts", line: 10, col: 4 }), {
+    repo: "web",
+    path: "src/a.ts",
+    line: 10,
+    col: 4,
+  });
+  assert.equal(openFile.input.safeParse({ repo: "web", path: "src/a.ts", line: 0 }).success, false);
+  assert.equal(openFile.input.safeParse({ repo: "web", path: "src/a.ts", line: 1.5 }).success, false);
+  assert.equal(openFile.input.safeParse({ repo: "web", path: "" }).success, false);
+  assert.equal(openFile.input.safeParse({ repo: "web", path: "a\0.ts" }).success, false);
+  assert.equal(openFile.input.safeParse({ repo: "../up", path: "a.ts" }).success, false);
+  assert.deepEqual(openFile.output.parse({}), {});
+});
+
+const root = mkdtempSync(path.join(tmpdir(), "mango-code-"));
+const repo = path.join(root, "repo");
+const other = path.join(root, "other");
+const outside = path.join(root, "outside");
+mkdirSync(path.join(repo, "src"), { recursive: true });
+mkdirSync(path.join(other, "src"), { recursive: true });
+mkdirSync(outside, { recursive: true });
+writeFileSync(path.join(repo, "src", "a.ts"), "x\n");
+writeFileSync(path.join(other, "src", "c.ts"), "y\n");
+writeFileSync(path.join(outside, "secret.ts"), "z\n");
+symlinkSync(path.join(outside, "secret.ts"), path.join(repo, "link.ts"));
+
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const workspace: Workspace = { root, repos: [{ name: "repo", path: repo }, { name: "other", path: other }] };
+
+function recordingIo(calls: string[][]): CursorIo {
+  return { exists: () => true, start: async (_bin, args) => void calls.push(args) };
+}
+
+function refused(chatRepo: string, rawPath: string, code: string): Promise<void> {
+  return assert.rejects(
+    () => openCursorFile(workspace, chatRepo, { path: rawPath }, { exists: () => true, start: async () => {} }),
+    (error: unknown) => error instanceof CursorOpenError && error.code === code && error.retryable === false,
+    `${rawPath} should be ${code}`,
+  );
+}
+
+test("a chat path opens the real file in Cursor with goto args", async () => {
+  const calls: string[][] = [];
+  await openCursorFile(workspace, repo, { path: "src/a.ts", line: 3, col: 2 }, recordingIo(calls));
+  assert.deepEqual(calls, [["--goto", `${realpathSync(path.join(repo, "src", "a.ts"))}:3:2`]]);
+});
+
+test("a path is tried from the workspace folder first, then the chat's repo", async () => {
+  const workspaceFirst: string[][] = [];
+  await openCursorFile(workspace, repo, { path: "other/src/c.ts" }, recordingIo(workspaceFirst));
+  assert.deepEqual(workspaceFirst, [["--goto", `${realpathSync(path.join(other, "src", "c.ts"))}:1:1`]]);
+  const repoFallback: string[][] = [];
+  await openCursorFile(workspace, repo, { path: "src/a.ts" }, recordingIo(repoFallback));
+  assert.deepEqual(repoFallback, [["--goto", `${realpathSync(path.join(repo, "src", "a.ts"))}:1:1`]]);
+});
+
+test("a path that leaves the repos, a symlink out, a directory, and a missing file are refused", async () => {
+  await refused(repo, "../outside/secret.ts", "not_allowed");
+  await refused(repo, path.join(outside, "secret.ts"), "not_allowed");
+  await refused(repo, "link.ts", "not_allowed");
+  await refused(repo, "src", "not_allowed");
+  await refused(repo, "src/missing.ts", "not_found");
+});
+
+test("a missing Cursor app is reported before the file is located", async () => {
+  await assert.rejects(
+    () => openCursorFile(workspace, repo, { path: "src/a.ts" }, { exists: () => false, start: async () => {} }),
+    (error: unknown) =>
+      error instanceof CursorOpenError && error.code === "not_found" && error.message === "Cursor is not installed.",
+  );
 });

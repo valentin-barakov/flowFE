@@ -5,14 +5,20 @@ import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, t
 import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
 import { GithubError, type GithubService } from "./github/github-service.js";
-import { CursorOpenError, openCursor } from "./cursor/cursor-open.js";
+import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { JiraError, type JiraService } from "./jira/jira-service.js";
 import type { RulesSkills } from "./instructions/rules-skills-service.js";
 import { FilesError } from "./instructions/rules-skills-service.js";
+import { locateWorkspaceMarkdown, MarkdownError, readRepoMarkdown } from "./markdown/read-repo-markdown.js";
+import { senderAllowed } from "./sender-policy.js";
 
 export type IpcHost = {
   window: BrowserWindow | null;
   senderId: number;
+  /** webContents id of the markdown preview window, or -1 when none is open. */
+  previewSenderId: number;
+  /** Opens the preview window (or focuses it) on a repo-relative markdown path main already checked. */
+  openPreview(repo: string, relativePath: string): void;
 };
 
 export function registerIpc(
@@ -25,7 +31,8 @@ export function registerIpc(
   const channels = Object.keys(COMMANDS) as CommandChannel[];
   for (const channel of channels) {
     ipcMain.handle(channel, async (event, input: unknown): Promise<Result<OutputOf<typeof channel>>> => {
-      if (host.window === null || event.sender.id !== host.senderId) {
+      const ids = { window: host.window !== null, mainId: host.senderId, previewId: host.previewSenderId };
+      if (!senderAllowed(channel, event.sender.id, ids)) {
         return failure("not_allowed", "Wrong sender", false);
       }
       const parsed = COMMANDS[channel].input.safeParse(input);
@@ -41,6 +48,7 @@ export function registerIpc(
         if (error instanceof JiraError) return failure(error.code, error.message, error.retryable);
         if (error instanceof GithubError) return failure(error.code, error.message, error.retryable);
         if (error instanceof CursorOpenError) return failure(error.code, error.message, error.retryable);
+        if (error instanceof MarkdownError) return failure(error.code, error.message, error.retryable);
         return failure("io_error", "Something went wrong", false);
       }
     });
@@ -208,6 +216,34 @@ async function run<C extends CommandChannel>(
       const body = input as InputOf<"flow:cursor.open">;
       await openCursor(body.target, manager.repoPath(body.repo));
       return {} as OutputOf<C>;
+    }
+    case "flow:cursor.openFile": {
+      const body = input as InputOf<"flow:cursor.openFile">;
+      const workspace = manager.workspace();
+      const chatRepo = workspace.repos.find((repo) => repo.name === body.repo);
+      if (chatRepo === undefined) throw new SessionError("not_found", "Unknown repo", false);
+      await openCursorFile(workspace, chatRepo.path, {
+        path: body.path,
+        ...(body.line !== undefined ? { line: body.line } : {}),
+        ...(body.col !== undefined ? { col: body.col } : {}),
+      });
+      return {} as OutputOf<C>;
+    }
+    case "flow:markdown.open": {
+      const body = input as InputOf<"flow:markdown.open">;
+      const workspace = manager.workspace();
+      const chatRepo = workspace.repos.find((repo) => repo.name === body.repo);
+      if (chatRepo === undefined) throw new SessionError("not_found", "Unknown repo", false);
+      const found = locateWorkspaceMarkdown(workspace, chatRepo.path, { path: body.path });
+      host.openPreview(found.repo, found.relativePath);
+      return {} as OutputOf<C>;
+    }
+    case "flow:markdown.read": {
+      const body = input as InputOf<"flow:markdown.read">;
+      return readRepoMarkdown(manager.repoPath(body.repo), {
+        path: body.path,
+        ...(body.from !== undefined ? { from: body.from } : {}),
+      }) as OutputOf<C>;
     }
     default:
       return assertNever(channel);

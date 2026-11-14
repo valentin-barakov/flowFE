@@ -16,10 +16,12 @@ import { createJiraService } from "./jira/jira-service.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
 import { createSessionManager } from "./chat/session-manager.js";
 import { createSettingsStore } from "./store/settings-store.js";
-import { createMainWindow } from "./window.js";
+import { createMainWindow, createPreviewWindow, loadPreview, previewQuery } from "./window.js";
 
 const distDir = path.resolve(import.meta.dirname, "..");
-const host: IpcHost = { window: null, senderId: -1 };
+// The one markdown preview window, or null. Reused by every click.
+let preview: BrowserWindow | null = null;
+const host: IpcHost = { window: null, senderId: -1, previewSenderId: -1, openPreview };
 
 function attach(window: BrowserWindow): void {
   host.window = window;
@@ -28,7 +30,32 @@ function attach(window: BrowserWindow): void {
     if (host.window === window) {
       host.window = null;
       host.senderId = -1;
+      if (preview !== null && !preview.isDestroyed()) preview.close();
     }
+  });
+}
+
+function clearPreview(): void {
+  preview = null;
+  host.previewSenderId = -1;
+}
+
+// Only a repo name and a repo-relative path main already checked reach this function.
+function openPreview(repo: string, relativePath: string): void {
+  const query = previewQuery(repo, relativePath);
+  if (preview !== null && !preview.isDestroyed()) {
+    void loadPreview(preview, distDir, query);
+    if (preview.isMinimized()) preview.restore();
+    preview.focus();
+    return;
+  }
+  const created = createPreviewWindow(distDir, query);
+  const senderId = created.webContents.id;
+  preview = created;
+  host.previewSenderId = senderId;
+  created.on("closed", () => {
+    if (preview !== created) return;
+    clearPreview();
   });
 }
 

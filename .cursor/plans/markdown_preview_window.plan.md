@@ -10,6 +10,104 @@ A path written in a chat, such as `.cursor/plans/jira_github_button_icons.plan.m
 
 **Deviation from the draft in `~/.cursor/plans/markdown_preview_window_45fa70ed.plan.md`:** the draft passed `onOpenFile` down through `BlockView` and `PlanCard`. This plan uses a React context (`OpenFileProvider`) instead, so `BlockView.tsx` and `PlanCard.tsx` stay unchanged. Chat and the side thread each provide it once around their thread.
 
+## Amendment: workspace-first lookup (answer to the open question, Valentin, 2026-11-07)
+
+Answer: a path clicked in a chat is tried **first relative to the workspace folder, then relative to the chat's repo**. A hit must stay inside **one repo of the workspace** (a repo from `store.listRepos(folder)`); the preview opens with **that file's own repo name** and repo-relative path. This overrides the parts of Steps 2, 3, and 7 below that say "the chat's repo is the only root". Everything not named here is unchanged.
+
+Scope of the rule: only `flow:markdown.open` (a click in a chat or side thread). `flow:markdown.read` is unchanged: a link inside the preview is tried from the open file's folder, then from the repo root, inside the repo the preview was opened on. A link in a preview that points into another repo shows "No file at that path." (accepted).
+
+Facts the code relies on: `listRepos` returns either one repo named `.` (the workspace folder itself is a git repo) or sibling child repos, with real paths. Repos never nest, so a real path belongs to at most one repo. When the workspace folder is the repo, workspace-first and repo-first are the same lookup.
+
+**A. `src/main/markdown/read-repo-markdown.ts` (Step 2): add after `resolveRepoMarkdown`**
+```ts
+export type WorkspaceRepo = { name: string; path: string };
+
+export type LocatedMarkdown = {
+  /** The repo that owns the file. May differ from the chat's repo. */
+  repo: string;
+  /** Path from that repo's root, with `/` separators. */
+  relativePath: string;
+};
+
+function owner(repos: readonly WorkspaceRepo[], real: string): WorkspaceRepo | null {
+  for (const repo of repos) {
+    let root: string;
+    try {
+      root = realpathSync(repo.path);
+    } catch {
+      continue;
+    }
+    const relative = path.relative(root, real);
+    if (relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return repo;
+  }
+  return null;
+}
+
+/**
+ * Finds the file for a path clicked in a chat. Tries the path from the workspace root first, then from
+ * the chat's repo. A candidate that does not exist is skipped. One that exists but belongs to no
+ * workspace repo is refused at once, as are the cases `resolveRepoMarkdown` refuses.
+ */
+export function locateWorkspaceMarkdown(
+  workspace: { root: string; repos: readonly WorkspaceRepo[] },
+  chatRepoPath: string,
+  request: { path: string },
+): LocatedMarkdown {
+  const list = path.isAbsolute(request.path)
+    ? [request.path]
+    : [path.resolve(workspace.root, request.path), path.resolve(chatRepoPath, request.path)];
+  for (const candidate of new Set(list)) {
+    let real: string;
+    try {
+      real = realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    const found = owner(workspace.repos, real);
+    if (found === null) throw new MarkdownError("not_allowed", NOT_MARKDOWN);
+    const resolved = resolveRepoMarkdown(found.path, { path: real });
+    return { repo: found.name, relativePath: resolved.relativePath };
+  }
+  throw new MarkdownError("not_found", NOT_FOUND);
+}
+```
+Review fix: the containment test is one `isInside`. A candidate that exists but belongs to no workspace repo throws `not_allowed` with "That file is outside the workspace's repos." The lookup still refuses at once and does not try the next candidate. `owner` still `realpath`s each repo path: the check script's temp dirs sit under a symlinked `/var`, and dropping the `realpath` failed `check:markdown`.
+Tests to add to `scripts/markdown-open-check.ts` (Step 2), using the existing temp tree: `root` is the workspace root, `repo` is the one repo named `repo`; add a second repo `root/other` with `other/docs/c.md`, then assert: `locateWorkspaceMarkdown({ root, repos: [{ name: "repo", path: repo }, { name: "other", path: other }] }, repo, { path: "other/docs/c.md" })` gives `{ repo: "other", relativePath: "docs/c.md" }`; `{ path: "repo/docs/a.md" }` gives `{ repo: "repo", relativePath: "docs/a.md" }`; `{ path: "docs/a.md" }` (repo-relative, second candidate) gives `{ repo: "repo", relativePath: "docs/a.md" }`; an absolute path into `other` gives `other`; `../outside/secret.md`, `link.md`, `linkdir/secret.md`, and an absolute path to `outside/secret.md` throw `MarkdownError` `not_allowed`; `docs/missing.md` throws `not_found`; `notes.txt` (and `repo/notes.txt`) throws `not_allowed`.
+
+**B. `src/main/chat/session-manager.ts` (Step 3): add to the `SessionManager` type and the returned object**
+```ts
+  /** The workspace root (real path) and its repos, for a path lookup across repos. */
+  workspace(): { root: string; repos: RepoRecord[] };
+```
+```ts
+    workspace() {
+      const current = store.view();
+      if (current.folder === null) throw new SessionError("not_ready", "Choose a folder first", false);
+      if (current.folderMissing) throw new SessionError("not_ready", "That folder is missing.", false);
+      let root: string;
+      try {
+        root = realpathSync(current.folder);
+      } catch {
+        throw new SessionError("not_ready", "That folder is missing.", false);
+      }
+      return { root, repos: store.listRepos(current.folder) };
+    },
+```
+with `import { realpathSync } from "node:fs";` added to that file.
+
+**C. `src/main/ipc.ts` (Step 3): the `"flow:markdown.open"` case becomes**
+```ts
+    case "flow:markdown.open": {
+      const body = input as InputOf<"flow:markdown.open">;
+      const found = locateWorkspaceMarkdown(manager.workspace(), manager.repoPath(body.repo), { path: body.path });
+      host.openPreview(found.repo, found.relativePath);
+      return {} as OutputOf<C>;
+    }
+```
+and the import line becomes `import { locateWorkspaceMarkdown, MarkdownError, readRepoMarkdown } from "./markdown/read-repo-markdown.js";` (`resolveRepoMarkdown` is no longer used in `ipc.ts`).
+
+**D. Docs (Step 7):** in the D-21 text, the architecture security bullet, and `docs/ipc-contract.md` row for `flow:markdown.open`, say "a real path inside one repo of the workspace, tried from the workspace folder first and then from the chat's repo" instead of "inside that repo". `flow:markdown.read` text keeps "inside that repo". In D-21 delete the "Still open: a path relative to the workspace folder" sentence. Add to the D-21 trade-off: "a path in a preview that points into another repo is not found". In the D-21 **Rejected** line add "trying the workspace only after the repo (a workspace path such as `flowFE/docs/a.md` is the more specific spelling, so it goes first)".
+
 ## Pros / Cons
 
 **Pros**
@@ -77,20 +175,23 @@ sequenceDiagram
 - `manager.repoPath(repo)` resolves a repo name (`.` or a child folder) to its real path or throws `not_found` / `not_ready`.
 - `src/main/github/pr-review-file.ts` (`existingReviewFile`): the same `realpath` plus prefix check this plan generalizes.
 - `.thread`, `.notice`, `.btn`, `.md`, `.md-link`, `.app`, `.stripe`, `.loading` in `styles.css`.
+- ✅ A path grammar shared by the window and the checks. COMPLETED in Step 1
+- ✅ A repo-bounded markdown reader and a sender policy. COMPLETED in Step 2
+- ✅ `flow:markdown.open` and `flow:markdown.read`, the preview window, and the host hook. COMPLETED in Step 3
+- ✅ The remark plugin, the open-file context, and the button in `Markdown`. COMPLETED in Step 4
+- ✅ The hook and providers in `Chat.tsx` and `SideThread.tsx`. COMPLETED in Step 5
+- ✅ `MarkdownPreview`, the query parser, `main.tsx` routing, and styles. COMPLETED in Step 6
+- ✅ A check script and the `check:markdown` npm script. COMPLETED in Step 6
+- ✅ D-21 and the doc updates. COMPLETED in Step 7
 
 **❌ Missing Components**
-- A path grammar shared by the window and the checks. (Step 1)
-- A repo-bounded markdown reader and a sender policy. (Step 2)
-- `flow:markdown.open` and `flow:markdown.read`, the preview window, and the host hook. (Step 3)
-- The remark plugin, the open-file context, and the button in `Markdown`. (Step 4)
-- The hook and providers in `Chat.tsx` and `SideThread.tsx`. (Step 5)
-- `MarkdownPreview`, the query parser, `main.tsx` routing, and styles. (Step 6)
-- A check script and the `check:markdown` npm script. (Steps 1 to 6, one test block each)
-- D-21 and the doc updates. (Step 7)
+- None.
 
 ## Implementation Steps
 
-### Step 1: Path grammar and `check:markdown`
+### ✅ Step 1: Path grammar and `check:markdown`
+
+Landed: `src/shared/local-markdown.ts` (`isLocalMarkdownPath`, `markdownPathFromHref`, `splitLocalMarkdown`), the grammar tests in `scripts/markdown-open-check.ts`, and `check:markdown` in `package.json`.
 - **Files:** `src/shared/local-markdown.ts` (new), `scripts/markdown-open-check.ts` (new), `package.json`
 - **Change:** One place defines which text is a path to a local markdown file, for the plugin, the button, and the checks. No I/O, so `shared/` stays pure.
 
@@ -231,7 +332,10 @@ After
 
 Run `npm run typecheck && npm run check:markdown`.
 
-### Step 2: The repo-bounded reader and the sender policy
+### ✅ Step 2: The repo-bounded reader and the sender policy
+
+Landed: `src/main/markdown/read-repo-markdown.ts` (`resolveRepoMarkdown`, `readRepoMarkdown`, plus Amendment A `WorkspaceRepo`, `LocatedMarkdown`, `owner`, `locateWorkspaceMarkdown` after `resolveRepoMarkdown`), `src/main/sender-policy.ts` (`senderAllowed`), and the reader, sender, and workspace-lookup tests in `scripts/markdown-open-check.ts` (second repo `other`, `locateWorkspaceMarkdown` import).
+Review fix: `check` and `owner` share `isInside`. A file that exists outside every workspace repo is `not_allowed` with "That file is outside the workspace's repos." (`stray.md` at the workspace root, and `shadow.md` there hiding `repo/shadow.md`). `owner` still `realpath`s repo paths.
 - **Files:** `src/main/markdown/read-repo-markdown.ts` (new), `src/main/sender-policy.ts` (new), `scripts/markdown-open-check.ts`
 - **Change:** `resolveRepoMarkdown` and `readRepoMarkdown` are the only code that touches the disk for the preview. `senderAllowed` decides which window may call which command. Neither imports `electron`.
 
@@ -480,8 +584,11 @@ test("the main window may call anything, the preview only the two reads, and nob
 
 This step type-checks only after Step 3 adds `flow:markdown.*` to `COMMANDS`, because the last test names those channels. If you run Step 2 alone, run `npm run check:markdown` after Step 3.
 
-### Step 3: Commands, the second window, and the host hook
-- **Files:** `src/shared/ipc.ts`, `src/main/ipc.ts`, `src/main/window.ts`, `src/main/index.ts`, `scripts/markdown-open-check.ts`
+### ✅ Step 3: Commands, the second window, and the host hook
+
+Landed: `flow:markdown.open` and `flow:markdown.read` in `src/shared/ipc.ts`; sender check through `senderAllowed` and `MarkdownError` mapping in `src/main/ipc.ts`; preview window helpers in `src/main/window.ts`; `openPreview` in `src/main/index.ts`; Amendment B `workspace()` on `SessionManager` in `src/main/chat/session-manager.ts` (`import { realpathSync } from "node:fs"`); Amendment C `flow:markdown.open` uses `locateWorkspaceMarkdown(manager.workspace(), manager.repoPath(body.repo), { path: body.path })` and `host.openPreview(found.repo, found.relativePath)` (import is `locateWorkspaceMarkdown`, `MarkdownError`, `readRepoMarkdown`). Command schema test appended to `scripts/markdown-open-check.ts`. No other `IpcHost` object or `SessionManager` stand-in existed (`src/main/index.ts` was the only `IpcHost`).
+Review fix: `resolve` and `workspace` share `chosenFolder()`. `flow:markdown.open` takes the chat repo from that one `workspace().repos` scan and throws `SessionError` `not_found` ("Unknown repo") when the name is missing. `loadPreview` ignores only `ERR_ABORTED` and closes the window on any other load failure. `clearPreview()` clears the preview window and `previewSenderId` together.
+- **Files:** `src/shared/ipc.ts`, `src/main/ipc.ts`, `src/main/window.ts`, `src/main/index.ts`, `src/main/chat/session-manager.ts`, `scripts/markdown-open-check.ts`
 - **Change:** Add the two commands, handle them in `run`, route the sender check through `senderAllowed`, and let `index.ts` create or reuse one preview window. `flow:markdown.open` is main-window only because it is not in `PREVIEW_CHANNELS`.
 
 **Code**
@@ -798,7 +905,10 @@ test("the commands take a repo and a path, never more, and the read returns no a
 
 Run `npm run typecheck && npm run check:markdown`.
 
-### Step 4: The remark plugin, the open-file context, and the button
+### ✅ Step 4: The remark plugin, the open-file context, and the button
+
+Landed: `src/renderer/markdown/local-file-links.ts` (`remarkLocalFiles`), `src/renderer/markdown/open-file-context.tsx` (`OpenFileProvider`, `useOpenFile`), `remarkLocalFiles` on `markdownOptions` in `markdown-config.ts`, `Markdown.tsx` button for a local markdown href, `button.md-link` in `styles.css`, `check:plan` now loads through `scripts/repos-check-resolve.mjs`, and the remark-output tests appended to `scripts/markdown-open-check.ts`.
+Review fix: `button.md-link` is `display: inline` with `overflow-wrap: anywhere`, so a long path wraps.
 - **Files:** `src/renderer/markdown/local-file-links.ts` (new), `src/renderer/markdown/open-file-context.tsx` (new), `src/renderer/markdown/markdown-config.ts`, `src/renderer/markdown/Markdown.tsx`, `src/renderer/styles.css`, `package.json`, `scripts/markdown-open-check.ts`
 - **Change:** Bare and inline-code paths become link nodes. `Markdown` draws a link whose `href` is a local markdown path as a button that calls the function from context, and draws every other link as before.
 
@@ -1022,7 +1132,10 @@ test("a fenced block, an https link, and text inside a link are not rewritten", 
 
 Run `npm run typecheck && npm run check:markdown && npm run check:plan`.
 
-### Step 5: Open from the chat and the side thread
+### ✅ Step 5: Open from the chat and the side thread
+
+Landed: `src/renderer/markdown/use-open-markdown.ts` (`useOpenMarkdown`), `OpenFileProvider` around the thread in `Chat.tsx` and `SideThread.tsx`, and the failure sentence under each thread.
+Review fix: a rejected `flow:markdown.open` invoke sets "Could not open that file."
 - **Files:** `src/renderer/markdown/use-open-markdown.ts` (new), `src/renderer/chat/Chat.tsx`, `src/renderer/chat/SideThread.tsx`
 - **Change:** A hook calls `flow:markdown.open` for a repo and keeps one failure sentence. Chat and the side thread wrap their thread in `OpenFileProvider` and show that sentence under it. `BlockView.tsx` and `PlanCard.tsx` need no change: their `Markdown` reads the context.
 
@@ -1234,7 +1347,10 @@ There is no jsdom or renderer test runner in this repo. The behavior is covered 
 
 Run `npm run typecheck`.
 
-### Step 6: The preview page
+### ✅ Step 6: The preview page
+
+Landed: `src/renderer/markdown/preview-target.ts` (`previewTarget`), `src/renderer/markdown/MarkdownPreview.tsx`, `main.tsx` routing on `view=markdown`, preview styles appended to `styles.css`, and the preview-target test appended after the remark tests in `scripts/markdown-open-check.ts`.
+Review fix: `{ current, trail, error }` is one reducer, and a request counter drops any read that is not the latest, so a stale response cannot change the file, the trail, or the error. The header path is a `div.preview-path`, not an `h1`.
 - **Files:** `src/renderer/markdown/preview-target.ts` (new), `src/renderer/markdown/MarkdownPreview.tsx` (new), `src/renderer/main.tsx`, `src/renderer/styles.css`, `scripts/markdown-open-check.ts`
 - **Change:** `main.tsx` renders `MarkdownPreview` when the URL says `view=markdown`, and `App` otherwise. The preview sets the theme, reads the file, draws it with `Markdown`, follows links inside it, and has a Back button.
 
@@ -1437,7 +1553,9 @@ test("the preview page reads its target from the query and nothing else", () => 
 
 Run `npm run typecheck && npm run check:markdown`, then `npm start` for the manual checks.
 
-### Step 7: Update Documentation (always the last step)
+### ✅ Step 7: Update Documentation (always the last step)
+
+Landed: D-21 and the D-14 narrowing in `docs/decisions.md`, the architecture, IPC contract, and README updates, with the workspace-first lookup on `flow:markdown.open`.
 
 See "Documentation Update" below. It is the last step and nothing follows it.
 
@@ -1446,7 +1564,7 @@ See "Documentation Update" below. It is the last step and nothing follows it.
 - **Partial path while streaming.** A path matches only after `.md` plus a boundary, so `docs/a.m` is text. `docs/a.md` followed by `x` in the next delta first shows a button, then turns back into text when `docs/a.mdx` arrives. Accepted: the button is harmless and the text settles when the message ends.
 - **A word that looks like a path** (`e.g.md`, `v1.2.md`) becomes a button. Clicking it shows "No file at that path." in the chat. Accepted.
 - **A path with a space** is not matched. A markdown link whose `href` has a space is not a button either. Accepted.
-- **A path relative to the workspace folder, not the repo.** In a workspace with several repos, `flowFE/docs/a.md` from the `mango` chat is looked up under the `mango` repo and shows "No file at that path." Assumption: the repo of the chat is the only root. Open question: should a workspace-relative path also be tried? (owner: Valentin)
+- **A path relative to the workspace folder, not the repo.** Answered (Valentin, 2026-11-07): tried first, then the chat's repo. See "Amendment: workspace-first lookup". `flowFE/docs/a.md` from the `mango` chat opens in a preview on the `flowFE` repo. A path that exists in the workspace but belongs to no repo is refused at once with `not_allowed` and the sentence "That file is outside the workspace's repos." The same relative path inside the chat repo is not tried after that (a `shadow.md` at the workspace root hides `repo/shadow.md`).
 - **Absolute path inside the repo** (even through a symlinked repo path such as `/var` and `/private/var`) opens: both sides are `realpath`ed.
 - **Symlink to outside the repo, `..` escape, a directory, a `.txt` target behind a `.md` symlink, a file over 1 000 000 bytes, a file with a NUL byte:** each is refused with a fixed sentence, and no path is echoed.
 - **Existence is observable:** `not_found` versus `not_allowed` tells a user whether a file outside the repo exists. Accepted: it is their own Mac and their own app.
@@ -1460,14 +1578,14 @@ See "Documentation Update" below. It is the last step and nothing follows it.
 - **`flow:settings.get` returns the workspace folder path to the preview.** The main window already has it. Accepted and listed in the D-21 trade-off.
 - **A message in a repo whose folder was removed:** `manager.repoPath` throws `not_ready` or `not_found`, shown in the chat notice.
 - **The notice stays** until the next click on a markdown button (the hook clears it at the start of `open`).
-- **Placeholders:** none. Open question above is the only one.
+- **Placeholders:** none. No open questions remain.
 
 ## Testing Checklist
 
-- [ ] `npm run typecheck` passes
-- [ ] `npm run check:markdown` passes: the grammar, the plugin output, the reader (relative, `from`, absolute, `..`, symlink, non-markdown, directory, big, binary, missing), `senderAllowed`, the two command schemas, and the preview target
-- [ ] `npm run check:plan` still passes (it now runs through the resolver)
-- [ ] `npm run check:cursor`, `npm run check:github`, and `npm run check:jira` still pass (the `COMMANDS` catalog grew)
+- [x] `npm run typecheck` passes
+- [x] `npm run check:markdown` passes: the grammar, the plugin output, the reader (relative, `from`, absolute, `..`, symlink, non-markdown, directory, big, binary, missing), `senderAllowed`, the two command schemas, and the preview target
+- [x] `npm run check:plan` still passes (it now runs through the resolver)
+- [x] `npm run check:cursor`, `npm run check:github`, and `npm run check:jira` still pass (the `COMMANDS` catalog grew)
 - [ ] `npm start`: in a reply, `.cursor/plans/jira_github_button_icons.plan.md` after "Full text: " is a dotted-underline button; clicking opens a second window titled with that path and the plan drawn with tables and code
 - [ ] An inline code path (`` `docs/architecture.md` ``) is a button; a path inside a fenced block is plain code
 - [ ] An `https://…` link in a reply is still inert styled text
@@ -1481,30 +1599,31 @@ See "Documentation Update" below. It is the last step and nothing follows it.
 
 ## Files to Modify
 
-- [ ] `src/shared/local-markdown.ts` (new)
-- [ ] `src/shared/ipc.ts`
-- [ ] `src/main/markdown/read-repo-markdown.ts` (new)
-- [ ] `src/main/sender-policy.ts` (new)
-- [ ] `src/main/ipc.ts`
-- [ ] `src/main/window.ts`
-- [ ] `src/main/index.ts`
-- [ ] `src/renderer/markdown/local-file-links.ts` (new)
-- [ ] `src/renderer/markdown/open-file-context.tsx` (new)
-- [ ] `src/renderer/markdown/use-open-markdown.ts` (new)
-- [ ] `src/renderer/markdown/preview-target.ts` (new)
-- [ ] `src/renderer/markdown/MarkdownPreview.tsx` (new)
-- [ ] `src/renderer/markdown/markdown-config.ts`
-- [ ] `src/renderer/markdown/Markdown.tsx`
-- [ ] `src/renderer/chat/Chat.tsx`
-- [ ] `src/renderer/chat/SideThread.tsx`
-- [ ] `src/renderer/main.tsx`
-- [ ] `src/renderer/styles.css`
-- [ ] `scripts/markdown-open-check.ts` (new)
-- [ ] `package.json`
-- [ ] `docs/decisions.md`
-- [ ] `docs/architecture.md`
-- [ ] `docs/ipc-contract.md`
-- [ ] `README.md`
+- ✅ `src/shared/local-markdown.ts` (new)
+- ✅ `src/shared/ipc.ts`
+- ✅ `src/main/markdown/read-repo-markdown.ts` (new)
+- ✅ `src/main/sender-policy.ts` (new)
+- ✅ `src/main/ipc.ts`
+- ✅ `src/main/chat/session-manager.ts`
+- ✅ `src/main/window.ts`
+- ✅ `src/main/index.ts`
+- ✅ `src/renderer/markdown/local-file-links.ts` (new)
+- ✅ `src/renderer/markdown/open-file-context.tsx` (new)
+- ✅ `src/renderer/markdown/use-open-markdown.ts` (new)
+- ✅ `src/renderer/markdown/preview-target.ts` (new)
+- ✅ `src/renderer/markdown/MarkdownPreview.tsx` (new)
+- ✅ `src/renderer/markdown/markdown-config.ts`
+- ✅ `src/renderer/markdown/Markdown.tsx`
+- ✅ `src/renderer/chat/Chat.tsx`
+- ✅ `src/renderer/chat/SideThread.tsx`
+- ✅ `src/renderer/main.tsx`
+- ✅ `src/renderer/styles.css`
+- ✅ `scripts/markdown-open-check.ts` (new)
+- ✅ `package.json`
+- ✅ `docs/decisions.md`
+- ✅ `docs/architecture.md`
+- ✅ `docs/ipc-contract.md`
+- ✅ `README.md`
 
 ## Implementation Order
 
@@ -1518,16 +1637,18 @@ See "Documentation Update" below. It is the last step and nothing follows it.
 
 ## Documentation Update
 
-### Step 7: Update Documentation (always the last step)
+### ✅ Step 7: Update Documentation (always the last step)
+
+Landed: D-21 and the D-14 narrowing in `docs/decisions.md`, the architecture, IPC contract, and README updates, with the workspace-first lookup on `flow:markdown.open`.
 
 **Affected documents**
 
 | Document | What changes | Status |
 |----------|--------------|--------|
-| `docs/decisions.md` | Add D-21. Narrow D-14's text and "Still open" line to `http(s)` links | todo |
-| `docs/architecture.md` | Context and module diagrams, module table, a security bullet, the sender bullet, the chat and a new preview bullet in Renderer structure, the folder layout | todo |
-| `docs/ipc-contract.md` | Two commands in the table, the second sender, and the no-path rule | todo |
-| `README.md` | `npm run check:markdown` in the check list and a sentence about what it covers | todo |
+| `docs/decisions.md` | Add D-21. Narrow D-14's text and "Still open" line to `http(s)` links | done |
+| `docs/architecture.md` | Context and module diagrams, module table, a security bullet, the sender bullet, the chat and a new preview bullet in Renderer structure, the folder layout | done |
+| `docs/ipc-contract.md` | Two commands in the table, the second sender, and the no-path rule | done |
+| `README.md` | `npm run check:markdown` in the check list and a sentence about what it covers | done |
 
 **Edits**
 
@@ -1672,4 +1793,4 @@ npm run check:markdown
 - `docs/README.md`: no new document is added.
 
 **Open questions**
-- Open question: should a path relative to the workspace folder (for example `flowFE/docs/a.md` in the `mango` chat) also be tried when the repo-relative lookup fails? (owner: Valentin)
+- None. Answered (Valentin, 2026-11-07): a workspace-relative path is tried first, then the chat's repo (see "Amendment: workspace-first lookup").
