@@ -482,6 +482,17 @@ export const COMMANDS = {
     input: z.object({ repo: RepoNameSchema, target: z.enum(["agent", "editor"]) }).strict(),
     output: None,
   },
+  "flow:cursor.openFile": {
+    input: z
+      .object({
+        repo: RepoNameSchema,
+        path: MarkdownPathSchema,
+        line: z.number().int().min(1).max(9_999_999).optional(),
+        col: z.number().int().min(1).max(9_999_999).optional(),
+      })
+      .strict(),
+    output: None,
+  },
   "flow:markdown.open": {
     input: z.object({ repo: RepoNameSchema, path: MarkdownPathSchema }).strict(),
     output: None,

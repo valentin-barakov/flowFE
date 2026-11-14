@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { OpenFileProvider } from "../markdown/open-file-context.js";
-import { useOpenMarkdown } from "../markdown/use-open-markdown.js";
+import { useOpenFile } from "../markdown/use-open-file.js";
 import { SIDE_AGENT_ID, type Item, type SideRole } from "../state.js";
 import { BlockView } from "./BlockView.js";
 import { Bot } from "./Bot.js";
@@ -21,7 +21,7 @@ export function SideThread(props: SideThreadProps) {
   const { threadRef, onScroll } = useStickToBottom(props.items);
   const blocks = useMemo(() => buildBlocks(props.items), [props.items]);
   const title = props.role === "review" ? "Reviewer" : "Architect";
-  const markdown = useOpenMarkdown(props.repoName);
+  const files = useOpenFile(props.repoName);
 
   return (
     <section className="chat" aria-label={`${title} for ${props.repoName}`}>
@@ -36,7 +36,7 @@ export function SideThread(props: SideThreadProps) {
           {props.stopping ? "Stopping…" : "Stop"}
         </button>
       </div>
-      <OpenFileProvider onOpenFile={markdown.open}>
+      <OpenFileProvider markdown={files.markdown} code={files.code}>
         <div className="thread" ref={threadRef} aria-label={`${title} transcript`} onScroll={onScroll}>
           {blocks.map((block) => (
             <BlockView
@@ -53,9 +53,9 @@ export function SideThread(props: SideThreadProps) {
           ))}
         </div>
       </OpenFileProvider>
-      {markdown.message !== null ? (
+      {files.message !== null ? (
         <p className="notice" role="status" data-testid="markdown-open-notice">
-          {markdown.message}
+          {files.message}
         </p>
       ) : null}
     </section>

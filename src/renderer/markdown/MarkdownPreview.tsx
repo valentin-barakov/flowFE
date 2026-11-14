@@ -137,7 +137,7 @@ export function MarkdownPreview({ repo, path }: { repo: string; path: string }) 
       <div className="preview-body" ref={bodyRef}>
         {isLoading ? <p className="loading">Opening…</p> : null}
         {state.current === null ? null : (
-          <OpenFileProvider onOpenFile={handleOpenFile}>
+          <OpenFileProvider markdown={handleOpenFile} code={null}>
             <Markdown text={state.current.text} />
           </OpenFileProvider>
         )}

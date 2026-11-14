@@ -45,7 +45,8 @@ function candidates(root: string, request: MarkdownRequest): string[] {
   return list;
 }
 
-function isInside(root: string, real: string): boolean {
+/** True when the real path `real` is strictly inside `root`. The one containment test (also used by cursor-open.ts). */
+export function isInside(root: string, real: string): boolean {
   const relative = path.relative(root, real);
   return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }

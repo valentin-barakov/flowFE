@@ -1,7 +1,11 @@
-// Launches the installed Cursor app. The renderer never sees the path.
+// Launches the installed Cursor app: a repo folder, or one file inside a repo at a line.
+// The renderer never sees a real path.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import path from "node:path";
+import type { ErrorCode } from "../../shared/ipc.js";
+import { isInside, type WorkspaceRepo } from "../markdown/read-repo-markdown.js";
 
 const CURSOR_APP_BIN = "Cursor.app/Contents/Resources/app/bin/cursor";
 
@@ -18,12 +22,13 @@ export type CursorIo = {
 };
 
 export class CursorOpenError extends Error {
-  readonly code = "not_found" as const;
+  readonly code: ErrorCode;
   readonly retryable = false;
 
-  constructor(message: string) {
+  constructor(message: string, code: ErrorCode = "not_found") {
     super(message);
     this.name = "CursorOpenError";
+    this.code = code;
   }
 }
 
@@ -37,6 +42,11 @@ export function cursorBin(exists: (file: string) => boolean): string | null {
 export function cursorArgs(target: CursorTarget, folder: string): string[] {
   if (target === "agent") return ["--glass", folder];
   return ["--classic", folder];
+}
+
+/** The `--goto` argument list. A missing line or column defaults to 1, so the file opens at the top. */
+export function cursorGotoArgs(file: string, line?: number, col?: number): string[] {
+  return ["--goto", `${file}:${line ?? 1}:${col ?? 1}`];
 }
 
 const realCursorIo: CursorIo = {
@@ -60,6 +70,63 @@ export async function openCursor(target: CursorTarget, folder: string, io: Curso
   if (bin === null) throw new CursorOpenError("Cursor is not installed.");
   try {
     await io.start(bin, cursorArgs(target, folder));
+  } catch {
+    throw new CursorOpenError("Cursor could not be opened.");
+  }
+}
+
+export type Workspace = { root: string; repos: readonly WorkspaceRepo[] };
+
+export type GotoRef = { path: string; line?: number; col?: number };
+
+function realOrNull(target: string): string | null {
+  try {
+    return realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The real file for a path clicked in a chat: the workspace folder first, then the chat's repo.
+ * A candidate that does not exist is skipped. One that exists but belongs to no workspace repo, or is
+ * not a regular file, is refused at once. The real path never leaves main.
+ */
+export function locateWorkspaceFile(workspace: Workspace, chatRepoPath: string, rawPath: string): { repo: string; file: string } {
+  const list = path.isAbsolute(rawPath)
+    ? [rawPath]
+    : [path.resolve(workspace.root, rawPath), path.resolve(chatRepoPath, rawPath)];
+  for (const candidate of new Set(list)) {
+    const real = realOrNull(candidate);
+    if (real === null) continue;
+    const owner = workspace.repos.find((repo) => {
+      const root = realOrNull(repo.path);
+      return root !== null && isInside(root, real);
+    });
+    if (owner === undefined) throw new CursorOpenError("That file is outside the workspace's repos.", "not_allowed");
+    let stat;
+    try {
+      stat = statSync(real);
+    } catch {
+      throw new CursorOpenError("That file could not be opened.", "io_error");
+    }
+    if (!stat.isFile()) throw new CursorOpenError("That is not a file.", "not_allowed");
+    return { repo: owner.name, file: real };
+  }
+  throw new CursorOpenError("No file at that path.", "not_found");
+}
+
+export async function openCursorFile(
+  workspace: Workspace,
+  chatRepoPath: string,
+  ref: GotoRef,
+  io: CursorIo = realCursorIo,
+): Promise<void> {
+  const bin = cursorBin(io.exists);
+  if (bin === null) throw new CursorOpenError("Cursor is not installed.");
+  const { file } = locateWorkspaceFile(workspace, chatRepoPath, ref.path);
+  try {
+    await io.start(bin, cursorGotoArgs(file, ref.line, ref.col));
   } catch {
     throw new CursorOpenError("Cursor could not be opened.");
   }

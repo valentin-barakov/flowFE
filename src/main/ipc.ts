@@ -5,7 +5,7 @@ import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, t
 import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
 import { GithubError, type GithubService } from "./github/github-service.js";
-import { CursorOpenError, openCursor } from "./cursor/cursor-open.js";
+import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { JiraError, type JiraService } from "./jira/jira-service.js";
 import type { RulesSkills } from "./instructions/rules-skills-service.js";
 import { FilesError } from "./instructions/rules-skills-service.js";
@@ -215,6 +215,18 @@ async function run<C extends CommandChannel>(
     case "flow:cursor.open": {
       const body = input as InputOf<"flow:cursor.open">;
       await openCursor(body.target, manager.repoPath(body.repo));
+      return {} as OutputOf<C>;
+    }
+    case "flow:cursor.openFile": {
+      const body = input as InputOf<"flow:cursor.openFile">;
+      const workspace = manager.workspace();
+      const chatRepo = workspace.repos.find((repo) => repo.name === body.repo);
+      if (chatRepo === undefined) throw new SessionError("not_found", "Unknown repo", false);
+      await openCursorFile(workspace, chatRepo.path, {
+        path: body.path,
+        ...(body.line !== undefined ? { line: body.line } : {}),
+        ...(body.col !== undefined ? { col: body.col } : {}),
+      });
       return {} as OutputOf<C>;
     }
     case "flow:markdown.open": {

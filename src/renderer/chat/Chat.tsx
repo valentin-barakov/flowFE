@@ -9,7 +9,7 @@ import { CursorIcon } from "./CursorIcon.js";
 import { GitHubIcon } from "./GitHubIcon.js";
 import { JiraIcon } from "./JiraIcon.js";
 import { OpenFileProvider } from "../markdown/open-file-context.js";
-import { useOpenMarkdown } from "../markdown/use-open-markdown.js";
+import { useOpenFile } from "../markdown/use-open-file.js";
 import type { ChatFruit } from "./fruits.js";
 import { buildBlocks } from "./segments.js";
 import { useStickToBottom } from "./use-stick-to-bottom.js";
@@ -64,7 +64,7 @@ export function Chat(props: ChatProps) {
   const liveId = busy ? lastAgent(props.items) : null;
   const blocks = useMemo(() => buildBlocks(props.items), [props.items]);
   const [confirmReset, setConfirmReset] = useState(false);
-  const markdown = useOpenMarkdown(props.repoName);
+  const files = useOpenFile(props.repoName);
   const choices = modelChoices(props.models, props.model === "" ? null : props.model);
 
   return (
@@ -209,7 +209,7 @@ export function Chat(props: ChatProps) {
           </div>
         </div>
       ) : null}
-      <OpenFileProvider onOpenFile={markdown.open}>
+      <OpenFileProvider markdown={files.markdown} code={files.code}>
         <div
           className="thread"
           ref={threadRef}
@@ -240,9 +240,9 @@ export function Chat(props: ChatProps) {
           )}
         </div>
       </OpenFileProvider>
-      {markdown.message !== null ? (
+      {files.message !== null ? (
         <p className="notice" role="status" data-testid="markdown-open-notice">
-          {markdown.message}
+          {files.message}
         </p>
       ) : null}
       {waiting ? <p className="notice">The agent is waiting for an answer.</p> : null}

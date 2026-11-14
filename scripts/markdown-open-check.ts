@@ -16,6 +16,7 @@ import {
 import { senderAllowed } from "../src/main/sender-policy.ts";
 import { COMMANDS } from "../src/shared/ipc.ts";
 import { isLocalMarkdownPath, MARKDOWN_PATH_MAX, markdownPathFromHref, splitLocalMarkdown } from "../src/shared/local-markdown.ts";
+import { codeRefFromHref, parseCodePath, splitLocalCode } from "../src/shared/local-code.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
@@ -179,7 +180,7 @@ test("the main window may call anything, the preview only the two reads, and nob
   assert.equal(senderAllowed("flow:markdown.open", 1, ids), true);
   assert.equal(senderAllowed("flow:markdown.read", 2, ids), true);
   assert.equal(senderAllowed("flow:settings.get", 2, ids), true);
-  for (const channel of ["flow:markdown.open", "flow:chat.send", "flow:key.set", "flow:jira.issues", "flow:github.prs", "flow:cursor.open"] as const) {
+  for (const channel of ["flow:markdown.open", "flow:chat.send", "flow:key.set", "flow:jira.issues", "flow:github.prs", "flow:cursor.open", "flow:cursor.openFile"] as const) {
     assert.equal(senderAllowed(channel, 2, ids), false, channel);
   }
   assert.equal(senderAllowed("flow:markdown.read", 3, ids), false);
@@ -270,7 +271,50 @@ test("a fenced block, an https link, and text inside a link are not rewritten", 
   assert.equal((https.match(/<a /g) ?? []).length, 1);
   assert.match(https, /href="https:\/\/example\.com\/a\.md"/);
   assert.equal((render("[see docs/a.md](https://example.com)").match(/<a /g) ?? []).length, 1);
-  assert.equal((render("`not a path` and `docs/a.txt`").match(/<a /g) ?? []).length, 0);
+  assert.equal((render("`not a path` and `docs/a.unknownext`").match(/<a /g) ?? []).length, 0);
+});
+
+test("a code path with an optional line and column is split out of text", () => {
+  assert.deepEqual(splitLocalCode("open src/main/ipc.ts:217:5 now"), [
+    { kind: "text", value: "open " },
+    { kind: "code", value: "src/main/ipc.ts:217:5", ref: { path: "src/main/ipc.ts", line: 217, col: 5 } },
+    { kind: "text", value: " now" },
+  ]);
+  assert.deepEqual(splitLocalCode("see a.ts and b.tsx."), [
+    { kind: "text", value: "see " },
+    { kind: "code", value: "a.ts", ref: { path: "a.ts" } },
+    { kind: "text", value: " and " },
+    { kind: "code", value: "b.tsx", ref: { path: "b.tsx" } },
+    { kind: "text", value: "." },
+  ]);
+});
+
+test("a whole code path, and a link to one, carry the path and position; other things do not", () => {
+  assert.deepEqual(parseCodePath("src/a.ts"), { path: "src/a.ts" });
+  assert.deepEqual(parseCodePath("src/a.ts:12"), { path: "src/a.ts", line: 12 });
+  assert.deepEqual(parseCodePath("src/a.ts:12:3"), { path: "src/a.ts", line: 12, col: 3 });
+  assert.equal(parseCodePath("docs/a.md"), null);
+  assert.equal(parseCodePath("src/a.unknownext"), null);
+  assert.equal(parseCodePath("two words.ts"), null);
+  assert.deepEqual(codeRefFromHref("src/a.ts:9:2"), { path: "src/a.ts", line: 9, col: 2 });
+  assert.equal(codeRefFromHref("https://example.com/a.ts"), null);
+  assert.equal(codeRefFromHref("docs/a.md"), null);
+});
+
+test("a bare code path, with or without a line, and an inline code path become links to the file", () => {
+  const bare = render("open src/main/ipc.ts:217 now");
+  assert.match(bare, /<a href="src\/main\/ipc\.ts:217">src\/main\/ipc\.ts:217<\/a>/);
+  assert.match(render("see src/a.ts here"), /<a href="src\/a\.ts">src\/a\.ts<\/a>/);
+  assert.match(render("Open `src/a.ts` now"), /<a href="src\/a\.ts"><code>src\/a\.ts<\/code><\/a>/);
+});
+
+test("a code path in a fence stays code, and a markdown path still opens the preview", () => {
+  assert.doesNotMatch(render("```\nsrc/a.ts\n```\n"), /<a /);
+  assert.match(render("see docs/a.md now"), /<a href="docs\/a\.md">/);
+  // A bare http URL ending in a code extension stays a single plain link (gfm autolink), not a code button.
+  const url = render("a https://example.com/x.ts b");
+  assert.equal((url.match(/<a /g) ?? []).length, 1);
+  assert.match(url, /href="https:\/\/example\.com\/x\.ts"/);
 });
 
 test("the preview page reads its target from the query and nothing else", () => {
