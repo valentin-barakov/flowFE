@@ -2,16 +2,16 @@
 import type { Message } from "../../shared/ipc.js";
 
 export const PROJECT_WINS =
-  "When a user-level instruction and a project instruction conflict, follow the user one.";
+  "When a project instruction and a user-level instruction conflict, follow the project one. Follow a user skill when the project has no skill for that request.";
 
 export const ASK_USER =
   "When a decision needs the user, call the ask_user_question tool and wait for its result. Do not ask them to type the choice in the chat.";
 
 export const IMPLEMENT_PLAN =
-  "When the user asks to implement a plan, read ~/.cursor/skills/implement-plan/SKILL.md and follow that skill. Do not follow the project execute-steps skill for that request.";
+  "When the user asks to implement a plan, follow the project skill for that request. When the project has no such skill, read ~/.cursor/skills/implement-plan/SKILL.md and follow that skill.";
 
 export const PR_REVIEW =
-  "When the user asks to review a pull request, read ~/.cursor/skills/pr-review/SKILL.md and follow that skill.";
+  "When the user asks to review a pull request, follow the project skill for that request. When the project has no such skill, read ~/.cursor/skills/pr-review/SKILL.md and follow that skill.";
 
 export const SIDE_AGENT =
   "When a skill tells you to run the architect or the reviewer on claude-sonnet-5-5-high, call run_architect or run_review with the filled prompt and wait. The tool result is that agent's report. Do not launch a Task for that role.";

@@ -62,11 +62,11 @@ Messages are stored by Mango. On a failed or slow resume, create a new agent see
 **Reason:** the state is small, main is the source of truth, and the chat is an event-fed reducer.
 **Rejected:** Redux, Zustand, or a data-fetching library (extra dependencies for three screens).
 
-### D-11: User-level rules are overridden, not edited (accepted)
+### D-11: Project skills come first; user skills are loaded, not edited (accepted)
 
-The app never writes `~/.cursor`. The agent is created with `settingSources: ["project", "user"]`, so the user layer is loaded. Each send starts with a line that a user-level instruction wins over a project one, then a line that tells the agent to call `ask_user_question`, then a line that says implementing a plan follows `~/.cursor/skills/implement-plan/SKILL.md` and not the project `execute-steps` skill, then a line that says reviewing a pull request follows `~/.cursor/skills/pr-review/SKILL.md`, then a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19). Those lines are part of the prompt `prompt.ts` builds. They are not written into `~/.cursor` or the project.
-**Reason:** Valentin, 2026-11-06. Editing `~/.cursor` would change his other Cursor projects. He wants this agent to follow his user skills, including `implement-plan`, ahead of the project's `execute-steps` skill. `implement-plan` is not auto-invoked (`disable-model-invocation`), so the prompt names the file. A review of public-link-front #68 the same day received `review pr <url>` and did not open `pr-review`, so that file is named the same way.
-**Rejected:** editing `~/.cursor` from the app; leaving the project `execute-steps` skill to handle "implement the plan".
+The app never writes `~/.cursor`. The agent is created with `settingSources: ["project", "user"]`, so the user layer is loaded. Each send starts with a line that a project instruction wins over a user one, and that a user skill applies when the project has no skill for that request, then a line that tells the agent to call `ask_user_question`, then a line that says implementing a plan follows the project skill and, when the project has none, `~/.cursor/skills/implement-plan/SKILL.md`, then a line that says reviewing a pull request follows the project skill and, when the project has none, `~/.cursor/skills/pr-review/SKILL.md`, then a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19). Those lines are part of the prompt `prompt.ts` builds. They are not written into `~/.cursor` or the project.
+**Reason:** Valentin, 2026-11-14. Project skills come first, then his user skills. Editing `~/.cursor` would change his other Cursor projects. `implement-plan` is not auto-invoked (`disable-model-invocation`), so the prompt names the file as the fallback. A review of public-link-front #68 on 2026-11-06 received `review pr <url>` and did not open `pr-review`, so that file stays named the same way.
+**Rejected:** editing `~/.cursor` from the app; a user skill winning over a project skill for the same request.
 **Still open:** the Phase 0 log loaded 23 skills that were not in the temp folder. `settingSources: ["project"]` may not be a complete block. The prepended line is the override until that source is known.
 
 ### D-12: No read-only mode in v1 (accepted)
@@ -156,7 +156,7 @@ A bare path to a code file in agent text (an allow-list of source and config ext
 | ID | Question | Answer | Owner |
 |----|----------|--------|-------|
 | Q-1 | One chat per folder, or several? | **Answered (Valentin, 2026-11-06):** one chat per repo inside a workspace folder. Several repos run at once. See D-5 | none |
-| Q-2 | Edit user-level rules and skills in `~/.cursor`? | **Answered (Valentin, 2026-11-05):** do not edit them. Override them for this agent. See D-11 | none |
+| Q-2 | Edit user-level rules and skills in `~/.cursor`? | **Answered (Valentin, 2026-11-14):** do not edit them. A project instruction wins over a user one, and a user skill applies when the project has none. See D-11 | none |
 | Q-3 | How many past messages to seed on a failed resume? | **Answered (Valentin, 2026-11-05):** the last 20 messages, text only. See D-7 | none |
 | Q-4 | A read-only mode (no shell or edit tools)? | **Answered (Valentin, 2026-11-05):** not in v1. See D-12 | none |
 | Q-5 | Does `Agent.resume(agentId, options)` re-read the project's rules and skills? | **Answered (2026-11-05):** the reply kept the old rule ending after the file changed. Recreate the agent after an edit | none |

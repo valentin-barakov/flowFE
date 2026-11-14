@@ -105,7 +105,7 @@ export function Setup({ settings, models, modelsError, pending, repos, locked, o
           ) : null}
           <div className="setup-notes">
             <p>The agent can run shell commands and edit files in these repos without asking you first.</p>
-            <p>Rules and skills from the repo you message are loaded. The agent may also see other instruction sources.</p>
+            <p>Rules and skills from the repo you message are loaded first, then your Cursor skills. A project skill wins when both cover the same request. The agent may also see other instruction sources.</p>
           </div>
         </section>
 

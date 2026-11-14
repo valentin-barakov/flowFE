@@ -1,6 +1,6 @@
 ---
 name: execute-steps
-description: Executes named steps one at a time, keeping each step's code in sync with the codebase. Use when the user asks to execute or run named steps ("execute step", "do step 3", "run steps 1-4", "execute the steps"). A request to implement a whole plan follows the user skill implement-plan, not this skill.
+description: Executes named steps one at a time, keeping each step's code in sync with the codebase. Use when the user asks to execute or run named steps ("execute step", "do step 3", "run steps 1-4", "execute the steps"). A request to implement a whole plan follows the project skill implement-plan, not this skill.
 ---
 
 # Execute Steps
@@ -13,7 +13,7 @@ Do only the job the user asked for.
 
 | User asks | You do | You do not |
 |-----------|--------|------------|
-| "implement the plan", "/implement-plan" | Stop. Read and follow `~/.cursor/skills/implement-plan/SKILL.md` | Implement the steps yourself |
+| "implement the plan", "/implement-plan" | Stop. Read and follow [implement-plan](../implement-plan/SKILL.md) | Implement the steps yourself |
 | "execute the steps", "do step N" | Follow the checklist below for the named steps | Rewrite the steps, add steps, or run steps the user did not name |
 | "write / draft steps" | Stop. Use the sibling skill linked under Resources | Implement anything |
 
@@ -119,3 +119,4 @@ Tell the user: which steps are done, which remain, the verification you ran and 
 
 - Step structure and code rules: [sibling skill](../write-detailed-plan/SKILL.md)
 - Step template: [template](../write-detailed-plan/plan_template.md)
+- Implementing a whole plan: [implement-plan](../implement-plan/SKILL.md)
