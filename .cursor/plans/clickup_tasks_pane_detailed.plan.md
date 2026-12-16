@@ -4,22 +4,22 @@ overview: "Step-by-step version of clickup_tasks_pane_73f3d52c.plan.md. Adds a C
 todos:
   - id: shared
     content: "Step 1-2: src/shared/clickup.ts and the ClickUp schemas and six flow:clickup.* commands in src/shared/ipc.ts"
-    status: pending
+    status: completed
   - id: main
     content: "Step 3-4: src/main/clickup/clickup-service.ts, then wire it in main/index.ts and main/ipc.ts"
-    status: pending
+    status: completed
   - id: renderer-state
     content: "Step 5-7: clickupOpen pane in state.ts, modelsScreenFor in App.tsx, ClickUp status in use-setup.ts"
-    status: pending
+    status: completed
   - id: renderer-ui
     content: "Step 8-10: ClickUpIcon, ClickUpSetup, ClickUpTasks, and the wiring in Setup, AppScreen, RepoSidebar, RepoPanes, Chat"
-    status: pending
+    status: completed
   - id: checks
     content: "Step 11: scripts/clickup-check.ts and the check:clickup script"
-    status: pending
+    status: completed
   - id: docs
     content: "Step 12: D-24, architecture, ipc-contract, README, docs/README"
-    status: pending
+    status: completed
 isProject: false
 ---
 
@@ -207,24 +207,28 @@ pane state:
 
 **Missing**
 
-- ❌ `src/shared/clickup.ts` (Step 1)
-- ❌ ClickUp schemas and the six `flow:clickup.*` commands (Step 2)
-- ❌ `src/main/clickup/clickup-service.ts` (Step 3)
-- ❌ Wiring in `main/index.ts` and `main/ipc.ts` (Step 4)
-- ❌ `clickupOpen`, `open-clickup`, `close-clickup`, the `"clickup"` screen (Step 5)
-- ❌ `modelsScreenFor` treating `"clickup"` as a covering pane (Step 6)
-- ❌ ClickUp status and update helper in `use-setup.ts` (Step 7)
-- ❌ `ClickUpIcon.tsx`, `ClickUpSetup.tsx`, and the Setup block (Step 8)
-- ❌ `ClickUpTasks.tsx` (Step 9)
-- ❌ `AppScreen`, `RepoSidebar`, `RepoPanes`, `Chat` wiring (Step 10)
-- ❌ `scripts/clickup-check.ts` and `check:clickup` (Step 11)
-- ❌ D-24 and doc updates (Step 12)
+- ✅ `src/shared/clickup.ts` (Step 1). COMPLETED in Step 1
+- ✅ ClickUp schemas and the six `flow:clickup.*` commands (Step 2). COMPLETED in Step 2
+- ✅ `src/main/clickup/clickup-service.ts` (Step 3). COMPLETED in Step 3
+- ✅ Wiring in `main/index.ts` and `main/ipc.ts` (Step 4). COMPLETED in Step 4
+- ✅ `clickupOpen`, `open-clickup`, `close-clickup`, the `"clickup"` screen (Step 5). COMPLETED in Step 5
+- ✅ `modelsScreenFor` treating `"clickup"` as a covering pane (Step 6). COMPLETED in Step 6
+- ✅ ClickUp status and update helper in `use-setup.ts` (Step 7). COMPLETED in Step 7
+- ✅ `ClickUpIcon.tsx`, `ClickUpSetup.tsx`, and the Setup block (Step 8). COMPLETED in Step 8
+- ✅ `ClickUpTasks.tsx` (Step 9). COMPLETED in Step 9
+- ✅ `AppScreen`, `RepoSidebar`, `RepoPanes`, `Chat` wiring (Step 10). COMPLETED in Step 10
+- ✅ `scripts/clickup-check.ts` and `check:clickup` (Step 11). COMPLETED in Step 11
+- ✅ D-24 and doc updates (Step 12). COMPLETED in Step 12
 
 ## Implementation Steps
 
 Steps 2, 3, and 4 belong together: adding the channels in Step 2 makes `run()` in `main/ipc.ts` fail to typecheck until Step 4 adds the `case`s. Steps 5 to 10 belong together for the same reason (`BACK_LABEL` is a `Record<PaneKey, string>`).
 
-### Step 1: Shared ClickUp helpers
+### ✅ Step 1: Shared ClickUp helpers
+
+Landed: `src/shared/clickup.ts` with the task, workspace, token, and page patterns, plus `clickupTaskUrl`, `clickupReady`, `workspaceLabel`, `isFinishedStatusType`, and `clickupStatusCategory`.
+
+Review fix: `clickupTaskUrlFor` returns a string for an id that already matched, so the task card does not assert away null.
 
 **File**: `src/shared/clickup.ts` (new)
 
@@ -298,7 +302,9 @@ export function clickupStatusCategory(type: string | null | undefined): string {
 
 **Depends on**: none
 
-### Step 2: IPC schemas and commands
+### ✅ Step 2: IPC schemas and commands
+
+Landed: ClickUp id, token, status, task, and result schemas, and the six `flow:clickup.*` commands, in `src/shared/ipc.ts`.
 
 **File**: `src/shared/ipc.ts`
 
@@ -387,7 +393,11 @@ Commands, right after the `"flow:jira.open"` entry:
 
 **Depends on**: Step 1
 
-### Step 3: ClickUp service
+### ✅ Step 3: ClickUp service
+
+Landed: `src/main/clickup/clickup-service.ts` with `ClickupError`, encrypted `clickup.bin`, `status`, `saveToken`, `selectWorkspace`, `clear`, `tasks`, `open`, and exported `parseTasksResponse`.
+
+Review fix: a 404 while saving the token uses a neutral message; only `tasks()` says the workspace is missing.
 
 **File**: `src/main/clickup/clickup-service.ts` (new)
 
@@ -774,7 +784,9 @@ function clip(value: string, max: number): string {
 
 **Depends on**: Step 1, Step 2
 
-### Step 4: Wire the service into main
+### ✅ Step 4: Wire the service into main
+
+Landed: `createClickupService` in `src/main/index.ts`, passed to `registerIpc` after `jira`; `src/main/ipc.ts` maps `ClickupError` and handles the six `flow:clickup.*` commands.
 
 **File**: `src/main/index.ts`
 
@@ -870,7 +882,9 @@ async function run<C extends CommandChannel>(
 
 **Depends on**: Step 2, Step 3
 
-### Step 5: Renderer state
+### ✅ Step 5: Renderer state
+
+Landed: `clickupOpen` on `AppState` and `initialState`, `PaneKey` / `NO_PANE` / `paneOpen`, `open-clickup` and `close-clickup`, and the `"clickup"` screen in `screenOf`.
 
 **File**: `src/renderer/state.ts`
 
@@ -946,7 +960,9 @@ export function screenOf(state: AppState): Screen {
 
 **Depends on**: none
 
-### Step 6: Treat `"clickup"` as a covering pane
+### ✅ Step 6: Treat `"clickup"` as a covering pane
+
+Landed: `modelsScreenFor` in `src/renderer/App.tsx` treats `"clickup"` as a covering pane, so opening ClickUp does not refetch the model list.
 
 **File**: `src/renderer/App.tsx`
 
@@ -964,7 +980,9 @@ function modelsScreenFor(screen: Screen, state: AppState): Screen {
 
 **Depends on**: Step 5
 
-### Step 7: ClickUp status in the setup hook
+### ✅ Step 7: ClickUp status in the setup hook
+
+Landed: `use-setup.ts` loads `flow:clickup.status` (not-set-up fallback on failure) and returns `clickup`, `clickupMessage`, `setClickupMessage`, and `clickupUpdate`.
 
 **File**: `src/renderer/app/use-setup.ts`
 
@@ -1040,7 +1058,11 @@ Also update the first-line comment to: `// The key, the folder, the model list, 
 
 **Depends on**: Step 2
 
-### Step 8: ClickUp icon, Setup block, and Setup wiring
+### ✅ Step 8: ClickUp icon, Setup block, and Setup wiring
+
+Landed: `ClickUpIcon.tsx`, `ClickUpSetup.tsx` (token save, replace, remove, one workspace name or a select), and `<ClickUpSetup />` in `Setup.tsx` after Jira.
+
+Review fix: the icon comment is only the Simple Icons credit.
 
 **File**: `src/renderer/chat/ClickUpIcon.tsx` (new)
 
@@ -1243,7 +1265,11 @@ export function Setup({ settings, models, modelsError, pending, repos, locked, o
 
 **Depends on**: Step 2
 
-### Step 9: The ClickUp pane
+### ✅ Step 9: The ClickUp pane
+
+Landed: `src/renderer/clickup/ClickUpTasks.tsx` loads `flow:clickup.tasks`, shows status and list chips, opens a task, and implements with `implementPrompt(clickupTaskUrl(id))`.
+
+Review fix: Implement no longer treats a validated task id as a missing link.
 
 **File**: `src/renderer/clickup/ClickUpTasks.tsx` (new)
 
@@ -1471,7 +1497,9 @@ export function ClickUpTasks({ status, onBack, onSetup, onImplement }: ClickUpTa
 
 **Depends on**: Step 1, Step 2
 
-### Step 10: Wire the pane, the button, and the Setup block
+### ✅ Step 10: Wire the pane, the button, and the Setup block
+
+Landed: AppScreen passes `clickup` into Setup, clears the ClickUp message on Back, and shows `ClickUpTasks` for the `"clickup"` screen. RepoSidebar and Chat show the ClickUp button. RepoPanes passes `onClickup` only when the header should have it.
 
 **File**: `src/renderer/app/AppScreen.tsx`
 
@@ -1645,7 +1673,11 @@ import { ClickUpIcon } from "./ClickUpIcon.js";
 
 **Depends on**: Step 5, Step 7, Step 8, Step 9
 
-### Step 11: Checks
+### ✅ Step 11: Checks
+
+Landed: `scripts/clickup-check.ts` and the `check:clickup` script in `package.json`.
+
+Review fix: `saveToken`'s 404 asserts the neutral not-found message.
 
 **File**: `scripts/clickup-check.ts` (new)
 
@@ -2190,7 +2222,9 @@ test("while ClickUp is open no repo row is selected, and a reply under it is uns
 
 **Depends on**: Steps 1 to 5
 
-### Step 12: Update documentation
+### ✅ Step 12: Update documentation
+
+Landed: D-24 in `docs/decisions.md`, plus the architecture, IPC contract, README, and `docs/README.md` edits.
 
 **Files**: `docs/decisions.md`, `docs/architecture.md`, `docs/ipc-contract.md`, `README.md`, `docs/README.md`
 
@@ -2320,29 +2354,29 @@ Manual, with a real token (the live API is not part of any check):
 
 ## Files to Modify
 
-- `src/shared/clickup.ts` (new): Step 1
-- `src/shared/ipc.ts`: Step 2
-- `src/main/clickup/clickup-service.ts` (new): Step 3
-- `src/main/index.ts`: Step 4
-- `src/main/ipc.ts`: Step 4
-- `src/renderer/state.ts`: Step 5
-- `src/renderer/App.tsx`: Step 6
-- `src/renderer/app/use-setup.ts`: Step 7
-- `src/renderer/chat/ClickUpIcon.tsx` (new): Step 8
-- `src/renderer/setup/ClickUpSetup.tsx` (new): Step 8
-- `src/renderer/setup/Setup.tsx`: Step 8
-- `src/renderer/clickup/ClickUpTasks.tsx` (new): Step 9
-- `src/renderer/app/AppScreen.tsx`: Step 10
-- `src/renderer/sidebar/RepoSidebar.tsx`: Step 10
-- `src/renderer/app/RepoPanes.tsx`: Step 10
-- `src/renderer/chat/Chat.tsx`: Step 10
-- `scripts/clickup-check.ts` (new): Step 11
-- `package.json`: Step 11
-- `docs/decisions.md`: Step 12
-- `docs/architecture.md`: Step 12
-- `docs/ipc-contract.md`: Step 12
-- `README.md`: Step 12
-- `docs/README.md`: Step 12
+- ✅ `src/shared/clickup.ts` (new): Step 1
+- ✅ `src/shared/ipc.ts`: Step 2
+- ✅ `src/main/clickup/clickup-service.ts` (new): Step 3
+- ✅ `src/main/index.ts`: Step 4
+- ✅ `src/main/ipc.ts`: Step 4
+- ✅ `src/renderer/state.ts`: Step 5
+- ✅ `src/renderer/App.tsx`: Step 6
+- ✅ `src/renderer/app/use-setup.ts`: Step 7
+- ✅ `src/renderer/chat/ClickUpIcon.tsx` (new): Step 8
+- ✅ `src/renderer/setup/ClickUpSetup.tsx` (new): Step 8
+- ✅ `src/renderer/setup/Setup.tsx`: Step 8
+- ✅ `src/renderer/clickup/ClickUpTasks.tsx` (new): Step 9
+- ✅ `src/renderer/app/AppScreen.tsx`: Step 10
+- ✅ `src/renderer/sidebar/RepoSidebar.tsx`: Step 10
+- ✅ `src/renderer/app/RepoPanes.tsx`: Step 10
+- ✅ `src/renderer/chat/Chat.tsx`: Step 10
+- ✅ `scripts/clickup-check.ts` (new): Step 11
+- ✅ `package.json`: Step 11
+- ✅ `docs/decisions.md`: Step 12
+- ✅ `docs/architecture.md`: Step 12
+- ✅ `docs/ipc-contract.md`: Step 12
+- ✅ `README.md`: Step 12
+- ✅ `docs/README.md`: Step 12
 
 No change is needed in `src/preload/*`, `src/main/sender-policy.ts`, `src/renderer/styles.css`, `src/renderer/jira/TicketBoard.tsx`, or `src/shared/jira.ts`.
 
@@ -2357,11 +2391,15 @@ No change is needed in `src/preload/*`, `src/main/sender-policy.ts`, `src/render
 
 ## Documentation Update
 
-### Step 12: Update documentation
+### ✅ Step 12: Update documentation
+
+Landed: D-24 in `docs/decisions.md`, plus the architecture, IPC contract, README, and `docs/README.md` edits.
 
 Described in full in Step 12 above: D-24, the architecture, IPC contract, README, and `docs/README.md` edits.
 
 ## Open Questions
 
 - **Does the live API match the spike?** `order_by=updated&reverse=true` gives newest first, `status.type` is `open`, `custom`, `done`, or `closed`, and `last_page` is present. `scripts/clickup-spike.ts` was written to confirm this, and the plan has not run it. Run `npm run spike:clickup` before Step 3. If `reverse` flips the order the wrong way, only the query string in `tasks()` and its test change.
+  - **Answer:** Skip the spike. Implement as written. If the order is wrong, only the query string in `tasks()` and its test change.
 - **Can the agent read a ClickUp link?** Implement sends `implement ticket <link> @`, as Jira does, and Mango gives the agent no ClickUp tool. If the agent has no ClickUp access of its own, it cannot read the task. If that turns out to be a problem, the fix is a ClickUp-specific draft that includes the task name, which changes `implementPrompt` use in Step 9 only.
+  - **Answer:** Keep as written (send the link, like Jira). Revisit if the agent cannot read the task.

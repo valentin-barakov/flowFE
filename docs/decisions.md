@@ -159,6 +159,14 @@ The default chat stays on the workspace repo folder (D-5). **New worktree** in t
 **Rejected:** a worktree for every new chat; a second chat on the same folder; deleting the branch on Remove; `--force` on a dirty tree; installing dependencies in the worktree; pointing Pull request Review at a worktree chat.
 **Accepted trade-off:** each worktree is a full checkout without `node_modules`. The agent can install there. A worktree whose parent repo is not in the current workspace is left on disk and is not listed.
 
+### D-24: ClickUp tasks are read with a personal API token, in main (accepted)
+
+A ClickUp control shows the tasks assigned to the user that are not done. The user copies a personal API token (`pk_...`; ClickUp avatar, Settings, Apps, API Token) into Setup. Main checks it with `GET https://api.clickup.com/api/v2/user` and `GET /team`, then stores the token, the user id and name, the workspace list, and the chosen workspace in `userData/clickup.bin`, encrypted with `safeStorage`. One workspace is chosen automatically. With several, Setup shows a menu, and the ClickUp button stays hidden until one is chosen. The list is `GET /team/<workspace>/task?assignees[]=<user id>&include_closed=false&subtasks=true&order_by=updated&reverse=true&page=<n>`, 100 per page. Main drops tasks whose status type is `done` or `closed`, and maps status type `open` to the category "To Do" and every other type to "In Progress", so the Jira board code (`ticketColumn`) decides the column and a status with "review" in its name lands in In Review. The `Authorization` header is the bare token, with no `Bearer`. A task opens through `flow:clickup.open`, which builds `https://app.clickup.com/t/<id>` in main from an id that matches `^[A-Za-z0-9]{3,40}$`. The pane reuses `TicketBoard` and its styles. The token is sent only to `https://api.clickup.com`. No dependency is added.
+**Reason:** Valentin, 2026-12-16. He chose a personal token (no workspace field), a separate ClickUp button and pane beside Jira, and the Jira board reused as it is.
+**Rejected:** OAuth (a client secret cannot be kept in a desktop app, and it needs a callback); one merged Jira and ClickUp list (a separate pane was chosen); loading ClickUp in the window (the window loads no remote URL); a generic "open any URL" command; giving the agent ClickUp tools (out of scope); caching tasks on disk; more than one saved workspace.
+**Accepted trade-off:** a personal token is not scoped and stays valid until it is regenerated in ClickUp. Implement gives the agent a ClickUp link only, so the agent reads the task only if it has its own ClickUp access.
+**Still open:** the live list needs a real token. It is a manual check (`npm run spike:clickup` prints the real shapes), not part of `npm run check:clickup`.
+
 ## Open questions
 
 | ID | Question | Answer | Owner |

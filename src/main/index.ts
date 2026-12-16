@@ -12,6 +12,7 @@ import {
   localRepoPath,
 } from "./github/pr-review-file.js";
 import { publish, registerIpc, type IpcHost } from "./ipc.js";
+import { createClickupService } from "./clickup/clickup-service.js";
 import { createJiraService } from "./jira/jira-service.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
 import { createSessionManager } from "./chat/session-manager.js";
@@ -96,6 +97,12 @@ function start(): void {
     // Only https://<site>.atlassian.net/browse/<KEY>, built in jira-service, reaches this function.
     openExternal: (url) => shell.openExternal(url),
   });
+  const clickup = createClickupService({
+    userDataDir: app.getPath("userData"),
+    secrets: safeStorage,
+    // Only https://app.clickup.com/t/<id>, built in clickup-service from an id that matches a strict pattern, reaches this function.
+    openExternal: (url) => shell.openExternal(url),
+  });
   const github = createGithubService({
     userDataDir: app.getPath("userData"),
     secrets: safeStorage,
@@ -129,7 +136,7 @@ function start(): void {
     listModels: (key) => models.listModels(key),
     createAgents: (ask) => createAgentService({ ask }),
   });
-  registerIpc(host, manager, files, jira, github);
+  registerIpc(host, manager, files, jira, clickup, github);
   attach(createMainWindow(distDir));
   app.on("activate", () => {
     if (host.window === null) attach(createMainWindow(distDir));

@@ -6,6 +6,7 @@ import { BeerGlass } from "./BeerGlass.js";
 import { BlockView } from "./BlockView.js";
 import { WorktreeDialog } from "./WorktreeDialog.js";
 import { Bot } from "./Bot.js";
+import { ClickUpIcon } from "./ClickUpIcon.js";
 import { CursorIcon } from "./CursorIcon.js";
 import { GitHubIcon } from "./GitHubIcon.js";
 import { JiraIcon } from "./JiraIcon.js";
@@ -45,6 +46,8 @@ type ChatProps = {
   onInstructions: () => void;
   /** Null when the left menu already has the Jira button. */
   onJira: (() => void) | null;
+  /** Null when the left menu has the button, or ClickUp is not set up. */
+  onClickup: (() => void) | null;
   /** Null when the left menu has the button, or the repos token is not saved. */
   onGithubPrs: (() => void) | null;
   /** Null when the left menu has the button, or the Projects token is not saved. */
@@ -128,6 +131,12 @@ export function Chat(props: ChatProps) {
             <button type="button" className="btn mark-btn" onClick={props.onJira}>
               <JiraIcon />
               Jira
+            </button>
+          ) : null}
+          {props.onClickup ? (
+            <button type="button" className="btn mark-btn" onClick={props.onClickup}>
+              <ClickUpIcon />
+              ClickUp
             </button>
           ) : null}
           {props.onGithubPrs ? (
