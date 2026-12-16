@@ -11,7 +11,7 @@ import { RepoSidebar } from "../sidebar/RepoSidebar.js";
 import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
 import type { JiraSetupProps } from "../setup/JiraSetup.js";
 import { Setup } from "../setup/Setup.js";
-import { anyBusy, reviewPhase, screenOf, sidebarRows, sidebarVisible, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
+import { anyBusy, reviewPhase, screenOf, sidebarRows, sidebarVisible, workspaceRepos, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
 import { ChatPane, InstructionsPane } from "./RepoPanes.js";
 import type { ChatApi } from "./use-chat.js";
 import type { SessionApi } from "./use-session.js";
@@ -48,7 +48,8 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
   }, [assignedFruits]);
 
   const settings = state.settings;
-  const repo = state.view.kind === "repo" ? state.view.repo : state.repos.length === 1 ? (state.repos[0]?.name ?? null) : null;
+  const opened = workspaceRepos(state.repos);
+  const repo = state.view.kind === "repo" ? state.view.repo : opened.length === 1 ? (opened[0]?.name ?? null) : null;
   function fruitFor(name: string): ChatFruit {
     const index = rows.findIndex((row) => row.name === name);
     return assignedFruits.fruits[index] ?? "mango";
@@ -68,7 +69,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     ) : null;
   const home = (
     <NewChat
-      repos={state.repos.map((row) => row.name)}
+      repos={opened.map((row) => row.name)}
       draft={state.homeDraft}
       notice={state.homeNotice}
       pending={pending}
@@ -156,6 +157,8 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       stop={chat.stop}
       saveSettings={setup.saveSettings}
       resetChat={chat.resetChat}
+      loadWorktreeBranches={chat.loadWorktreeBranches}
+      addWorktree={chat.addWorktree}
       openInCursor={chat.openInCursor}
       answer={chat.answer}
       skip={chat.skip}
@@ -232,7 +235,11 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             onJira={() => dispatch({ type: "open-jira" })}
             onGithubPrs={() => dispatch({ type: "open-github-prs" })}
             onGithubProjects={() => dispatch({ type: "open-github-projects" })}
-            onRemove={(name) => void chat.resetChat(name)}
+            onRemove={(name) => {
+              const row = state.repos.find((item) => item.name === name);
+              if (row?.worktree) void chat.removeWorktree(name);
+              else void chat.resetChat(name);
+            }}
             onOpenFolder={(name) => void chat.openInCursor(name, "editor")}
           />
           {sidePane !== null

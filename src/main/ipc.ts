@@ -87,6 +87,15 @@ async function run<C extends CommandChannel>(
       return { models: await manager.listModels() } as OutputOf<C>;
     case "flow:repos.list":
       return { repos: manager.repos() } as OutputOf<C>;
+    case "flow:worktree.branches":
+      return manager.branches((input as InputOf<"flow:worktree.branches">).repo) as Promise<OutputOf<C>>;
+    case "flow:worktree.add": {
+      const body = input as InputOf<"flow:worktree.add">;
+      return manager.addWorktree(body.repo, body.branch, body.create) as Promise<OutputOf<C>>;
+    }
+    case "flow:worktree.remove":
+      await manager.removeWorktree((input as InputOf<"flow:worktree.remove">).repo);
+      return {} as OutputOf<C>;
     case "flow:chat.send": {
       const body = input as InputOf<"flow:chat.send">;
       return manager.send(body.repo, body.text) as Promise<OutputOf<C>>;

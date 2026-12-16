@@ -18,7 +18,15 @@ import type { ChatStateName, RepoListItem } from "../src/shared/ipc.ts";
 import { contextUpdate, emitMessage, modelCallCount, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
 
 function repoRow(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
-  return { name, state, pendingQuestion: state === "awaitingAnswer", hasHistory };
+  return {
+    name,
+    label: name,
+    worktree: false,
+    parent: null,
+    state,
+    pendingQuestion: state === "awaitingAnswer",
+    hasHistory,
+  };
 }
 
 function chatSlice(patch: Partial<ChatSlice> = {}): ChatSlice {

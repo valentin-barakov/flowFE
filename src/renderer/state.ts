@@ -162,6 +162,8 @@ export type SideWatch = {
 
 export type SidebarRow = {
   name: string;
+  label: string;
+  worktree: boolean;
   status: "idle" | "running" | "waiting" | "error";
   unseen: boolean;
   active: boolean;
@@ -170,13 +172,17 @@ export type SidebarRow = {
 
 export function sidebarRows(state: AppState): SidebarRow[] {
   const rows: SidebarRow[] = [];
+  const parents = new Set(state.repos.filter((row) => row.worktree && row.parent !== null).map((row) => row.parent));
   for (const row of state.repos) {
     const slice = state.chats[row.name];
     const current = state.view.kind === "repo" && state.view.repo === row.name;
     const watch = state.sides[row.name];
     const watchingHere = state.watchingRepo === row.name;
     const active = current && !paneOpen(state) && !watchingHere;
+    const keepParent = !row.worktree && parents.has(row.name);
     if (
+      !row.worktree &&
+      !keepParent &&
       watch === undefined &&
       !current &&
       !row.hasHistory &&
@@ -191,6 +197,8 @@ export function sidebarRows(state: AppState): SidebarRow[] {
     else if (slice?.banner != null) status = "error";
     rows.push({
       name: row.name,
+      label: row.label,
+      worktree: row.worktree,
       status,
       unseen: slice?.unseen === true,
       active,
@@ -248,7 +256,10 @@ function rowFromSlice(row: RepoListItem, slice: ChatSlice): RepoListItem {
 
 function shownStatus(rowState: ChatStateName, slice: ChatSlice | undefined): ChatStateName {
   if (slice === undefined || !sliceIsLive(slice)) return rowState;
-  return rowFromSlice({ name: ".", state: rowState, pendingQuestion: false, hasHistory: false }, slice).state;
+  return rowFromSlice(
+    { name: ".", label: ".", worktree: false, parent: null, state: rowState, pendingQuestion: false, hasHistory: false },
+    slice,
+  ).state;
 }
 
 export type Action =
@@ -1040,8 +1051,12 @@ function loadedSlice(
   };
 }
 
+export function workspaceRepos(repos: readonly RepoListItem[]): RepoListItem[] {
+  return repos.filter((row) => !row.worktree);
+}
+
 function viewForRepos(repos: readonly RepoListItem[]): View {
-  const only = repos.length === 1 ? repos[0] : undefined;
-  if (only === undefined) return { kind: "home" };
-  return { kind: "repo", repo: only.name };
+  const only = workspaceRepos(repos);
+  if (only.length !== 1 || only[0] === undefined) return { kind: "home" };
+  return { kind: "repo", repo: only[0].name };
 }

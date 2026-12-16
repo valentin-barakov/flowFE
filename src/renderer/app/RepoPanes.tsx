@@ -19,6 +19,8 @@ type ChatPaneProps = {
   stop: () => Promise<void>;
   saveSettings: (partial: { model?: string; mode?: AgentMode; theme?: Theme }) => Promise<boolean>;
   resetChat: (repo: string) => Promise<void>;
+  loadWorktreeBranches: (repo: string) => Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] } | string>;
+  addWorktree: (repo: string, branch: string, create: boolean) => Promise<string | null>;
   openInCursor: (repo: string, target: "agent" | "editor") => Promise<void>;
   answer: (questionId: string, answers: Answers) => Promise<string | null>;
   skip: (questionId: string) => Promise<string | null>;
@@ -38,6 +40,8 @@ export function ChatPane({
   stop,
   saveSettings,
   resetChat,
+  loadWorktreeBranches,
+  addWorktree,
   openInCursor,
   answer,
   skip,
@@ -47,6 +51,7 @@ export function ChatPane({
   return (
     <Chat
       repoName={repoName}
+      heading={state.repos.find((item) => item.name === repoName)?.label ?? repoName}
       workspaceBusy={anyBusy(state)}
       folder={settings.folder ?? ""}
       model={settings.model ?? ""}
@@ -72,6 +77,8 @@ export function ChatPane({
       onMode={(mode) => void saveSettings({ mode })}
       onModel={(model) => saveSettings({ model })}
       onReset={() => void resetChat(repoName)}
+      onWorktreeBranches={() => loadWorktreeBranches(repoName)}
+      onWorktreeAdd={(branch, create) => addWorktree(repoName, branch, create)}
       onSetup={() => dispatch({ type: "edit-setup" })}
       onInstructions={() => dispatch({ type: "open-instructions" })}
       onJira={hasSidebar ? null : () => dispatch({ type: "open-jira" })}

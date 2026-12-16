@@ -16,6 +16,7 @@ import { createJiraService } from "./jira/jira-service.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
 import { createSessionManager } from "./chat/session-manager.js";
 import { createSettingsStore } from "./store/settings-store.js";
+import { createWorktreeStore } from "./store/worktree-store.js";
 import { createMainWindow, createPreviewWindow, loadPreview, previewQuery } from "./window.js";
 
 const distDir = path.resolve(import.meta.dirname, "..");
@@ -119,8 +120,10 @@ function start(): void {
       return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
     },
   });
+  const worktrees = createWorktreeStore({ userDataDir: app.getPath("userData") });
   const manager = createSessionManager({
     store,
+    worktrees,
     files,
     emit: (event) => publish(host, event),
     listModels: (key) => models.listModels(key),

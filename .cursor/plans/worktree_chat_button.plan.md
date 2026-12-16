@@ -77,16 +77,20 @@ After: that default is unchanged. **New worktree** adds another chat whose cwd i
 - Remove on a repo row calls `flow:chat.reset` (`src/renderer/app/AppScreen.tsx`). Reset clears messages and leaves the folder (`chat-session.ts`).
 - Git is not invoked anywhere. `src/main/cursor/cursor-open.ts` is the pattern for `spawn` without a shell.
 - Checks are `node:test` scripts under `scripts/`, run with `--experimental-strip-types`.
+- ✅ `label`, `worktree`, and `parent` on `RepoListItem`. COMPLETED in Step 1
+- ✅ `src/main/git/worktrees.ts`. COMPLETED in Step 2
+- ✅ `src/main/store/worktree-store.ts`. COMPLETED in Step 3
+- ✅ `flow:worktree.branches`, `flow:worktree.add`, and `flow:worktree.remove`. COMPLETED in Step 4
+- ✅ The header button, the branch dialog, sidebar labels, and a Remove path that calls `flow:worktree.remove`. COMPLETED in Step 5
 
 **❌ Missing Components**
-- `label`, `worktree`, and `parent` on `RepoListItem`.
-- `src/main/git/worktrees.ts` and `src/main/store/worktree-store.ts`.
-- `flow:worktree.branches`, `flow:worktree.add`, and `flow:worktree.remove`.
-- The header button, the branch dialog, sidebar labels, and a Remove path that can refuse a dirty checkout.
+- None.
 
 ## Implementation Steps
 
-### Step 1: Mark every repo row as a workspace repo
+### ✅ Step 1: Mark every repo row as a workspace repo
+
+Landed: `RepoListItem` has `label`, `worktree`, and `parent`. Every existing row builder sets `label` to the name, `worktree: false`, and `parent: null`. The sidebar check asserts those fields survive the `repos` action.
 - **Files:** `src/shared/ipc.ts`, `src/main/chat/session-manager.ts`, `src/renderer/state.ts`, `scripts/sidebar-check.ts`, `scripts/github-check.ts`, `scripts/jira-check.ts`, `scripts/context-check.ts`
 - **Change:** `RepoListItem` gains `label`, `worktree`, and `parent` so later steps can tell a worktree from a folder. Every object that builds a row sets `worktree: false` and `parent: null`. `label` is the name for now. Step 4 replaces the session-manager label with the folder name and appends worktree rows.
 
@@ -173,7 +177,9 @@ test("a listed repo keeps its label and worktree flag", () => {
 });
 ```
 
-### Step 2: Run git worktree commands without a shell
+### ✅ Step 2: Run git worktree commands without a shell
+
+Landed: `src/main/git/worktrees.ts` lists local branches, adds a checkout, and removes a clean checkout via `spawn("git", args)` with no shell. `scripts/worktree-check.ts` and `npm run check:worktree` were added. The create-again assertion now expects "already checked out" for `topic` (that checkout is live) and uses an unchecked branch `spare` for "already exists".
 - **Files:** `src/main/git/worktrees.ts`, `scripts/worktree-check.ts`, `package.json`
 - **Change:** One module lists local branches, adds a checkout, and removes a clean checkout. Callers pass a runner in tests. The real runner is `spawn("git", args)` with no shell, a 30 second kill, and a capped capture. Needs Step 1 only for nothing in this file. The check script is new and does not import the session manager yet.
 
@@ -412,8 +418,13 @@ test("add, refuse a checked-out branch, keep a dirty checkout, and remove a clea
     () => createCheckout({ repoPath: repo, branch: "feature", create: false, dest: path.join(root, "again") }),
     (error: unknown) => error instanceof WorktreeError && error.code === "conflict" && error.message === "That branch is already checked out.",
   );
+  git(repo, ["branch", "spare"]);
   await assert.rejects(
     () => createCheckout({ repoPath: repo, branch: "topic", create: true, dest: path.join(root, "topic-2") }),
+    (error: unknown) => error instanceof WorktreeError && error.message === "That branch is already checked out.",
+  );
+  await assert.rejects(
+    () => createCheckout({ repoPath: repo, branch: "spare", create: true, dest: path.join(root, "spare") }),
     (error: unknown) => error instanceof WorktreeError && error.message === "That branch already exists. Pick it from the list.",
   );
   await assert.rejects(
@@ -440,7 +451,9 @@ test("add, refuse a checked-out branch, keep a dirty checkout, and remove a clea
 });
 ```
 
-### Step 3: Remember worktrees in userData
+### ✅ Step 3: Remember worktrees in userData
+
+Landed: `createWorktreeStore` reads and writes `userData/worktrees.json`, and a file that does not parse is renamed aside. `scripts/worktree-check.ts` appends a round-trip test.
 - **Files:** `src/main/store/worktree-store.ts`, `scripts/worktree-check.ts`
 - **Change:** `worktrees.json` is the list of checkouts. A file that does not parse is renamed aside, same idea as `settings.json`. The checkout directory itself is created by git in Step 4. Needs Step 2 only so the check file exists to append to.
 
@@ -554,8 +567,11 @@ test("a worktree record round-trips and a bad file is dropped", () => {
 });
 ```
 
-### Step 4: Resolve a worktree id like a repo
-- **Files:** `src/main/chat/session-manager.ts`, `src/main/index.ts`, `src/shared/ipc.ts`, `src/main/ipc.ts`, `scripts/worktree-check.ts`
+### ✅ Step 4: Resolve a worktree id like a repo
+
+Landed: The session manager lists, adds, and removes worktrees, and `resolve` returns the worktree path for a `wt_` id. `flow:worktree.branches`, `flow:worktree.add`, and `flow:worktree.remove` are registered. The check script appends a session-manager test.
+Review fix: `scripts/repos-check.ts` passes a worktree store into every `createSessionManager` call, and `repos()` asserts `label`, `worktree`, and `parent`.
+- **Files:** `src/main/chat/session-manager.ts`, `src/main/index.ts`, `src/shared/ipc.ts`, `src/main/ipc.ts`, `scripts/worktree-check.ts`, `scripts/repos-check.ts`
 - **Change:** The session manager creates, lists, and removes worktrees, and `resolve` returns the worktree path for a `wt_` id. Chat send, rules, markdown, and Open in Cursor already call `repoPath`, so they follow the worktree without further changes. `flow:chat.reset` still only clears messages. Needs Steps 1–3.
 
 **Code**
@@ -887,7 +903,9 @@ test("the session manager opens a worktree and refuses a dirty remove", async ()
 
 Add `import { isWorktreeId } from "../src/shared/ipc.ts";` and `import { SessionError } from "../src/main/chat/chat-session.ts";` in that same append. `git`, `mkdtempSync`, `tmpdir`, `mkdirSync`, and `writeFileSync` are already in the Step 2 file.
 
-### Step 5: Show the button, the picker, and the worktree row
+### ✅ Step 5: Show the button, the picker, and the worktree row
+
+Landed: New worktree opens `WorktreeDialog`, the left menu shows `label` and keeps a parent row, and Remove on a worktree calls `flow:worktree.remove`. Boot still opens the single workspace repo when worktree rows are present.
 - **Files:** `src/renderer/state.ts`, `src/renderer/chat/WorktreeDialog.tsx`, `src/renderer/chat/Chat.tsx`, `src/renderer/app/RepoPanes.tsx`, `src/renderer/app/use-chat.ts`, `src/renderer/app/use-session.ts`, `src/renderer/app/use-setup.ts`, `src/renderer/app/AppScreen.tsx`, `src/renderer/sidebar/RepoSidebar.tsx`, `src/renderer/styles.css`, `scripts/sidebar-check.ts`
 - **Change:** The header button loads branches and adds a checkout. The left menu shows the label, keeps a parent row while a worktree exists, and Remove on a worktree calls `flow:worktree.remove`. Boot still opens the single workspace repo when worktree rows are also present. Needs Step 4.
 
@@ -1273,7 +1291,9 @@ test("one workspace repo plus a worktree still opens that repo", () => {
 
 `sidebar-check.ts` already imports `initialState`, `reducer`, and `RepoListItem`. `initialState.settings` is null, so this `settings` action counts as a folder change and `viewForRepos` runs. One row has `worktree: false`, so the view is that repo, not home.
 
-### Step 6: Update Documentation (always the last step)
+### ✅ Step 6: Update Documentation (always the last step)
+
+Landed: D-23 is in `docs/decisions.md`. Architecture, session, IPC, and the README describe the worktree chat, the three commands, and `check:worktree`.
 - **Files:** `docs/decisions.md`, `docs/architecture.md`, `docs/session-and-questions.md`, `docs/ipc-contract.md`, `README.md`
 - **Change:** Record D-23 and fix the sentences that say a repo has only one chat and that a second checkout is out of scope. Needs Steps 1–5.
 
@@ -1315,33 +1335,34 @@ See Documentation Update below. Apply those edits and no others.
 - [ ] A workspace that is one repo still opens that chat on launch when a worktree also exists, and the left menu shows both
 
 ## Files to Modify
-- [ ] `src/shared/ipc.ts`
-- [ ] `src/main/git/worktrees.ts`
-- [ ] `src/main/store/worktree-store.ts`
-- [ ] `src/main/chat/session-manager.ts`
-- [ ] `src/main/index.ts`
-- [ ] `src/main/ipc.ts`
-- [ ] `src/renderer/state.ts`
-- [ ] `src/renderer/chat/WorktreeDialog.tsx`
-- [ ] `src/renderer/chat/Chat.tsx`
-- [ ] `src/renderer/app/RepoPanes.tsx`
-- [ ] `src/renderer/app/use-chat.ts`
-- [ ] `src/renderer/app/use-session.ts`
-- [ ] `src/renderer/app/use-setup.ts`
-- [ ] `src/renderer/app/AppScreen.tsx`
-- [ ] `src/renderer/sidebar/RepoSidebar.tsx`
-- [ ] `src/renderer/styles.css`
-- [ ] `scripts/worktree-check.ts`
-- [ ] `scripts/sidebar-check.ts`
-- [ ] `scripts/github-check.ts`
-- [ ] `scripts/jira-check.ts`
-- [ ] `scripts/context-check.ts`
-- [ ] `package.json`
-- [ ] `docs/decisions.md`
-- [ ] `docs/architecture.md`
-- [ ] `docs/session-and-questions.md`
-- [ ] `docs/ipc-contract.md`
-- [ ] `README.md`
+- ✅ `src/shared/ipc.ts`
+- ✅ `src/main/git/worktrees.ts`
+- ✅ `src/main/store/worktree-store.ts`
+- ✅ `src/main/chat/session-manager.ts`
+- ✅ `src/main/index.ts`
+- ✅ `src/main/ipc.ts`
+- ✅ `src/renderer/state.ts`
+- ✅ `src/renderer/chat/WorktreeDialog.tsx`
+- ✅ `src/renderer/chat/Chat.tsx`
+- ✅ `src/renderer/app/RepoPanes.tsx`
+- ✅ `src/renderer/app/use-chat.ts`
+- ✅ `src/renderer/app/use-session.ts`
+- ✅ `src/renderer/app/use-setup.ts`
+- ✅ `src/renderer/app/AppScreen.tsx`
+- ✅ `src/renderer/sidebar/RepoSidebar.tsx`
+- ✅ `src/renderer/styles.css`
+- ✅ `scripts/worktree-check.ts`
+- ✅ `scripts/repos-check.ts`
+- ✅ `scripts/sidebar-check.ts`
+- ✅ `scripts/github-check.ts`
+- ✅ `scripts/jira-check.ts`
+- ✅ `scripts/context-check.ts`
+- ✅ `package.json`
+- ✅ `docs/decisions.md`
+- ✅ `docs/architecture.md`
+- ✅ `docs/session-and-questions.md`
+- ✅ `docs/ipc-contract.md`
+- ✅ `README.md`
 
 ## Implementation Order
 1. Step 1
@@ -1353,17 +1374,17 @@ See Documentation Update below. Apply those edits and no others.
 
 ## Documentation Update
 
-### Step 6: Update Documentation (always the last step)
+### ✅ Step 6: Update Documentation (always the last step)
 
 **Affected documents**
 
 | Document | What changes | Status |
 |----------|--------------|--------|
-| `docs/decisions.md` | Add D-23. Point D-5 at it. Leave Q-1 as answered. | todo |
-| `docs/architecture.md` | Worktree store, git module, session rows, data ownership, folder layout, out of scope | todo |
-| `docs/session-and-questions.md` | A worktree is a second chat with the same state machine. Remove is not Reset. | todo |
-| `docs/ipc-contract.md` | Three commands, and `repo` may be a worktree id | todo |
-| `README.md` | What the button does, and `check:worktree` | todo |
+| `docs/decisions.md` | Add D-23. Point D-5 at it. Leave Q-1 as answered. | done |
+| `docs/architecture.md` | Worktree store, git module, session rows, data ownership, folder layout, out of scope | done |
+| `docs/session-and-questions.md` | A worktree is a second chat with the same state machine. Remove is not Reset. | done |
+| `docs/ipc-contract.md` | Three commands, and `repo` may be a worktree id | done |
+| `README.md` | What the button does, and `check:worktree` | done |
 | `docs/README.md` | No new document | no change |
 
 **Edits**

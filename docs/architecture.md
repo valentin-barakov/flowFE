@@ -43,7 +43,9 @@ flowchart TB
     Ipc --> Policy["sender-policy.ts: which window may call which command"]
     Index --> Agent["agent-service.ts: create, send, cancel"]
     Agent --> Stream["stream.ts: SDK messages to Mango events"]
-    Index --> Manager["session-manager.ts: one RepoSession per repo"]
+    Index --> Manager["session-manager.ts: one RepoSession per repo or worktree"]
+    Manager --> Worktrees["worktrees.ts: git worktree list, add, remove"]
+    Manager --> WorktreeStore["worktree-store.ts: worktrees.json"]
     Ipc --> Manager
     Manager --> Session["chat-session.ts: one repo's state, run, question"]
     Ipc --> Files
@@ -91,12 +93,13 @@ flowchart TB
 | GitHub repos token, Projects token, logins, picked repos and projects | `github-store` | `userData/github.bin`, encrypted with `safeStorage`, mode `0600` | "Token is set" for each, the logins, and the picks. Never a token |
 | Settings (folder, model, mode, theme) | `settings-store` | `userData/settings.json` | Yes. `mode` is `agent` (the default when the field is missing) or `plan`. Theme is `system` (the default), `light`, or `dark` |
 | Chat messages and `agentId` | `settings-store` | `userData/chats/<repoId>.json` | Messages, yes; `agentId`, no |
+| Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkout in `userData/worktrees/<id>/` | The id, the label, and `worktree`. Never the path |
 | Rules, skills, `AGENTS.md` | `rules-skills-service` | The user's folder (`.cursor/`), shared with Cursor IDE | Yes, through commands |
 | Current run and pending question | `chat-session` | Memory in main | Through events and `chat.state` |
 
 `userData` is Electron's path for this app, `~/Library/Application Support/Mango`. On the first launch, if that directory is missing and `~/Library/Application Support/flowfe` exists, main renames the old directory to `Mango`. Clearing the key renames `secrets.bin` aside (`secrets.bin.<time>.cleared`) instead of deleting it in place. A settings or chat file that does not parse is renamed aside (`*.corrupt`) and the empty value is used.
 
-`repoId` is a hash of the repo's real path. One repo has one chat. The workspace folder is `settings.folder`. Changing it disposes every session and switches to the new workspace's chats. It does not delete the old files.
+`repoId` is a hash of the checkout's real path. The default chat uses the workspace repo path. A worktree chat uses the worktree path, so it has its own file. The workspace folder is `settings.folder`. Changing it disposes every session and switches to the new workspace's chats. It does not delete worktrees or chat files.
 
 ## Patterns used
 
@@ -146,7 +149,8 @@ src/
   main/       index.ts, window.ts, ipc.ts
               chat/         session-manager.ts, chat-session.ts, agent-service.ts, stream.ts,
                             custom-tools.ts, agent-errors.ts, tool-summary.ts, prompt.ts
-              store/        settings-store.ts, atomic-write.ts
+              git/          worktrees.ts
+              store/        settings-store.ts, worktree-store.ts, atomic-write.ts
               instructions/ rules-skills-service.ts
               github/       github-service.ts, github-store.ts, github-client.ts,
                             github-parse.ts, github-queries.ts, github-error.ts,
@@ -190,4 +194,4 @@ An unsigned local `.app` via `electron-builder` (`dir` target, macOS arm64 only,
 
 ## Out of scope
 
-Windows and Linux, signing and auto-update, the cloud runtime, several chats per repo, an orchestrator, a database, and user-level `~/.cursor` editing. GitHub is read-only: no merging, reviewing, commenting, or moving cards, no org-owned projects, no GitHub Enterprise, and no GitHub tools for the agent. Jira is read-only and is one Cloud site: no creating or editing tickets, no comments, no Jira Server or Data Center, no OAuth, and no Jira tools for the agent. At most 7 repo agents run at once.
+Windows and Linux, signing and auto-update, the cloud runtime, a second chat on the same folder, an orchestrator, a database, and user-level `~/.cursor` editing. GitHub is read-only: no merging, reviewing, commenting, or moving cards, no org-owned projects, no GitHub Enterprise, and no GitHub tools for the agent. Jira is read-only and is one Cloud site: no creating or editing tickets, no comments, no Jira Server or Data Center, no OAuth, and no Jira tools for the agent. At most 7 repo agents run at once.

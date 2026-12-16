@@ -638,6 +638,9 @@ label.check input { width: auto; }
 .dialog { background: var(--panel); border-radius: 12px; padding: 16px; width: min(380px, 90%); box-shadow: var(--shadow); }
 .dialog h2 { margin: 0 0 8px; font-size: 16px; }
 .dialog p { margin: 0; }
+.worktree-dialog { width: min(440px, 92%); }
+.branch-list { list-style: none; margin: 8px 0; padding: 0; max-height: 220px; overflow: auto; display: grid; gap: 4px; }
+.branch-list .btn { text-align: left; }
 .composer { border-top: 1px solid var(--line); padding: 12px; display: flex; gap: 8px; align-items: stretch; }
 .composer .mention { display: flex; }
 .composer .mention textarea { height: 100%; }

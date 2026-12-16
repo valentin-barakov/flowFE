@@ -84,15 +84,15 @@ export function RepoSidebar({
                 >
                   <span className="sr">{statusText(row.status)}</span>
                   <Bot kind="agent" fruit={fruits[index] ?? "mango"} running={row.status === "running"} />
-                  <span className="repo-name">{row.name}</span>
+                  <span className="repo-name">{row.label}</span>
                   {row.unseen ? <span className="unseen">new</span> : null}
                   <span className={`dot ${row.status}`} />
                 </button>
                 <button
                   type="button"
                   className="btn icon-btn repo-cursor"
-                  title={`Open ${row.name} in Cursor`}
-                  aria-label={`Open ${row.name} in Cursor`}
+                  title={`Open ${row.label} in Cursor`}
+                  aria-label={`Open ${row.label} in Cursor`}
                   onClick={() => onOpenFolder(row.name)}
                 >
                   <CursorIcon />
@@ -100,8 +100,8 @@ export function RepoSidebar({
                 <button
                   type="button"
                   className="btn icon-btn repo-remove"
-                  title={`Remove ${row.name}`}
-                  aria-label={`Remove ${row.name}`}
+                  title={`Remove ${row.label}`}
+                  aria-label={`Remove ${row.label}`}
                   disabled={blocked}
                   onClick={() => setConfirmName(row.name)}
                 >
@@ -129,7 +129,11 @@ export function RepoSidebar({
         <div className="dialog-back">
           <div className="dialog" role="dialog" aria-labelledby="remove-title">
             <h2 id="remove-title">Remove chat</h2>
-            <p>This clears the conversation for {confirming.name} and takes it off the list. The next message starts a new agent.</p>
+            <p>
+              {confirming.worktree
+                ? `This deletes the checkout for ${confirming.label} when it has no uncommitted changes. The branch stays. A checkout with uncommitted changes is kept.`
+                : `This clears the conversation for ${confirming.label} and takes it off the list. The next message starts a new agent.`}
+            </p>
             <div className="actions">
               <button type="button" className="btn" onClick={() => setConfirmName(null)}>
                 Cancel

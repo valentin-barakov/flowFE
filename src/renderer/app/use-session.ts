@@ -1,7 +1,7 @@
 // Boot, the per-repo event queue, and loading a chat from main.
 import { useEffect, useRef, type Dispatch } from "react";
 import type { ChatStateName, FlowEvent } from "../../shared/ipc.js";
-import { isBusyState, type Action, type AppState, type Screen } from "../state.js";
+import { isBusyState, workspaceRepos, type Action, type AppState, type Screen } from "../state.js";
 import { bucket, drainHold, type HeldEvents } from "./holds.js";
 
 export type SessionApi = {
@@ -68,8 +68,9 @@ export function useSession(options: {
         return;
       }
       const repos = listed.ok ? listed.value.repos : [];
-      if (repos.length === 1 && repos[0] !== undefined) {
-        const repo = repos[0].name;
+      const opened = workspaceRepos(repos);
+      if (opened.length === 1 && opened[0] !== undefined) {
+        const repo = opened[0].name;
         const [history, chat] = await Promise.all([
           window.flow.invoke("flow:chat.history", { repo }),
           window.flow.invoke("flow:chat.state", { repo }),

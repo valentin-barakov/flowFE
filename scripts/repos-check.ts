@@ -11,12 +11,17 @@ import type { AgentService } from "../src/main/chat/agent-service.ts";
 import { SessionError } from "../src/main/chat/chat-session.ts";
 import { createSessionManager } from "../src/main/chat/session-manager.ts";
 import { createSettingsStore, type SecretBox } from "../src/main/store/settings-store.ts";
+import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
 
 const secrets: SecretBox = {
   isEncryptionAvailable: () => true,
   encryptString: (plain) => Buffer.from(plain),
   decryptString: (encrypted) => encrypted.toString(),
 };
+
+function worktreeStore(userDataDir: string) {
+  return createWorktreeStore({ userDataDir });
+}
 
 function workspace(): string {
   return mkdtempSync(path.join(tmpdir(), "flowfe-repos-"));
@@ -120,6 +125,7 @@ test("two repos run, the same repo conflicts, and a question stays in its repo",
     const events: FlowEvent[] = [];
     const manager = createSessionManager({
       store,
+      worktrees: worktreeStore(path.join(root, "data")),
       files: { seenDirty: () => 0, clearDirty: () => undefined },
       emit: (event) => events.push(event),
       listModels: async () => [],
@@ -147,6 +153,14 @@ test("two repos run, the same repo conflicts, and a question stays in its repo",
         };
       },
     });
+    const listed = manager.repos();
+    assert.deepEqual(
+      listed.map((row) => [row.name, row.label, row.worktree, row.parent]),
+      [
+        ["api", "api", false, null],
+        ["web", "web", false, null],
+      ],
+    );
     const first = manager.send("api", "hello");
     const pending = await waitFor(() => manager.state("api").pendingQuestion);
     assert.equal(pending.questions[0]?.id, "q");
@@ -179,6 +193,7 @@ test("an eighth busy repo is refused", async () => {
     store.setKey("test-key");
     const manager = createSessionManager({
       store,
+      worktrees: worktreeStore(path.join(root, "data")),
       files: { seenDirty: () => 0, clearDirty: () => undefined },
       emit: () => undefined,
       listModels: async () => [],
@@ -219,6 +234,7 @@ test("a tool line records where in the text it started", async () => {
     const events: FlowEvent[] = [];
     const manager = createSessionManager({
       store,
+      worktrees: worktreeStore(path.join(root, "data")),
       files: { seenDirty: () => 0, clearDirty: () => undefined },
       emit: (event) => events.push(event),
       listModels: async () => [],
@@ -267,6 +283,7 @@ test("a question records where in the text it was asked", async () => {
     const events: FlowEvent[] = [];
     const manager = createSessionManager({
       store,
+      worktrees: worktreeStore(path.join(root, "data")),
       files: { seenDirty: () => 0, clearDirty: () => undefined },
       emit: (event) => events.push(event),
       listModels: async () => [],
@@ -366,6 +383,7 @@ function hangingManager(root: string) {
   store.setKey("test-key");
   return createSessionManager({
     store,
+    worktrees: worktreeStore(path.join(root, "data")),
     files: { seenDirty: () => 0, clearDirty: () => undefined },
     emit: () => undefined,
     listModels: async () => [],
