@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { isRepoFullName, MAX_SELECTED_PROJECTS, MAX_SELECTED_REPOS, PROJECT_ID } from "./github.js";
 import { MARKDOWN_PATH_MAX } from "./local-markdown.js";
+import { CLICKUP_PAGE, CLICKUP_TASK_ID, CLICKUP_TOKEN, CLICKUP_WORKSPACE_ID } from "./clickup.js";
 import { ISSUE_KEY, JIRA_EMAIL } from "./jira.js";
 import { AnswersSchema, PendingQuestionSchema, QuestionSchema } from "./questions.js";
 
@@ -223,6 +224,45 @@ export const JiraIssuesResultSchema = z.object({
 });
 export type JiraIssuesResult = z.infer<typeof JiraIssuesResultSchema>;
 
+export const ClickupTaskIdSchema = z.string().regex(CLICKUP_TASK_ID, "Unknown task id");
+export const ClickupWorkspaceIdSchema = z.string().regex(CLICKUP_WORKSPACE_ID, "Unknown workspace");
+export const ClickupPageSchema = z.string().regex(CLICKUP_PAGE, "Unknown page");
+export const ClickupTokenSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .regex(CLICKUP_TOKEN, "Paste a ClickUp personal API token. It starts with pk_");
+
+/** What the window may know. It never gets the token. `workspaceId` is null until one is chosen. */
+export const ClickupStatusSchema = z.object({
+  tokenSet: z.boolean(),
+  userName: z.string().nullable(),
+  workspaces: z.array(z.object({ id: ClickupWorkspaceIdSchema, name: z.string() })),
+  workspaceId: ClickupWorkspaceIdSchema.nullable(),
+});
+export type ClickupStatus = z.infer<typeof ClickupStatusSchema>;
+
+export const ClickupTaskSchema = z.object({
+  id: ClickupTaskIdSchema,
+  name: z.string(),
+  status: z.string(),
+  /** "To Do" for status type `open`, "In Progress" for any other type, empty when ClickUp omits it. */
+  statusCategory: z.string(),
+  /** The list the task is in. Empty when ClickUp omits it. */
+  list: z.string(),
+  /** ISO time of the last update. Empty when ClickUp omits it. */
+  updated: z.string(),
+});
+export type ClickupTask = z.infer<typeof ClickupTaskSchema>;
+
+export const ClickupTasksResultSchema = z.object({
+  tasks: z.array(ClickupTaskSchema),
+  /** The next page number as a string. Absent on the last page. */
+  nextPage: ClickupPageSchema.optional(),
+});
+export type ClickupTasksResult = z.infer<typeof ClickupTasksResultSchema>;
+
 export const RepoFullNameSchema = z.string().refine(isRepoFullName, "Unknown repository");
 export const ProjectIdSchema = z.string().max(200).regex(PROJECT_ID, "Unknown project");
 export const GithubTokenSchema = z
@@ -443,6 +483,24 @@ export const COMMANDS = {
   },
   "flow:jira.open": {
     input: z.object({ key: IssueKeySchema }).strict(),
+    output: None,
+  },
+  "flow:clickup.status": { input: None, output: ClickupStatusSchema },
+  "flow:clickup.saveToken": {
+    input: z.object({ token: ClickupTokenSchema }).strict(),
+    output: ClickupStatusSchema,
+  },
+  "flow:clickup.clear": { input: None, output: ClickupStatusSchema },
+  "flow:clickup.selectWorkspace": {
+    input: z.object({ id: ClickupWorkspaceIdSchema }).strict(),
+    output: ClickupStatusSchema,
+  },
+  "flow:clickup.tasks": {
+    input: z.object({ page: ClickupPageSchema.optional() }).strict(),
+    output: ClickupTasksResultSchema,
+  },
+  "flow:clickup.open": {
+    input: z.object({ id: ClickupTaskIdSchema }).strict(),
     output: None,
   },
   "flow:github.status": { input: None, output: GithubStatusSchema },

@@ -6,6 +6,7 @@ import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
 import { GithubError, type GithubService } from "./github/github-service.js";
 import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
+import { ClickupError, type ClickupService } from "./clickup/clickup-service.js";
 import { JiraError, type JiraService } from "./jira/jira-service.js";
 import type { RulesSkills } from "./instructions/rules-skills-service.js";
 import { FilesError } from "./instructions/rules-skills-service.js";
@@ -26,6 +27,7 @@ export function registerIpc(
   manager: SessionManager,
   files: RulesSkills,
   jira: JiraService,
+  clickup: ClickupService,
   github: GithubService,
 ): void {
   const channels = Object.keys(COMMANDS) as CommandChannel[];
@@ -38,7 +40,7 @@ export function registerIpc(
       const parsed = COMMANDS[channel].input.safeParse(input);
       if (!parsed.success) return failure("invalid_input", issueMessage(parsed.error), false);
       try {
-        const value = await run(channel, parsed.data, host, manager, files, jira, github);
+        const value = await run(channel, parsed.data, host, manager, files, jira, clickup, github);
         const checked = COMMANDS[channel].output.safeParse(value);
         if (!checked.success) return failure("io_error", "The app sent a bad response", false);
         return { ok: true, value: checked.data };
@@ -46,6 +48,7 @@ export function registerIpc(
         if (error instanceof SessionError) return failure(error.code, error.message, error.retryable);
         if (error instanceof FilesError) return failure(error.code, error.message, error.retryable);
         if (error instanceof JiraError) return failure(error.code, error.message, error.retryable);
+        if (error instanceof ClickupError) return failure(error.code, error.message, error.retryable);
         if (error instanceof GithubError) return failure(error.code, error.message, error.retryable);
         if (error instanceof CursorOpenError) return failure(error.code, error.message, error.retryable);
         if (error instanceof MarkdownError) return failure(error.code, error.message, error.retryable);
@@ -68,6 +71,7 @@ async function run<C extends CommandChannel>(
   manager: SessionManager,
   files: RulesSkills,
   jira: JiraService,
+  clickup: ClickupService,
   github: GithubService,
 ): Promise<OutputOf<C>> {
   switch (channel) {
@@ -182,6 +186,19 @@ async function run<C extends CommandChannel>(
       return (await jira.issues(input as InputOf<"flow:jira.issues">)) as OutputOf<C>;
     case "flow:jira.open":
       await jira.open((input as InputOf<"flow:jira.open">).key);
+      return {} as OutputOf<C>;
+    case "flow:clickup.status":
+      return clickup.status() as OutputOf<C>;
+    case "flow:clickup.saveToken":
+      return (await clickup.saveToken((input as InputOf<"flow:clickup.saveToken">).token)) as OutputOf<C>;
+    case "flow:clickup.clear":
+      return clickup.clear() as OutputOf<C>;
+    case "flow:clickup.selectWorkspace":
+      return clickup.selectWorkspace((input as InputOf<"flow:clickup.selectWorkspace">).id) as OutputOf<C>;
+    case "flow:clickup.tasks":
+      return (await clickup.tasks(input as InputOf<"flow:clickup.tasks">)) as OutputOf<C>;
+    case "flow:clickup.open":
+      await clickup.open((input as InputOf<"flow:clickup.open">).id);
       return {} as OutputOf<C>;
     case "flow:github.status":
       return github.status() as OutputOf<C>;
