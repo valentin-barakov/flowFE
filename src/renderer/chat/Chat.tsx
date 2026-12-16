@@ -4,6 +4,7 @@ import type { Banner, Item, ModelChoice } from "../state.js";
 import { ModeSwitch, modelChoices, ThemeSwitch } from "../setup/Setup.js";
 import { BeerGlass } from "./BeerGlass.js";
 import { BlockView } from "./BlockView.js";
+import { WorktreeDialog } from "./WorktreeDialog.js";
 import { Bot } from "./Bot.js";
 import { CursorIcon } from "./CursorIcon.js";
 import { GitHubIcon } from "./GitHubIcon.js";
@@ -16,6 +17,7 @@ import { useStickToBottom } from "./use-stick-to-bottom.js";
 
 type ChatProps = {
   repoName: string;
+  heading: string;
   workspaceBusy: boolean;
   folder: string;
   model: string;
@@ -37,6 +39,8 @@ type ChatProps = {
   onMode: (mode: AgentMode) => void;
   onModel: (model: string) => Promise<boolean>;
   onReset: () => void;
+  onWorktreeBranches: () => Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] } | string>;
+  onWorktreeAdd: (branch: string, create: boolean) => Promise<string | null>;
   onSetup: () => void;
   onInstructions: () => void;
   /** Null when the left menu already has the Jira button. */
@@ -64,6 +68,7 @@ export function Chat(props: ChatProps) {
   const liveId = busy ? lastAgent(props.items) : null;
   const blocks = useMemo(() => buildBlocks(props.items), [props.items]);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [worktreeOpen, setWorktreeOpen] = useState(false);
   const files = useOpenFile(props.repoName);
   const choices = modelChoices(props.models, props.model === "" ? null : props.model);
 
@@ -73,8 +78,8 @@ export function Chat(props: ChatProps) {
         <Bot kind="agent" fruit={props.fruit} running={busy} />
         <div className="titles">
           <h2>Mango</h2>
-          <span className="meta" title={props.repoName === "." ? props.folder : props.repoName}>
-            {props.repoName === "." ? folderName(props.folder) : props.repoName}
+          <span className="meta" title={props.heading}>
+            {props.heading === "." || props.heading === "" ? folderName(props.folder) : props.heading}
           </span>
         </div>
         <div className="spacer">
@@ -100,6 +105,15 @@ export function Chat(props: ChatProps) {
             ))}
           </select>
           <ThemeSwitch theme={props.theme} onTheme={props.onTheme} />
+          <button
+            type="button"
+            className="btn"
+            title="New worktree"
+            disabled={busy || props.pending}
+            onClick={() => setWorktreeOpen(true)}
+          >
+            New worktree
+          </button>
           <button
             type="button"
             className="btn icon-btn"
@@ -185,6 +199,13 @@ export function Chat(props: ChatProps) {
             </div>
           </div>
         </div>
+      ) : null}
+      {worktreeOpen ? (
+        <WorktreeDialog
+          onClose={() => setWorktreeOpen(false)}
+          load={props.onWorktreeBranches}
+          onAdd={props.onWorktreeAdd}
+        />
       ) : null}
       {props.banner ? (
         <div className="banners">

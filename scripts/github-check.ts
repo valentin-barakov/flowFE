@@ -1037,7 +1037,15 @@ test("the GitHub commands refuse input the window should never send", () => {
 });
 
 function repo(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
-  return { name, state, pendingQuestion: state === "awaitingAnswer", hasHistory };
+  return {
+    name,
+    label: name,
+    worktree: false,
+    parent: null,
+    state,
+    pendingQuestion: state === "awaitingAnswer",
+    hasHistory,
+  };
 }
 
 function chat(patch: Partial<ChatSlice> = {}): ChatSlice {

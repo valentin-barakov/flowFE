@@ -34,6 +34,7 @@ A custom tool with Cursor's AskQuestion schema. Its `execute` awaits the form an
 The saved folder is a workspace. Each git repo in it has one chat file, `chats/<sha256 of the repo real path>.json`, and one agent. Agents in different repos run at the same time. A second agent in the same repo is refused. "Reset chat" drops that repo's `agentId` and messages. The home screen picks a repo with `@name`. A workspace that is itself one repo, or that contains no repos, has one chat and no home screen.
 **Reason:** Valentin, 2026-11-06. One agent per repo keeps that repo on one branch. Parallel repos are the point of the workspace.
 **Rejected:** several chats per repo (needs a list and a separate `agentId` for each); one agent for the whole workspace (cannot run two repos at once).
+**See also:** D-23. The default is still one chat on the repo folder. A worktree is a second checkout, not a second chat in the same folder.
 
 ### D-6: Persistence is JSON files with atomic writes, no database (accepted)
 
@@ -150,6 +151,13 @@ A bare path to a code file in agent text (an allow-list of source and config ext
 **Rejected:** reading the code into the preview window (it is for parsed markdown, not source, and has no editor); giving the window the real path or a file URL (D-1); opening any file type with no allow-list (a path in agent text could then point at anything that looks like a file); letting the preview window call `flow:cursor.openFile` (it keeps its two-command authority from D-21); a new dependency.
 **Accepted trade-off:** a bare path is matched by a grammar, so a word shaped like `name.ts` becomes a button, and a path with a space is not matched. Opening a file needs the installed Cursor app (same as D-20). Whether a file outside the repos exists can be told from `not_found` versus `not_allowed`. A code link inside the preview window is not clickable.
 **Still open:** the launch is checked by hand, not by `npm run check:cursor` (which checks the argument lists and the resolver with fakes). A code extension not in the allow-list is treated as plain text.
+
+### D-23: A second chat is a git worktree on a branch you pick (accepted)
+
+The default chat stays on the workspace repo folder (D-5). **New worktree** in the chat header asks for a local branch, or a new branch name. Main runs `git worktree add` into `userData/worktrees/<id>/` and opens an empty chat whose agent cwd is that checkout. The window sees an id `wt_` plus 8 hex characters, a label, and `worktree: true`. It never sees the path. A new branch is created from the main checkout's HEAD. Uncommitted files are not copied. Remove on that left-menu row runs `git worktree remove` with no `--force`, and only when the checkout has no uncommitted changes. The branch and its commits stay. Reset chat clears messages and leaves the checkout. Quitting the app does not delete worktrees. A missing checkout directory drops the record. The 7-agent cap includes these chats.
+**Reason:** Valentin, 2026-11-14. Several branches of one repo should be able to run at once, and the current folder stays the default until he asks.
+**Rejected:** a worktree for every new chat; a second chat on the same folder; deleting the branch on Remove; `--force` on a dirty tree; installing dependencies in the worktree; pointing Pull request Review at a worktree chat.
+**Accepted trade-off:** each worktree is a full checkout without `node_modules`. The agent can install there. A worktree whose parent repo is not in the current workspace is left on disk and is not listed.
 
 ## Open questions
 

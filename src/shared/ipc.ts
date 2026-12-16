@@ -55,8 +55,33 @@ export const RepoNameSchema = z
     "Unknown repo",
   );
 
+/** `wt_` plus 8 lowercase hex characters. Also a valid `RepoNameSchema` value. */
+export const WORKTREE_ID = /^wt_[0-9a-f]{8}$/;
+
+export function isWorktreeId(name: string): boolean {
+  return WORKTREE_ID.test(name);
+}
+
+const BranchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(250)
+  .refine((name) => !name.includes("\0") && !name.startsWith("-"), "Bad branch");
+
+const BranchListSchema = z.object({
+  head: z.string().min(1).nullable(),
+  branches: z.array(z.object({ name: z.string().min(1), checkedOut: z.boolean() })),
+});
+
 export const RepoListItemSchema = z.object({
   name: RepoNameSchema,
+  /** What the left menu and the chat header show. */
+  label: z.string().min(1).max(300),
+  /** True when this row is a git worktree chat, not a workspace folder. */
+  worktree: z.boolean(),
+  /** Workspace repo name this worktree was cut from. Null for a workspace repo. */
+  parent: z.string().min(1).max(255).nullable(),
   state: ChatStateSchema,
   pendingQuestion: z.boolean(),
   hasHistory: z.boolean(),
@@ -336,6 +361,18 @@ export const COMMANDS = {
   "flow:repos.list": {
     input: None,
     output: z.object({ repos: z.array(RepoListItemSchema) }),
+  },
+  "flow:worktree.branches": {
+    input: z.object({ repo: RepoNameSchema }).strict(),
+    output: BranchListSchema,
+  },
+  "flow:worktree.add": {
+    input: z.object({ repo: RepoNameSchema, branch: BranchNameSchema, create: z.boolean() }).strict(),
+    output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
+  },
+  "flow:worktree.remove": {
+    input: z.object({ repo: RepoNameSchema }).strict(),
+    output: None,
   },
   "flow:chat.send": {
     input: z.object({ repo: RepoNameSchema, text: z.string().trim().min(1).max(50_000) }).strict(),

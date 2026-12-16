@@ -1,7 +1,7 @@
 // The key, the folder, the model list, and the saved Jira and GitHub accounts.
 import { useEffect, useState, type Dispatch } from "react";
 import type { AgentMode, GithubStatus, JiraStatus, Result, Theme } from "../../shared/ipc.js";
-import type { Action, AppState, Screen } from "../state.js";
+import { workspaceRepos, type Action, type AppState, type Screen } from "../state.js";
 import { bannerFrom } from "./banner.js";
 import type { SessionApi } from "./use-session.js";
 
@@ -175,7 +175,8 @@ export function useSetup(options: {
     dispatch({ type: "settings", settings: saved.value, repos });
     setPending(false);
     session.releaseHold(true);
-    const only = repos.length === 1 ? repos[0] : undefined;
+    const opened = workspaceRepos(repos);
+    const only = opened.length === 1 ? opened[0] : undefined;
     if (only !== undefined) await session.loadRepo(only.name);
   }
 

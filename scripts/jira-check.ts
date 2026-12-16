@@ -501,6 +501,9 @@ function repo(
 ): RepoListItem {
   return {
     name,
+    label: name,
+    worktree: false,
+    parent: null,
     state,
     pendingQuestion: state === "awaitingAnswer",
     hasHistory,

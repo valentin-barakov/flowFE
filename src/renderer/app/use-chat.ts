@@ -8,7 +8,7 @@ import {
   type Failure,
 } from "../../shared/ipc.js";
 import { parseMention } from "../../shared/mention.js";
-import { busyRepoNames, emptySlice, isBusyState, shouldLeaveAfterReset, type Action, type AppState } from "../state.js";
+import { busyRepoNames, emptySlice, isBusyState, shouldLeaveAfterReset, workspaceRepos, type Action, type AppState } from "../state.js";
 import { bannerFrom } from "./banner.js";
 import type { SessionApi } from "./use-session.js";
 
@@ -83,7 +83,7 @@ export function useChat(options: {
     let handedOff = false;
     try {
       const text = stateRef.current.homeDraft;
-      const names = stateRef.current.repos.map((row) => row.name);
+      const names = workspaceRepos(stateRef.current.repos).map((row) => row.name);
       const parsed = parseMention(text, names);
       if (!parsed.ok) {
         dispatch({ type: "home-notice", notice: parsed.reason === "many" ? "One repo per message." : "Pick a repo with @." });
@@ -156,6 +156,40 @@ export function useChat(options: {
     if (leave) dispatch({ type: "open-home" });
   }
 
+  async function loadWorktreeBranches(
+    repo: string,
+  ): Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] } | string> {
+    const result = await window.flow.invoke("flow:worktree.branches", { repo });
+    if (!result.ok) return result.error.message;
+    return result.value;
+  }
+
+  async function addWorktree(repo: string, branch: string, create: boolean): Promise<string | null> {
+    const result = await window.flow.invoke("flow:worktree.add", { repo, branch, create });
+    if (!result.ok) return result.error.message;
+    await session.refreshRepos();
+    await session.openChat(result.value.name);
+    return null;
+  }
+
+  async function removeWorktree(repo: string): Promise<void> {
+    setPending(true);
+    const result = await window.flow.invoke("flow:worktree.remove", { repo });
+    if (!result.ok) {
+      setPending(false);
+      dispatch({ type: "banner", repo, banner: bannerFrom(result.error) });
+      return;
+    }
+    const listed = await window.flow.invoke("flow:repos.list", {});
+    setPending(false);
+    if (listed.ok) dispatch({ type: "repos", repos: listed.value.repos });
+    const viewing = stateRef.current.view.kind === "repo" && stateRef.current.view.repo === repo;
+    if (!viewing) return;
+    const opened = listed.ok ? listed.value.repos.filter((row) => !row.worktree) : [];
+    if (opened.length === 1 && opened[0] !== undefined) await session.openChat(opened[0].name);
+    else dispatch({ type: "open-home" });
+  }
+
   async function openInCursor(repo: string, target: "agent" | "editor"): Promise<void> {
     const result = await window.flow.invoke("flow:cursor.open", { repo, target });
     if (!result.ok) {
@@ -190,7 +224,21 @@ export function useChat(options: {
     return chat.value.instructionsPending;
   }
 
-  return { sendRepo, startReview, sendHome, answer, skip, resetChat, openInCursor, stop, retryFor, refreshInstructions };
+  return {
+    sendRepo,
+    startReview,
+    sendHome,
+    answer,
+    skip,
+    resetChat,
+    loadWorktreeBranches,
+    addWorktree,
+    removeWorktree,
+    openInCursor,
+    stop,
+    retryFor,
+    refreshInstructions,
+  };
 }
 
 export type ChatApi = ReturnType<typeof useChat>;

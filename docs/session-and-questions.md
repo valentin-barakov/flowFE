@@ -1,6 +1,6 @@
 # Chat session, questions, and recovery
 
-One chat per repo. `session-manager` owns the map of repos. Each `RepoSession` owns one state, one current run, and at most one pending question. The renderer mirrors that state per repo; it never decides it. A workspace with several repos shows a home screen. The user picks a repo by typing `@name`. A workspace with one repo opens that chat directly.
+One chat per workspace repo, plus one chat per git worktree you add (D-23). `session-manager` owns the map. Each `RepoSession` owns one state, one current run, and at most one pending question. The renderer mirrors that state per repo id; it never decides it. A workspace with several repos shows a home screen. The user picks a workspace repo by typing `@name`. Worktree ids are not mention names. A workspace with one repo opens that chat directly, even when worktree rows are also listed.
 
 ## State machine
 
@@ -31,6 +31,8 @@ stateDiagram-v2
 A command sent in the wrong state returns `not_ready` or `conflict`. Changing the folder, the model, the mode, or the key, and resetting the chat, return `conflict` while the state is `streaming`, `awaitingAnswer`, or `stopping`. `folder.pick` only opens the dialog; saving the chosen folder is what checks the state.
 
 **Reset chat** (`chat.reset` with `repo`) asks for confirmation, then disposes that repo's agent and writes `agentId: null`, an empty message list, and `contextTokens: null` for that repo. The chat header and, when several repos are listed, Remove on the left menu both do this. Removing the repo that is on screen returns the window to New chat. A workspace with one repo stays on the empty thread. Other repos keep running. Rules and skills files are left as they are. A missing repo path returns `not_ready` with "That folder is missing." Saving a different workspace folder, saving a new key, or clearing the key disposes every repo agent and cancels every pending question, and is refused with `conflict` while any repo is `streaming`, `awaitingAnswer`, or `stopping`. Saving the model or the mode is refused the same way. Theme can still be saved. The mode on a send is the mode stored at the start of that send.
+
+**New worktree** does not change the state machine. It adds another repo id whose cwd is a git worktree. That id uses the same states, the same 7-agent cap, and the same Reset chat. Reset clears messages and leaves the checkout. Remove on a worktree row is `flow:worktree.remove`: it deletes the checkout only when git reports no uncommitted changes, and it does not delete the branch. A dirty worktree stays, with `conflict`.
 
 ## Several repos
 

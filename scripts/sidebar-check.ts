@@ -7,7 +7,15 @@ import type { ChatStateName, RepoListItem, Settings } from "../src/shared/ipc.ts
 import { emptySlice, initialState, reducer, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 
 function repo(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
-  return { name, state, pendingQuestion: state === "awaitingAnswer", hasHistory };
+  return {
+    name,
+    label: name,
+    worktree: false,
+    parent: null,
+    state,
+    pendingQuestion: state === "awaitingAnswer",
+    hasHistory,
+  };
 }
 
 function chat(patch: Partial<ChatSlice> = {}): ChatSlice {
@@ -331,4 +339,54 @@ test("opening home or Jira clears the side view and leaves the row", () => {
   assert.equal(jira.watchingRepo, null);
   assert.equal(jira.jiraOpen, true);
   assert.equal(jira.sides.web?.role, "review");
+});
+
+test("a listed repo keeps its label and worktree flag", () => {
+  const state = app([repo("api", true)], { kind: "home" });
+  const next = reducer(state, { type: "repos", repos: [repo("api", true)] });
+  assert.equal(next.repos[0]?.label, "api");
+  assert.equal(next.repos[0]?.worktree, false);
+  assert.equal(next.repos[0]?.parent, null);
+});
+
+test("a worktree row stays with no history, and its parent stays too", () => {
+  const parent = repo(".", false);
+  const worktree: RepoListItem = {
+    name: "wt_abcd1234",
+    label: "feature",
+    worktree: true,
+    parent: ".",
+    state: "ready",
+    pendingQuestion: false,
+    hasHistory: false,
+  };
+  const state = app([parent, worktree], { kind: "repo", repo: "wt_abcd1234" });
+  assert.deepEqual(
+    sidebarRows(state).map((row) => [row.name, row.label, row.worktree]),
+    [
+      [".", ".", false],
+      ["wt_abcd1234", "feature", true],
+    ],
+  );
+  assert.equal(sidebarVisible(state), true);
+});
+
+test("one workspace repo plus a worktree still opens that repo", () => {
+  const next = reducer(initialState, {
+    type: "settings",
+    settings,
+    repos: [
+      repo(".", false),
+      {
+        name: "wt_abcd1234",
+        label: "feature",
+        worktree: true,
+        parent: ".",
+        state: "ready",
+        pendingQuestion: false,
+        hasHistory: false,
+      },
+    ],
+  });
+  assert.deepEqual(next.view, { kind: "repo", repo: "." });
 });
