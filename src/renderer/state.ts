@@ -71,9 +71,11 @@ export type AppState = {
   instructionsOpen: boolean;
   /** The Jira ticket list replaces the main pane. `view` and `instructionsOpen` stay as they were. */
   jiraOpen: boolean;
-  /** The GitHub Pull requests pane replaces the main pane like jiraOpen. At most one of the three panes is open. */
+  /** The ClickUp task list replaces the main pane like jiraOpen. At most one of the four panes is open. */
+  clickupOpen: boolean;
+  /** The GitHub Pull requests pane replaces the main pane like jiraOpen. At most one of the four panes is open. */
   githubPrsOpen: boolean;
-  /** The GitHub Projects pane replaces the main pane like jiraOpen. At most one of the three panes is open. */
+  /** The GitHub Projects pane replaces the main pane like jiraOpen. At most one of the four panes is open. */
   githubProjectsOpen: boolean;
   view: View;
   repos: RepoListItem[];
@@ -128,13 +130,13 @@ export function reviewPhase(
   return null;
 }
 
-export type PaneKey = "jiraOpen" | "githubPrsOpen" | "githubProjectsOpen";
+export type PaneKey = "jiraOpen" | "clickupOpen" | "githubPrsOpen" | "githubProjectsOpen";
 
-const NO_PANE = { jiraOpen: false, githubPrsOpen: false, githubProjectsOpen: false } as const;
+const NO_PANE = { jiraOpen: false, clickupOpen: false, githubPrsOpen: false, githubProjectsOpen: false } as const;
 
-/** True while the Jira list or a GitHub pane covers the chat, New chat, or Rules. */
+/** True while the Jira list, the ClickUp list, or a GitHub pane covers the chat, New chat, or Rules. */
 export function paneOpen(state: AppState): boolean {
-  return state.jiraOpen || state.githubPrsOpen || state.githubProjectsOpen;
+  return state.jiraOpen || state.clickupOpen || state.githubPrsOpen || state.githubProjectsOpen;
 }
 
 /** Closes one pane. The chat underneath, if any, is no longer unseen. */
@@ -286,6 +288,8 @@ export type Action =
   | { type: "close-instructions" }
   | { type: "open-jira" }
   | { type: "close-jira" }
+  | { type: "open-clickup" }
+  | { type: "close-clickup" }
   | { type: "open-github-prs" }
   | { type: "close-github-prs" }
   | { type: "open-github-projects" }
@@ -337,6 +341,7 @@ export const initialState: AppState = {
   modelsError: null,
   instructionsOpen: false,
   jiraOpen: false,
+  clickupOpen: false,
   githubPrsOpen: false,
   githubProjectsOpen: false,
   view: { kind: "home" },
@@ -421,6 +426,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, ...NO_PANE, jiraOpen: true, watchingRepo: null };
     case "close-jira":
       return closePane(state, "jiraOpen");
+    case "open-clickup":
+      return { ...state, ...NO_PANE, clickupOpen: true, watchingRepo: null };
+    case "close-clickup":
+      return closePane(state, "clickupOpen");
     case "open-github-prs":
       return { ...state, ...NO_PANE, githubPrsOpen: true, watchingRepo: null };
     case "close-github-prs":
@@ -628,12 +637,13 @@ export function reducer(state: AppState, action: Action): AppState {
   }
 }
 
-export type Screen = "loading" | "setup" | "jira" | "githubPrs" | "githubProjects" | "instructions" | "home" | "chat";
+export type Screen = "loading" | "setup" | "jira" | "clickup" | "githubPrs" | "githubProjects" | "instructions" | "home" | "chat";
 
 export function screenOf(state: AppState): Screen {
   if (!state.booted || state.settings === null) return "loading";
   if (!state.settings.setupComplete || state.editing) return "setup";
   if (state.jiraOpen) return "jira";
+  if (state.clickupOpen) return "clickup";
   if (state.githubPrsOpen) return "githubPrs";
   if (state.githubProjectsOpen) return "githubProjects";
   if (state.instructionsOpen && state.view.kind === "repo") return "instructions";

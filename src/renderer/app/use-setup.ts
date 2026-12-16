@@ -1,6 +1,6 @@
-// The key, the folder, the model list, and the saved Jira and GitHub accounts.
+// The key, the folder, the model list, and the saved Jira, ClickUp, and GitHub accounts.
 import { useEffect, useState, type Dispatch } from "react";
-import type { AgentMode, GithubStatus, JiraStatus, Result, Theme } from "../../shared/ipc.js";
+import type { AgentMode, ClickupStatus, GithubStatus, JiraStatus, Result, Theme } from "../../shared/ipc.js";
 import { workspaceRepos, type Action, type AppState, type Screen } from "../state.js";
 import { bannerFrom } from "./banner.js";
 import type { SessionApi } from "./use-session.js";
@@ -18,6 +18,8 @@ export function useSetup(options: {
   const [modelEpoch, setModelEpoch] = useState(0);
   const [jira, setJira] = useState<JiraStatus | null>(null);
   const [jiraMessage, setJiraMessage] = useState<string | null>(null);
+  const [clickup, setClickup] = useState<ClickupStatus | null>(null);
+  const [clickupMessage, setClickupMessage] = useState<string | null>(null);
   const [github, setGithub] = useState<GithubStatus | null>(null);
   const [githubMessage, setGithubMessage] = useState<string | null>(null);
 
@@ -56,6 +58,22 @@ export function useSetup(options: {
         repos: { tokenSet: false, login: null, selected: [] },
         projects: { tokenSet: false, login: null, selected: [] },
       });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.flow.invoke("flow:clickup.status", {}).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setClickup(result.value);
+        return;
+      }
+      setClickupMessage(result.error.message);
+      setClickup({ tokenSet: false, userName: null, workspaces: [], workspaceId: null });
     });
     return () => {
       cancelled = true;
@@ -134,6 +152,17 @@ export function useSetup(options: {
     return true;
   }
 
+  async function clickupUpdate(run: () => Promise<Result<ClickupStatus>>): Promise<boolean> {
+    setClickupMessage(null);
+    const result = await run();
+    if (!result.ok) {
+      setClickupMessage(result.error.message);
+      return false;
+    }
+    setClickup(result.value);
+    return true;
+  }
+
   async function githubUpdate(run: () => Promise<Result<GithubStatus>>): Promise<boolean> {
     setGithubMessage(null);
     const result = await run();
@@ -184,6 +213,9 @@ export function useSetup(options: {
     jira,
     jiraMessage,
     setJiraMessage,
+    clickup,
+    clickupMessage,
+    setClickupMessage,
     github,
     githubMessage,
     setGithubMessage,
@@ -192,6 +224,7 @@ export function useSetup(options: {
     clearKey,
     pickFolder,
     jiraUpdate,
+    clickupUpdate,
     githubUpdate,
   };
 }

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentMode, Settings, Theme } from "../../shared/ipc.js";
 import { Bot } from "../chat/Bot.js";
 import type { ModelChoice } from "../state.js";
+import { ClickUpSetup, type ClickUpSetupProps } from "./ClickUpSetup.js";
 import { GitHubSetup, type GitHubSetupProps } from "./GitHubSetup.js";
 import { JiraSetup, type JiraSetupProps } from "./JiraSetup.js";
 
@@ -21,10 +22,11 @@ type SetupProps = {
   onBack: (() => void) | null;
   backLabel: string;
   jira: JiraSetupProps;
+  clickup: ClickUpSetupProps;
   github: GitHubSetupProps;
 };
 
-export function Setup({ settings, models, modelsError, pending, repos, locked, onSaveKey, onClearKey, onPickFolder, onModel, onTheme, onMode, onBack, backLabel, jira, github }: SetupProps) {
+export function Setup({ settings, models, modelsError, pending, repos, locked, onSaveKey, onClearKey, onPickFolder, onModel, onTheme, onMode, onBack, backLabel, jira, clickup, github }: SetupProps) {
   const [replacing, setReplacing] = useState(false);
   const [key, setKey] = useState("");
   const showKeyField = !settings.keySet || replacing;
@@ -136,6 +138,8 @@ export function Setup({ settings, models, modelsError, pending, repos, locked, o
         </section>
 
         <JiraSetup {...jira} pending={pending} />
+
+        <ClickUpSetup {...clickup} pending={pending} />
 
         <GitHubSetup {...github} pending={pending} />
 

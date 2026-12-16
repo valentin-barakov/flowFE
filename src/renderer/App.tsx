@@ -26,9 +26,9 @@ export function App() {
   return <AppScreen state={state} pending={pending} dispatch={dispatch} session={session} setup={setup} chat={chat} />;
 }
 
-// A Jira or GitHub pane covers the screen underneath. The model list follows that screen, so opening one does not refetch.
+// A Jira, ClickUp, or GitHub pane covers the screen underneath. The model list follows that screen, so opening one does not refetch.
 function modelsScreenFor(screen: Screen, state: AppState): Screen {
-  if (screen !== "jira" && screen !== "githubPrs" && screen !== "githubProjects") return screen;
+  if (screen !== "jira" && screen !== "clickup" && screen !== "githubPrs" && screen !== "githubProjects") return screen;
   if (state.instructionsOpen && state.view.kind === "repo") return "instructions";
   if (state.view.kind === "home") return "home";
   return "chat";

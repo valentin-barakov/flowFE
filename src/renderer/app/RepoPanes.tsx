@@ -1,5 +1,6 @@
 import type { Dispatch } from "react";
-import type { AgentMode, Answers, Failure, GithubStatus, Settings, Theme } from "../../shared/ipc.js";
+import type { AgentMode, Answers, ClickupStatus, Failure, GithubStatus, Settings, Theme } from "../../shared/ipc.js";
+import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady } from "../../shared/github.js";
 import { Chat } from "../chat/Chat.js";
 import type { ChatFruit } from "../chat/fruits.js";
@@ -13,6 +14,7 @@ type ChatPaneProps = {
   pending: boolean;
   hasSidebar: boolean;
   github: GithubStatus | null;
+  clickup: ClickupStatus | null;
   fruit: ChatFruit;
   dispatch: Dispatch<Action>;
   sendRepo: (repo: string, text: string) => Promise<Failure | null>;
@@ -34,6 +36,7 @@ export function ChatPane({
   pending,
   hasSidebar,
   github,
+  clickup,
   fruit,
   dispatch,
   sendRepo,
@@ -82,6 +85,7 @@ export function ChatPane({
       onSetup={() => dispatch({ type: "edit-setup" })}
       onInstructions={() => dispatch({ type: "open-instructions" })}
       onJira={hasSidebar ? null : () => dispatch({ type: "open-jira" })}
+      onClickup={hasSidebar || !clickupReady(clickup) ? null : () => dispatch({ type: "open-clickup" })}
       onGithubPrs={hasSidebar || !prsReady(github) ? null : () => dispatch({ type: "open-github-prs" })}
       onGithubProjects={hasSidebar || !projectsReady(github) ? null : () => dispatch({ type: "open-github-projects" })}
       onOpenAgent={() => void openInCursor(repoName, "agent")}

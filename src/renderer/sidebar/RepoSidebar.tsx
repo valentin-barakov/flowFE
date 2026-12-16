@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Bot } from "../chat/Bot.js";
+import { ClickUpIcon } from "../chat/ClickUpIcon.js";
 import { CursorIcon } from "../chat/CursorIcon.js";
 import { GitHubIcon } from "../chat/GitHubIcon.js";
 import { JiraIcon } from "../chat/JiraIcon.js";
@@ -11,6 +12,9 @@ type RepoSidebarProps = {
   fruits: readonly ChatFruit[];
   pending: boolean;
   jiraActive: boolean;
+  /** Show the ClickUp button. True only while a token and a workspace are saved. */
+  clickup: boolean;
+  clickupActive: boolean;
   /** Show the Pull requests button. True only while the repos token is saved. */
   githubPrs: boolean;
   /** Show the Projects button. True only while the Projects token is saved. */
@@ -21,6 +25,7 @@ type RepoSidebarProps = {
   onOpenSide: (name: string) => void;
   onNew: () => void;
   onJira: () => void;
+  onClickup: () => void;
   onGithubPrs: () => void;
   onGithubProjects: () => void;
   onRemove: (name: string) => void;
@@ -32,6 +37,8 @@ export function RepoSidebar({
   fruits,
   pending,
   jiraActive,
+  clickup,
+  clickupActive,
   githubPrs,
   githubProjects,
   prsActive,
@@ -40,6 +47,7 @@ export function RepoSidebar({
   onOpenSide,
   onNew,
   onJira,
+  onClickup,
   onGithubPrs,
   onGithubProjects,
   onRemove,
@@ -58,6 +66,12 @@ export function RepoSidebar({
         <JiraIcon />
         Jira
       </button>
+      {clickup ? (
+        <button type="button" className="btn mark-btn" aria-current={clickupActive ? "page" : undefined} onClick={onClickup}>
+          <ClickUpIcon />
+          ClickUp
+        </button>
+      ) : null}
       {githubPrs ? (
         <button type="button" className="btn mark-btn" aria-current={prsActive ? "page" : undefined} onClick={onGithubPrs}>
           <GitHubIcon />

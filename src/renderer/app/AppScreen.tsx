@@ -1,13 +1,16 @@
 import { useEffect, useMemo, type Dispatch } from "react";
 import type { GithubProjectRef } from "../../shared/ipc.js";
+import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
 import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } from "../chat/fruits.js";
 import { NewChat } from "../chat/NewChat.js";
 import { SideThread } from "../chat/SideThread.js";
+import { ClickUpTasks } from "../clickup/ClickUpTasks.js";
 import { GitHubPrs } from "../github/GitHubPrs.js";
 import { GitHubProjects } from "../github/GitHubProjects.js";
 import { JiraTickets } from "../jira/JiraTickets.js";
 import { RepoSidebar } from "../sidebar/RepoSidebar.js";
+import type { ClickUpSetupProps } from "../setup/ClickUpSetup.js";
 import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
 import type { JiraSetupProps } from "../setup/JiraSetup.js";
 import { Setup } from "../setup/Setup.js";
@@ -19,11 +22,12 @@ import type { SetupApi } from "./use-setup.js";
 
 const BACK_LABEL: Record<PaneKey, string> = {
   jiraOpen: "Back to tickets",
+  clickupOpen: "Back to tasks",
   githubPrsOpen: "Back to pull requests",
   githubProjectsOpen: "Back to projects",
 };
 
-const PANE_KEYS: readonly PaneKey[] = ["jiraOpen", "githubPrsOpen", "githubProjectsOpen"];
+const PANE_KEYS: readonly PaneKey[] = ["jiraOpen", "clickupOpen", "githubPrsOpen", "githubProjectsOpen"];
 
 type Props = {
   state: AppState;
@@ -84,6 +88,13 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     onSave: (input) => setup.jiraUpdate(() => window.flow.invoke("flow:jira.save", input)),
     onClear: () => setup.jiraUpdate(() => window.flow.invoke("flow:jira.clear", {})),
   };
+  const clickupSetup: ClickUpSetupProps = {
+    status: setup.clickup,
+    message: setup.clickupMessage,
+    onSaveToken: (token) => setup.clickupUpdate(() => window.flow.invoke("flow:clickup.saveToken", { token })),
+    onSelectWorkspace: (id) => setup.clickupUpdate(() => window.flow.invoke("flow:clickup.selectWorkspace", { id })),
+    onClear: () => setup.clickupUpdate(() => window.flow.invoke("flow:clickup.clear", {})),
+  };
   const githubSetup: GitHubSetupProps = {
     status: setup.github,
     message: setup.githubMessage,
@@ -107,6 +118,14 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     <JiraTickets
       status={setup.jira}
       onBack={() => dispatch({ type: "close-jira" })}
+      onSetup={() => dispatch({ type: "edit-setup" })}
+      onImplement={(text) => dispatch({ type: "implement-ticket", text })}
+    />
+  );
+  const clickupPane = (
+    <ClickUpTasks
+      status={setup.clickup}
+      onBack={() => dispatch({ type: "close-clickup" })}
       onSetup={() => dispatch({ type: "edit-setup" })}
       onImplement={(text) => dispatch({ type: "implement-ticket", text })}
     />
@@ -135,6 +154,8 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     switch (screen) {
       case "jira":
         return jiraPane;
+      case "clickup":
+        return clickupPane;
       case "githubPrs":
         return githubPrsPane;
       case "githubProjects":
@@ -151,6 +172,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       pending={pending}
       hasSidebar={hasSidebar}
       github={setup.github}
+      clickup={setup.clickup}
       fruit={fruitFor(repo)}
       dispatch={dispatch}
       sendRepo={chat.sendRepo}
@@ -208,6 +230,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
               settings.setupComplete
                 ? () => {
                     setup.setJiraMessage(null);
+                    setup.setClickupMessage(null);
                     setup.setGithubMessage(null);
                     dispatch({ type: "close-setup" });
                   }
@@ -215,6 +238,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             }
             backLabel={openPane === undefined ? "Back to chat" : BACK_LABEL[openPane]}
             jira={jiraSetup}
+            clickup={clickupSetup}
             github={githubSetup}
           />
         </>
@@ -225,6 +249,8 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             fruits={assignedFruits.fruits}
             pending={pending}
             jiraActive={state.jiraOpen}
+            clickup={clickupReady(setup.clickup)}
+            clickupActive={state.clickupOpen}
             githubPrs={prsReady(setup.github)}
             githubProjects={projectsReady(setup.github)}
             prsActive={state.githubPrsOpen}
@@ -233,6 +259,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             onOpenSide={(name) => void session.openSide(name)}
             onNew={() => dispatch({ type: "open-home" })}
             onJira={() => dispatch({ type: "open-jira" })}
+            onClickup={() => dispatch({ type: "open-clickup" })}
             onGithubPrs={() => dispatch({ type: "open-github-prs" })}
             onGithubProjects={() => dispatch({ type: "open-github-projects" })}
             onRemove={(name) => {
