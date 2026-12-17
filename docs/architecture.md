@@ -46,7 +46,7 @@ flowchart TB
     Ipc --> Policy["sender-policy.ts: which window may call which command"]
     Index --> Agent["agent-service.ts: create, send, cancel"]
     Agent --> Stream["stream.ts: SDK messages to Mango events"]
-    Index --> Manager["session-manager.ts: one RepoSession per repo or worktree"]
+    Index --> Manager["session-manager.ts: one RepoSession per repo, worktree, or agent chat"]
     Manager --> Worktrees["worktrees.ts: git worktree list, add, remove"]
     Manager --> WorktreeStore["worktree-store.ts: worktrees.json"]
     Ipc --> Manager
@@ -56,6 +56,7 @@ flowchart TB
     Session --> Settings
     Session --> Files
     Session --> Prompt["prompt.ts: text of each send"]
+    Session --> AgentStore["agent-store: agents, chat rows, skills"]
     Session --> Events["event emitter: to the window"]
 ```
 
@@ -64,6 +65,7 @@ flowchart TB
 | `window.ts` | Window and its security settings | Business logic |
 | `ipc.ts` | Command registration, sender check, `input.parse`, result envelope | Call the SDK or touch files directly |
 | `settings-store.ts` | `settings.json`, chat files, the encrypted key (via an injected `safeStorage`) | Return the key to the renderer |
+| `agent-store.ts` | Custom agents: definitions, chat records, private skills, and the skill files a chat lists | Import `electron` or `@cursor/sdk` |
 | `rules-skills-service.ts` | Reading and writing rules, skills, `AGENTS.md` inside the allowlist | Touch any path outside it |
 | `jira-service.ts` | `jira.bin` (encrypted email, site origin, API token), the ticket search, the browse URL | Import `electron` (it gets `safeStorage` and `openExternal` as arguments), return the token, call any host but the stored `https://<name>.atlassian.net` |
 | `clickup-service.ts` | `clickup.bin` (encrypted API token, user, workspaces, chosen workspace), the task list, the task URL | Import `electron` (it gets `safeStorage` and `openExternal` as arguments), return the token, call any host but `https://api.clickup.com` |
@@ -79,14 +81,15 @@ flowchart TB
 | `atomic-write.ts` | The temp-file write used by `settings-store.ts`, `jira-service.ts`, `clickup-service.ts`, and `github-store.ts` | Open a file in place, or write a mode other than `0600` |
 | `agent-service.ts` | `Agent.create`, `Agent.resume`, `send`, cancel, dispose, the side agent | Know about IPC or the UI |
 | `stream.ts` | One run's SDK messages turned into `delta`, `tool`, `usage`, `done`, and `error` events | Know about IPC or the UI |
-| `custom-tools.ts` | The `customTools` map the SDK exposes as the MCP server `custom-user-tools`: `ask_user_question`, `run_review`, `run_architect` | Import `@cursor/sdk` |
+| `custom-tools.ts` | The `customTools` map the SDK exposes as the MCP server `custom-user-tools`: `ask_user_question`, `run_review`, `run_architect`, and, when a callback is passed, `run_repo` and `ask_agent` | Import `@cursor/sdk` |
 | `agent-errors.ts` | `Cancelled` and `AgentCallError`, shared by the agent service and the custom tools | Import `@cursor/sdk` |
 | `tool-summary.ts` | The one-line detail for a tool call: a repo-relative path, a command, or a pattern, taken from the call's arguments | Import the SDK or read the result of a call |
 | `session-manager.ts` | The repo map, lazy `AgentService` per repo, global busy checks, shutdown | Call the SDK itself |
 | `chat-session.ts` | One repo's state machine, current run, and pending question | Call Electron APIs |
 | `prompt.ts` | The text of each send: project-wins line, ask-tool line, implement-plan line, pr-review line, side-agent line, optional transcript | Call the SDK, IPC, or the filesystem |
+| `agent-prompt.ts` | Text put in front of each message of an agent chat | Call the SDK, IPC, or the filesystem |
 
-`chat-session.ts` is the one place that coordinates; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. `stream.ts` translates SDK messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `done`, `error`). `agent-service.ts` creates and sends. A beta SDK change stays in those two files (the sibling project's spikes S1 to S3 used SDK 1.2.0, which is pinned). How a send runs, how custom tools are attached, and how to add a tool or a dependency is [ai-service.md](ai-service.md).
+`chat-session.ts` is the one place that coordinates; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. `stream.ts` translates SDK messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `done`, `error`). `agent-service.ts` creates and sends. A beta SDK change stays in those two files (the sibling project's spikes S1 to S3 used SDK 1.2.0, which is pinned). How a send runs, how custom tools are attached, and how to add a tool or a dependency is [ai-service.md](ai-service.md). A custom agent chat also has `run_repo`, which sends into one repo's chat and waits. A repo chat does not have it. Every chat has `ask_agent`, which opens a new custom agent chat and waits. The `createAgents` hook takes a second argument, `delegates`, that carries both callbacks, and `index.ts` passes it to `createAgentService`.
 
 ## Data ownership
 
@@ -99,6 +102,10 @@ flowchart TB
 | Settings (folder, model, mode, theme) | `settings-store` | `userData/settings.json` | Yes. `mode` is `agent` (the default when the field is missing) or `plan`. Theme is `system` (the default), `light`, or `dark` |
 | Chat messages and `agentId` | `settings-store` | `userData/chats/<repoId>.json` | Messages, yes; `agentId`, no |
 | Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkout in `userData/worktrees/<id>/` | The id, the label, and `worktree`. Never the path |
+| Agent definitions | `agent-store` | `userData/custom-agents.json` | Name, prompt, optional model, and picks, through commands |
+| Agent chat records | `agent-store` | `userData/custom-agent-chats.json` (one record per chat, with `archived` for closed chats) | The id, the label, and whether the chat is closed. Never the folder |
+| Private skills | `agent-store` | `userData/agent-skills/<agentId>/<skill>/SKILL.md` | Name, description, and body, through commands |
+| Agent memory | `agent-store` | `userData/agent-memory/<agentId>.md`. The Cursor agent also writes this file | The notes text, through commands |
 | Rules, skills, `AGENTS.md` | `rules-skills-service` | The user's folder (`.cursor/`), shared with Cursor IDE | Yes, through commands |
 | Current run and pending question | `chat-session` | Memory in main | Through events and `chat.state` |
 
@@ -146,6 +153,7 @@ No global state library. One reducer in `renderer/state.ts`. After load, the win
 - **GitHub Pull requests** (`github/GitHubPrs.tsx`) and **Projects** (`github/GitHubProjects.tsx`): two more panes that replace the chat, New chat, or Rules, with `githubPrsOpen` and `githubProjectsOpen`. At most one of `jiraOpen`, `clickupOpen`, `githubPrsOpen`, and `githubProjectsOpen` is true: opening one clears the others, and `open-repo`, `open-home`, and `implement-ticket` clear all four. `screenOf` returns `"githubPrs"` or `"githubProjects"`. The Pull requests pane has one tab per picked repo (`role="tablist"`), loaded on first use and cached per repo, and each row opens the PR in the system browser. A card for a PR you have not approved has a **Review** button when `flow:github.prs` returned a `checkout` for that repo. The button calls `startReview` in `renderer/app/use-chat.ts`, which applies the same busy checks as New chat and then `sendRepo(checkout, "review pr <url>")`. The prompt is built by `reviewPrompt` from a name that passes `isRepoFullName`. The pane stays open. While `reviewPhase(slice, prompt)` is `running` (that repo's chat is `streaming` or `stopping` and its `lastUserText` is that prompt) the card shows a spinner, and while it is `asking` it shows **Answer in the chat**. The pane polls `flow:github.reviewReady` every 2 seconds while a review runs, and shows **Yes** or **No**, then **See review** (`flow:github.openReview`), as soon as the file exists and its `## Verdict` section says so. When a run ends without the file, the pane says so. The Projects pane is a copy of the Jira board (same classes, same three columns through `projectColumn`, same Implement and Load more), with a project switcher in the header when several projects are picked. A button for each shows in the left menu, or in the chat header when the workspace has one repo, only while its token is saved. Each shows the GitHub mark beside the words. Setup has a GitHub block (`setup/GitHubSetup.tsx`): two token fields, each with Get token, a repo picker, and a project picker.
 - **Markdown preview** (`markdown/MarkdownPreview.tsx`): the second window. `main.tsx` renders it instead of `App` when the page URL has `view=markdown` (`markdown/preview-target.ts`). It sets the theme from `flow:settings.get`, reads the file with `flow:markdown.read`, and draws it with `Markdown`. A link to another `.md` file is read with `from` set to the open file. Back returns through the files opened in this window. It has no chat state and no event subscription.
 - **Rules and skills** (`instructions/Instructions.tsx`): tabs for rules, skills, and `AGENTS.md`. Rules and skills are a list on the left and a form on the right, with load / edit / save, a dirty flag, and the note that a saved change applies to the next message. `AGENTS.md` is one body field. Leaving the screen with unsaved edits asks for confirmation.
+- **Agents** (`agents/CustomAgents.tsx`, `agents/AgentSkills.tsx`, `agents/AgentMemory.tsx`, `agents/AgentChats.tsx`): the screen for saved agents. An agent chat is a left-menu row with `agent: true`, not a repo. A closed chat has no row. It is listed under Past chats on that agent's screen.
 
 `QuestionForm` takes the question as props and calls back with an answer or a skip. It checks the answer with `shared/questions.ts` before that callback. It does not know about the SDK.
 
@@ -155,9 +163,10 @@ No global state library. One reducer in `renderer/state.ts`. After load, the win
 src/
   main/       index.ts, window.ts, ipc.ts
               chat/         session-manager.ts, chat-session.ts, agent-service.ts, stream.ts,
-                            custom-tools.ts, agent-errors.ts, tool-summary.ts, prompt.ts
+                            custom-tools.ts, agent-errors.ts, tool-summary.ts, prompt.ts,
+                            agent-prompt.ts
               git/          worktrees.ts
-              store/        settings-store.ts, worktree-store.ts, atomic-write.ts
+              store/        settings-store.ts, worktree-store.ts, agent-store.ts, atomic-write.ts
               instructions/ rules-skills-service.ts
               github/       github-service.ts, github-store.ts, github-client.ts,
                             github-parse.ts, github-queries.ts, github-error.ts,
@@ -168,7 +177,7 @@ src/
               markdown/     read-repo-markdown.ts
               sender-policy.ts
   preload/    index.ts, bridge.ts
-  shared/     ipc.ts, jira.ts, clickup.ts, github.ts, questions.ts, mention.ts, local-markdown.ts, local-code.ts, plan-markdown.ts (exports isCreatePlan only),
+  shared/     ipc.ts, custom-agents.ts, jira.ts, clickup.ts, github.ts, questions.ts, mention.ts, local-markdown.ts, local-code.ts, plan-markdown.ts (exports isCreatePlan only),
               task.ts (exports isTask and mergeSubagent), context.ts (remainingFraction, remainingPercent)
   renderer/   main.tsx, App.tsx, state.ts, global.d.ts, styles.css
               app/          AppScreen.tsx, RepoPanes.tsx, use-session.ts, use-chat.ts,
@@ -188,11 +197,13 @@ src/
               jira/         JiraTickets.tsx, TicketBoard.tsx
               clickup/      ClickUpTasks.tsx
               instructions/ Instructions.tsx, RulesEditor.tsx, SkillsEditor.tsx
+              agents/       CustomAgents.tsx, AgentSkills.tsx, AgentMemory.tsx, AgentChats.tsx
 docs/         this folder
 scripts/      phase0-spike.ts, phase2-files-check.mjs, phase3-questions-check.ts,
               mention-check.ts, repos-check.ts, sidebar-check.ts, plan-check.ts,
               segments-check.ts, tool-summary-check.ts, jira-check.ts, clickup-check.ts, github-check.ts,
-              context-check.ts, cursor-open-check.ts, markdown-open-check.ts, packaged-sdk-check.mjs, after-pack.cjs
+              context-check.ts, cursor-open-check.ts, markdown-open-check.ts, worktree-check.ts,
+              custom-agents-check.ts, packaged-sdk-check.mjs, after-pack.cjs
 ```
 
 `shared/` holds schemas, types, and question parsing: no I/O. `ipc.ts` is the command and event catalog. `questions.ts` is the ask-tool schema, answer checks, and the JSON returned to the agent. Main, preload, and renderer all import `shared/`.
@@ -203,4 +214,4 @@ An unsigned local `.app` via `electron-builder` (`dir` target, macOS arm64 only,
 
 ## Out of scope
 
-Windows and Linux, signing and auto-update, the cloud runtime, a second chat on the same folder, an orchestrator, a database, and user-level `~/.cursor` editing. GitHub is read-only: no merging, reviewing, commenting, or moving cards, no org-owned projects, no GitHub Enterprise, and no GitHub tools for the agent. Jira is read-only and is one Cloud site: no creating or editing tickets, no comments, no Jira Server or Data Center, no OAuth, and no Jira tools for the agent. ClickUp is read-only and is one saved workspace: no creating or editing tasks, no comments, no OAuth, and no ClickUp tools for the agent. At most 7 repo agents run at once.
+Windows and Linux, signing and auto-update, the cloud runtime, a second chat on the same folder, an orchestrator, a database, and user-level `~/.cursor` editing. GitHub is read-only: no merging, reviewing, commenting, or moving cards, no org-owned projects, no GitHub Enterprise, and no GitHub tools for the agent. Jira is read-only and is one Cloud site: no creating or editing tickets, no comments, no Jira Server or Data Center, no OAuth, and no Jira tools for the agent. ClickUp is read-only and is one saved workspace: no creating or editing tasks, no comments, no OAuth, and no ClickUp tools for the agent. At most 7 chats run at once. Agent chats count toward that cap (D-26).

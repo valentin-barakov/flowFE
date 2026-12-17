@@ -167,6 +167,25 @@ A ClickUp control shows the tasks assigned to the user that are not done. The us
 **Accepted trade-off:** a personal token is not scoped and stays valid until it is regenerated in ClickUp. Implement gives the agent a ClickUp link only, so the agent reads the task only if it has its own ClickUp access.
 **Still open:** the live list needs a real token. It is a manual check (`npm run spike:clickup` prints the real shapes), not part of `npm run check:clickup`.
 
+### D-26: Custom workspace agents (accepted)
+
+**Decision.** A custom agent is a saved definition (name, prompt, optional model, picked skills, private skills). An agent without a model uses the global model from Settings. A saved model that is not in the models list falls back to the global model. Each Start makes a new chat with an `agc_xxxxxxxx` id. The chat's working folder is the workspace folder from Settings, so the agent sees every repo under it.
+
+**Why.** Reuses the per-repo chat path instead of building a second chat system. The agent's prompt and skill list are put in front of each message, so edits apply from the next message and it works after a restore.
+
+**Consequences.**
+
+- The SDK `systemPrompt` option is not used. It needs account enablement and is not saved on resume.
+- Skills are guidance by file path, not a restriction. `settingSources` stays `["project", "user"]`.
+- Agent chats do not track "rules changed". The marker is per workspace root and the default chat uses it.
+- Agent chats count toward `MAX_BUSY_REPOS`.
+- Agent definitions, chat records, private skills, and memory files live in the app data folder, not in the workspace.
+- History: **Close chat** keeps the conversation (`archived: true` on the chat record, the chat file stays). The Agents screen lists the agent's chats under Past chats, reopens a closed one, and deletes a closed one for good. Deleting an agent deletes its closed chats; chats still in the menu stay until they are closed.
+- Memory: each agent has a notes file (`agent-memory/<agentId>.md`) shared by all its chats. Its path is in every prompt, and the Cursor agent reads and appends to it. It is guidance, not a guarantee, and the user can edit it.
+- Rejected: "continue from this chat" (copying or summarizing an old chat into a new one), automatic summaries, and a `remember` tool. They can be added later without changing the shapes above.
+- `run_repo` is a tool on custom agent chats only. It sends a message into one workspace repo's existing chat, the chat New chat uses for `@repo`, waits until that run finishes, and returns the reply. A normal repo chat does not get the tool. It does not start a second chat of that repo.
+- `ask_agent` is a tool on every chat. It opens a new chat of a custom agent, as Start does, sends a message into it, waits until that run finishes, and returns the reply. The chat is not closed when the call ends. The call is refused when the agent is already waiting on the call chain, and when the chain is four chats deep.
+
 ## Open questions
 
 | ID | Question | Answer | Owner |

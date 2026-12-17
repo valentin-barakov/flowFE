@@ -1,4 +1,4 @@
-// settings.json, chats/<folderId>.json, and the encrypted key.
+// settings.json, chats/<folderId>.json, chats/<folderId>.<agc_id>.json, and the encrypted key.
 // Writes go through writeAtomic in atomic-write.ts (temp file, mode 0600, then rename).
 import { createHash } from "node:crypto";
 import {
@@ -7,12 +7,14 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   type Dirent,
 } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { writeAtomic } from "./atomic-write.js";
+import { AGENT_CHAT_ID } from "../../shared/custom-agents.js";
 import {
   MessageSchema,
   type AgentMode,
@@ -75,10 +77,12 @@ export type SettingsStore = {
   clearKey(): void;
   readKey(): string | null;
   listRepos(root: string): RepoRecord[];
-  readChat(repoPath: string): ChatFile;
-  writeChat(repoPath: string, chat: ChatFile): void;
+  readChat(repoPath: string, chatId?: string): ChatFile;
+  writeChat(repoPath: string, chat: ChatFile, chatId?: string): void;
   /** True when the chat file is larger than an empty chat and is not only an agentId with no messages. */
-  hasChatHistory(repoPath: string): boolean;
+  hasChatHistory(repoPath: string, chatId?: string): boolean;
+  /** Deletes the chat file of an agent chat. Does nothing when the file is already gone. Throws for an id that is not an `agc_` id. */
+  deleteChat(repoPath: string, chatId: string): void;
 };
 
 export function createSettingsStore(options: { userDataDir: string; secrets: SecretBox }): SettingsStore {
@@ -181,7 +185,8 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
     return found;
   }
 
-  function chatPath(repoPath: string): string | null {
+  function chatPath(repoPath: string, chatId?: string): string | null {
+    if (chatId !== undefined && !AGENT_CHAT_ID.test(chatId)) throw new Error("Unknown chat");
     let resolved: string;
     try {
       resolved = realpathSync(repoPath);
@@ -189,23 +194,35 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
       return null;
     }
     if (!isDirectory(resolved)) return null;
-    return path.join(chatsDir, `${folderId(resolved)}.json`);
+    const id = folderId(resolved);
+    const name = chatId === undefined ? `${id}.json` : `${id}.${chatId}.json`;
+    return path.join(chatsDir, name);
   }
 
-  function readChat(repoPath: string): ChatFile {
-    const file = chatPath(repoPath);
+  function readChat(repoPath: string, chatId?: string): ChatFile {
+    let file: string | null;
+    try {
+      file = chatPath(repoPath, chatId);
+    } catch {
+      return EMPTY_CHAT;
+    }
     if (file === null) return EMPTY_CHAT;
     return readJson(file, ChatFileSchema, EMPTY_CHAT);
   }
 
-  function writeChat(repoPath: string, chat: ChatFile): void {
-    const file = chatPath(repoPath);
+  function writeChat(repoPath: string, chat: ChatFile, chatId?: string): void {
+    const file = chatPath(repoPath, chatId);
     if (file === null) throw new Error("Choose a folder before saving the chat.");
     writeJson(file, chat);
   }
 
-  function hasChatHistory(repoPath: string): boolean {
-    const file = chatPath(repoPath);
+  function hasChatHistory(repoPath: string, chatId?: string): boolean {
+    let file: string | null;
+    try {
+      file = chatPath(repoPath, chatId);
+    } catch {
+      return false;
+    }
     if (file === null) return false;
     let size: number;
     try {
@@ -224,7 +241,13 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
     return true;
   }
 
-  return { view, save, setKey, clearKey, readKey, listRepos, readChat, writeChat, hasChatHistory };
+  function deleteChat(repoPath: string, chatId: string): void {
+    const file = chatPath(repoPath, chatId);
+    if (file === null) throw new Error("Choose a folder before saving the chat.");
+    rmSync(file, { force: true });
+  }
+
+  return { view, save, setKey, clearKey, readKey, listRepos, readChat, writeChat, hasChatHistory, deleteChat };
 }
 
 function resolveFolder(folder: string): string {

@@ -22,6 +22,8 @@ type ChatProps = {
   workspaceBusy: boolean;
   folder: string;
   model: string;
+  /** Set in an agent chat whose agent has its own model: the model shown, read-only, and why. */
+  modelLock: { value: string; note: string } | null;
   mode: AgentMode;
   models: ModelChoice[];
   theme: Theme;
@@ -52,6 +54,8 @@ type ChatProps = {
   onGithubPrs: (() => void) | null;
   /** Null when the left menu has the button, or the Projects token is not saved. */
   onGithubProjects: (() => void) | null;
+  agentChat: boolean;
+  onCustomAgents: () => void;
   onOpenAgent: () => void;
   /** Null when the left menu already has the folder button. */
   onOpenFolder: (() => void) | null;
@@ -73,7 +77,8 @@ export function Chat(props: ChatProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
   const files = useOpenFile(props.repoName);
-  const choices = modelChoices(props.models, props.model === "" ? null : props.model);
+  const shownModel = props.modelLock?.value ?? props.model;
+  const choices = modelChoices(props.models, shownModel === "" ? null : shownModel);
 
   return (
     <section className="chat">
@@ -94,8 +99,9 @@ export function Chat(props: ChatProps) {
           <select
             id="header-model"
             className="model-picker"
-            value={props.model}
-            disabled={busy || props.workspaceBusy || props.pending || choices.length === 0}
+            value={shownModel}
+            title={props.modelLock?.note}
+            disabled={props.modelLock !== null || busy || props.workspaceBusy || props.pending || choices.length === 0}
             onChange={(event) => {
               const model = event.target.value;
               if (model !== "" && model !== props.model) void props.onModel(model);
@@ -108,14 +114,19 @@ export function Chat(props: ChatProps) {
             ))}
           </select>
           <ThemeSwitch theme={props.theme} onTheme={props.onTheme} />
-          <button
-            type="button"
-            className="btn"
-            title="New worktree"
-            disabled={busy || props.pending}
-            onClick={() => setWorktreeOpen(true)}
-          >
-            New worktree
+          {props.agentChat ? null : (
+            <button
+              type="button"
+              className="btn"
+              title="New worktree"
+              disabled={busy || props.pending}
+              onClick={() => setWorktreeOpen(true)}
+            >
+              New worktree
+            </button>
+          )}
+          <button type="button" className="btn mark-btn" onClick={props.onCustomAgents}>
+            Agents
           </button>
           <button
             type="button"
@@ -250,7 +261,9 @@ export function Chat(props: ChatProps) {
             <div className="empty">
               <Bot kind="agent" fruit={props.fruit} large />
               <h2>No messages yet</h2>
-              <p>Messages start here. The agent works in this repo.</p>
+              <p>
+                Messages start here. {props.agentChat ? "The agent works in your workspace folder." : "The agent works in this repo."}
+              </p>
             </div>
           ) : (
             blocks.map((block) => (

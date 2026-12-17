@@ -1,4 +1,5 @@
 import type { Dispatch } from "react";
+import { isAgentChatId } from "../../shared/custom-agents.js";
 import type { AgentMode, Answers, ClickupStatus, Failure, GithubStatus, Settings, Theme } from "../../shared/ipc.js";
 import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady } from "../../shared/github.js";
@@ -6,6 +7,25 @@ import { Chat } from "../chat/Chat.js";
 import type { ChatFruit } from "../chat/fruits.js";
 import { Instructions } from "../instructions/Instructions.js";
 import { anyBusy, canRetry, emptySlice, type Action, type AppState } from "../state.js";
+
+/**
+ * The header model of an agent chat. Main sends with the agent's own model when it is in the models list
+ * and with the app model otherwise (`resolveModel` in chat-session.ts), so the header shows the same.
+ */
+function agentModelLock(
+  agentModel: string | undefined,
+  appModel: string | null,
+  models: AppState["models"],
+): { value: string; note: string } | null {
+  if (agentModel === undefined) return null;
+  if (models.some((item) => item.id === agentModel)) {
+    return { value: agentModel, note: "This agent's model. Change it on the Agents screen." };
+  }
+  return {
+    value: appModel ?? "",
+    note: `This agent's model (${agentModel}) is not in the model list, so the app model is used. Change it on the Agents screen.`,
+  };
+}
 
 type ChatPaneProps = {
   repoName: string;
@@ -58,6 +78,7 @@ export function ChatPane({
       workspaceBusy={anyBusy(state)}
       folder={settings.folder ?? ""}
       model={settings.model ?? ""}
+      modelLock={agentModelLock(state.repos.find((item) => item.name === repoName)?.agentModel, settings.model, state.models)}
       mode={settings.mode}
       models={state.models}
       theme={settings.theme}
@@ -88,6 +109,8 @@ export function ChatPane({
       onClickup={hasSidebar || !clickupReady(clickup) ? null : () => dispatch({ type: "open-clickup" })}
       onGithubPrs={hasSidebar || !prsReady(github) ? null : () => dispatch({ type: "open-github-prs" })}
       onGithubProjects={hasSidebar || !projectsReady(github) ? null : () => dispatch({ type: "open-github-projects" })}
+      agentChat={isAgentChatId(repoName)}
+      onCustomAgents={() => dispatch({ type: "open-custom-agents" })}
       onOpenAgent={() => void openInCursor(repoName, "agent")}
       onOpenFolder={hasSidebar ? null : () => void openInCursor(repoName, "editor")}
       onDismiss={() => dispatch({ type: "dismiss-banner", repo: repoName })}

@@ -1,9 +1,11 @@
 // Registers commands. Checks the sender, parses the input, and returns a Result.
 import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { ZodError } from "zod";
+import { isAgentChatId } from "../shared/custom-agents.js";
 import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, type OutputOf, type Result } from "../shared/ipc.js";
 import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
+import { AgentStoreError, type CustomAgentStore } from "./store/agent-store.js";
 import { GithubError, type GithubService } from "./github/github-service.js";
 import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { ClickupError, type ClickupService } from "./clickup/clickup-service.js";
@@ -29,6 +31,7 @@ export function registerIpc(
   jira: JiraService,
   clickup: ClickupService,
   github: GithubService,
+  customAgents: CustomAgentStore,
 ): void {
   const channels = Object.keys(COMMANDS) as CommandChannel[];
   for (const channel of channels) {
@@ -40,12 +43,13 @@ export function registerIpc(
       const parsed = COMMANDS[channel].input.safeParse(input);
       if (!parsed.success) return failure("invalid_input", issueMessage(parsed.error), false);
       try {
-        const value = await run(channel, parsed.data, host, manager, files, jira, clickup, github);
+        const value = await run(channel, parsed.data, host, manager, files, jira, clickup, github, customAgents);
         const checked = COMMANDS[channel].output.safeParse(value);
         if (!checked.success) return failure("io_error", "The app sent a bad response", false);
         return { ok: true, value: checked.data };
       } catch (error) {
         if (error instanceof SessionError) return failure(error.code, error.message, error.retryable);
+        if (error instanceof AgentStoreError) return failure(error.code, error.message, error.retryable);
         if (error instanceof FilesError) return failure(error.code, error.message, error.retryable);
         if (error instanceof JiraError) return failure(error.code, error.message, error.retryable);
         if (error instanceof ClickupError) return failure(error.code, error.message, error.retryable);
@@ -73,6 +77,7 @@ async function run<C extends CommandChannel>(
   jira: JiraService,
   clickup: ClickupService,
   github: GithubService,
+  customAgents: CustomAgentStore,
 ): Promise<OutputOf<C>> {
   switch (channel) {
     case "flow:settings.get":
@@ -246,9 +251,8 @@ async function run<C extends CommandChannel>(
     case "flow:cursor.openFile": {
       const body = input as InputOf<"flow:cursor.openFile">;
       const workspace = manager.workspace();
-      const chatRepo = workspace.repos.find((repo) => repo.name === body.repo);
-      if (chatRepo === undefined) throw new SessionError("not_found", "Unknown repo", false);
-      await openCursorFile(workspace, chatRepo.path, {
+      const root = chatRoot(manager, workspace, body.repo);
+      await openCursorFile(workspace, root, {
         path: body.path,
         ...(body.line !== undefined ? { line: body.line } : {}),
         ...(body.col !== undefined ? { col: body.col } : {}),
@@ -258,9 +262,8 @@ async function run<C extends CommandChannel>(
     case "flow:markdown.open": {
       const body = input as InputOf<"flow:markdown.open">;
       const workspace = manager.workspace();
-      const chatRepo = workspace.repos.find((repo) => repo.name === body.repo);
-      if (chatRepo === undefined) throw new SessionError("not_found", "Unknown repo", false);
-      const found = locateWorkspaceMarkdown(workspace, chatRepo.path, { path: body.path });
+      const root = chatRoot(manager, workspace, body.repo);
+      const found = locateWorkspaceMarkdown(workspace, root, { path: body.path });
       host.openPreview(found.repo, found.relativePath);
       return {} as OutputOf<C>;
     }
@@ -271,9 +274,75 @@ async function run<C extends CommandChannel>(
         ...(body.from !== undefined ? { from: body.from } : {}),
       }) as OutputOf<C>;
     }
+    case "flow:customAgents.list":
+      return {
+        agents: customAgents.list().map((agent) => ({ id: agent.id, name: agent.name })),
+      } as OutputOf<C>;
+    case "flow:customAgents.read":
+      return customAgents.read((input as InputOf<"flow:customAgents.read">).id) as OutputOf<C>;
+    case "flow:customAgents.save": {
+      const body = input as InputOf<"flow:customAgents.save">;
+      return customAgents.save({
+        ...(body.id === undefined ? {} : { id: body.id }),
+        name: body.name,
+        prompt: body.prompt,
+        ...(body.model === undefined ? {} : { model: body.model }),
+        picks: body.picks,
+      }) as OutputOf<C>;
+    }
+    case "flow:customAgents.delete":
+      // Through the manager: it also deletes the agent's closed chats and their files.
+      manager.deleteAgent((input as InputOf<"flow:customAgents.delete">).id);
+      return {} as OutputOf<C>;
+    case "flow:customAgents.skillChoices":
+      return { skills: customAgents.skillChoices(manager.workspace().root) } as OutputOf<C>;
+    case "flow:customAgents.skillList":
+      return { skills: customAgents.listSkills((input as InputOf<"flow:customAgents.skillList">).id) } as OutputOf<C>;
+    case "flow:customAgents.skillRead": {
+      const body = input as InputOf<"flow:customAgents.skillRead">;
+      return customAgents.readSkill(body.id, body.name) as OutputOf<C>;
+    }
+    case "flow:customAgents.skillWrite": {
+      const body = input as InputOf<"flow:customAgents.skillWrite">;
+      return customAgents.writeSkill(body.id, {
+        name: body.name,
+        description: body.description,
+        body: body.body,
+      }) as OutputOf<C>;
+    }
+    case "flow:customAgents.skillDelete": {
+      const body = input as InputOf<"flow:customAgents.skillDelete">;
+      customAgents.deleteSkill(body.id, body.name);
+      return {} as OutputOf<C>;
+    }
+    case "flow:customAgents.start":
+      return manager.startAgent((input as InputOf<"flow:customAgents.start">).id) as OutputOf<C>;
+    case "flow:customAgents.closeChat":
+      await manager.closeAgentChat((input as InputOf<"flow:customAgents.closeChat">).repo);
+      return {} as OutputOf<C>;
+    case "flow:customAgents.reopenChat":
+      return manager.reopenAgentChat((input as InputOf<"flow:customAgents.reopenChat">).repo) as OutputOf<C>;
+    case "flow:customAgents.deleteChat":
+      await manager.deleteAgentChat((input as InputOf<"flow:customAgents.deleteChat">).repo);
+      return {} as OutputOf<C>;
+    case "flow:customAgents.chats":
+      return { chats: manager.agentChats((input as InputOf<"flow:customAgents.chats">).id) } as OutputOf<C>;
+    case "flow:customAgents.memoryRead":
+      return { text: customAgents.readMemory((input as InputOf<"flow:customAgents.memoryRead">).id) } as OutputOf<C>;
+    case "flow:customAgents.memoryWrite": {
+      const body = input as InputOf<"flow:customAgents.memoryWrite">;
+      return { text: customAgents.writeMemory(body.id, body.text) } as OutputOf<C>;
+    }
     default:
       return assertNever(channel);
   }
+}
+
+/** Agent chat → the workspace root. Any other name → that repo's folder. */
+function chatRoot(manager: SessionManager, workspace: ReturnType<SessionManager["workspace"]>, repo: string): string {
+  const root = isAgentChatId(repo) ? manager.repoPath(repo) : workspace.repos.find((entry) => entry.name === repo)?.path;
+  if (root === undefined) throw new SessionError("not_found", "Unknown repo", false);
+  return root;
 }
 
 async function pickFolder(host: IpcHost): Promise<{ folder: string | null }> {

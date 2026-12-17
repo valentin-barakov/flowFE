@@ -5,6 +5,23 @@ import { MARKDOWN_PATH_MAX } from "./local-markdown.js";
 import { CLICKUP_PAGE, CLICKUP_TASK_ID, CLICKUP_TOKEN, CLICKUP_WORKSPACE_ID } from "./clickup.js";
 import { ISSUE_KEY, JIRA_EMAIL } from "./jira.js";
 import { AnswersSchema, PendingQuestionSchema, QuestionSchema } from "./questions.js";
+import {
+  AGENT_MAX_PICKS,
+  AGENT_PROMPT_MAX,
+  AgentChatSummarySchema,
+  AgentIdSchema,
+  AgentModelSchema,
+  AgentNameSchema,
+  CustomAgentSchema,
+  CustomAgentSummarySchema,
+  MemoryTextSchema,
+  PrivateSkillSchema,
+  PrivateSkillSummarySchema,
+  SKILL_NAME,
+  SkillChoiceSchema,
+  SkillNameSchema,
+  SkillPickSchema,
+} from "./custom-agents.js";
 
 export const ErrorCodeSchema = z.enum([
   "not_allowed",
@@ -34,6 +51,9 @@ export const AgentModeSchema = z.enum(["agent", "plan"]);
 export type AgentMode = z.infer<typeof AgentModeSchema>;
 
 export const PLAN_TEXT_MAX = 200_000;
+
+/** Shared by `flow:chat.send` and by `run_repo` / `ask_agent`. */
+export const DELEGATE_PROMPT_MAX = 50_000;
 
 export const ChatStateSchema = z.enum(["needsSetup", "ready", "streaming", "stopping", "awaitingAnswer"]);
 export type ChatStateName = z.infer<typeof ChatStateSchema>;
@@ -83,6 +103,10 @@ export const RepoListItemSchema = z.object({
   worktree: z.boolean(),
   /** Workspace repo name this worktree was cut from. Null for a workspace repo. */
   parent: z.string().min(1).max(255).nullable(),
+  /** True for a chat of a custom agent. Absent means false. */
+  agent: z.boolean().optional(),
+  /** The model saved on the chat's custom agent. Absent for other chats, and when the agent uses the app model. */
+  agentModel: z.string().min(1).max(200).optional(),
   state: ChatStateSchema,
   pendingQuestion: z.boolean(),
   hasHistory: z.boolean(),
@@ -153,7 +177,7 @@ export const MessageSchema = z.discriminatedUnion("role", [
 export type Message = z.infer<typeof MessageSchema>;
 
 /** One path segment, 1–64 characters. The file service uses the same pattern. */
-export const INSTRUCTION_NAME = /^[a-z0-9][a-z0-9-_]{0,63}$/;
+export const INSTRUCTION_NAME = SKILL_NAME;
 
 const NameSchema = z
   .string()
@@ -415,7 +439,7 @@ export const COMMANDS = {
     output: None,
   },
   "flow:chat.send": {
-    input: z.object({ repo: RepoNameSchema, text: z.string().trim().min(1).max(50_000) }).strict(),
+    input: z.object({ repo: RepoNameSchema, text: z.string().trim().min(1).max(DELEGATE_PROMPT_MAX) }).strict(),
     output: SendResultSchema,
   },
   "flow:chat.stop": { input: z.object({ repo: RepoNameSchema }).strict(), output: None },
@@ -464,6 +488,79 @@ export const COMMANDS = {
   "flow:agentsmd.write": {
     input: z.object({ repo: RepoNameSchema, body: z.string().max(200_000) }).strict(),
     output: z.object({ body: z.string() }),
+  },
+  "flow:customAgents.list": {
+    input: None,
+    output: z.object({ agents: z.array(CustomAgentSummarySchema) }),
+  },
+  "flow:customAgents.read": {
+    input: z.object({ id: AgentIdSchema }).strict(),
+    output: CustomAgentSchema,
+  },
+  "flow:customAgents.save": {
+    input: z
+      .object({
+        id: AgentIdSchema.optional(),
+        name: AgentNameSchema,
+        prompt: z.string().max(AGENT_PROMPT_MAX),
+        model: AgentModelSchema.optional(),
+        picks: z.array(SkillPickSchema).max(AGENT_MAX_PICKS),
+      })
+      .strict(),
+    output: CustomAgentSchema,
+  },
+  "flow:customAgents.delete": {
+    input: z.object({ id: AgentIdSchema }).strict(),
+    output: None,
+  },
+  "flow:customAgents.skillChoices": {
+    input: None,
+    output: z.object({ skills: z.array(SkillChoiceSchema) }),
+  },
+  "flow:customAgents.skillList": {
+    input: z.object({ id: AgentIdSchema }).strict(),
+    output: z.object({ skills: z.array(PrivateSkillSummarySchema) }),
+  },
+  "flow:customAgents.skillRead": {
+    input: z.object({ id: AgentIdSchema, name: SkillNameSchema }).strict(),
+    output: PrivateSkillSchema,
+  },
+  "flow:customAgents.skillWrite": {
+    input: PrivateSkillSchema.extend({ id: AgentIdSchema }).strict(),
+    output: PrivateSkillSchema,
+  },
+  "flow:customAgents.skillDelete": {
+    input: z.object({ id: AgentIdSchema, name: SkillNameSchema }).strict(),
+    output: None,
+  },
+  "flow:customAgents.start": {
+    input: z.object({ id: AgentIdSchema }).strict(),
+    output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
+  },
+  "flow:customAgents.closeChat": {
+    input: z.object({ repo: RepoNameSchema }).strict(),
+    output: None,
+  },
+  "flow:customAgents.reopenChat": {
+    input: z.object({ repo: RepoNameSchema }).strict(),
+    output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
+  },
+  "flow:customAgents.deleteChat": {
+    input: z.object({ repo: RepoNameSchema }).strict(),
+    output: None,
+  },
+  "flow:customAgents.chats": {
+    input: z.object({ id: AgentIdSchema }).strict(),
+    output: z.object({ chats: z.array(AgentChatSummarySchema) }),
+  },
+  "flow:customAgents.memoryRead": {
+    input: z.object({ id: AgentIdSchema }).strict(),
+    // No max on the output: the agent writes this file too, and a long file must still open.
+    output: z.object({ text: z.string() }),
+  },
+  "flow:customAgents.memoryWrite": {
+    input: z.object({ id: AgentIdSchema, text: MemoryTextSchema }).strict(),
+    output: z.object({ text: z.string() }),
   },
   "flow:jira.status": { input: None, output: JiraStatusSchema },
   "flow:jira.save": {
@@ -701,6 +798,11 @@ export const EventSchema = z.discriminatedUnion("type", [
     runId: RunId,
     reason: z.enum(["end", "stopped", "error"]),
     message: z.string().min(1).optional(),
+  }),
+  z.object({
+    type: z.literal("chat.opened"),
+    /** The id of the new agent chat (agc_xxxxxxxx). It is now in flow:repos.list. The window reloads the list. */
+    repo: RepoNameSchema,
   }),
 ]);
 

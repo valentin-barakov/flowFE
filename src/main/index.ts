@@ -16,6 +16,7 @@ import { createClickupService } from "./clickup/clickup-service.js";
 import { createJiraService } from "./jira/jira-service.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
 import { createSessionManager } from "./chat/session-manager.js";
+import { createCustomAgentStore } from "./store/agent-store.js";
 import { createSettingsStore } from "./store/settings-store.js";
 import { createWorktreeStore } from "./store/worktree-store.js";
 import { createMainWindow, createPreviewWindow, loadPreview, previewQuery } from "./window.js";
@@ -128,15 +129,19 @@ function start(): void {
     },
   });
   const worktrees = createWorktreeStore({ userDataDir: app.getPath("userData") });
+  const customAgents = createCustomAgentStore({
+    userDataDir: app.getPath("userData"),
+  });
   const manager = createSessionManager({
     store,
     worktrees,
     files,
     emit: (event) => publish(host, event),
     listModels: (key) => models.listModels(key),
-    createAgents: (ask) => createAgentService({ ask }),
+    createAgents: (ask, delegates) => createAgentService({ ask, ...delegates }),
+    customAgents,
   });
-  registerIpc(host, manager, files, jira, clickup, github);
+  registerIpc(host, manager, files, jira, clickup, github, customAgents);
   attach(createMainWindow(distDir));
   app.on("activate", () => {
     if (host.window === null) attach(createMainWindow(distDir));

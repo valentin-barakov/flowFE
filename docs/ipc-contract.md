@@ -27,7 +27,7 @@ type ErrorCode =
 - `chat.send` returns once the run has started. That includes opening or resuming the agent, which can take up to 10 seconds. It does not stay open for the whole answer, so Stop still works. The returned ids are the user message and the agent message for this run. The window holds events that arrive before the result, then paints them.
 - The `flow:chat.state` command omits `runId` when no run is active. While a run is active, that command and the events use that run's id. A `chat.state` event uses `runId` `"session"` when nothing is running.
 - The renderer applies every `chat.state` event. It ignores any other event for a run that `chat.done` or `chat.error` already sealed, and any event whose `runId` differs from the run that is currently active.
-- Commands that touch a chat, a question, rules, skills, or `AGENTS.md` take `repo`. `repo` is `.` when the workspace folder is the only repo, a direct child directory name, or a worktree id `wt_` plus 8 hex characters. Main resolves a folder name against the scanned list and a worktree id against `worktrees.json`, and refuses any other name. An unknown name returns `not_found`. No command returns a repo path or a worktree path.
+- Commands that touch a chat, a question, rules, skills, or `AGENTS.md` take `repo`. `repo` is the repo name, a worktree id `wt_xxxxxxxx`, or an agent chat id `agc_xxxxxxxx`. `.` is the repo name when the workspace folder is the only repo. Main resolves a folder name against the scanned list, a worktree id against `worktrees.json`, and an agent chat id against the chat records, and refuses any other name. An unknown name returns `not_found`. No command returns a repo path or a worktree path.
 - Commands are accepted from the main window. The markdown preview window is a second sender and may call only `flow:markdown.read` and `flow:settings.get`; any other command from it returns `not_allowed` before the input is parsed. The preview window receives no events.
 - No command returns the API key, the `agentId`, the Jira API token, the ClickUp token, a GitHub token, or a path outside the chosen folder. `flow:jira.status` and `flow:jira.save` return the email, the site origin, and `tokenSet`. `flow:clickup.status` and its siblings return the user name, the workspaces, the chosen workspace id, and `tokenSet`. Every `flow:github.*` status carries `tokenSet`, the login, and the picks for each token, never the token.
 - A Jira, ClickUp, or GitHub failure uses the same `ErrorCode` values. The window shows it inside that pane or Setup, not in the Cursor key banner.
@@ -44,7 +44,7 @@ type ErrorCode =
 | `flow:key.clear` | none | `{}` | Renames `secrets.bin` aside. It does not return the key |
 | `flow:folder.pick` | none | `{ folder: string \| null }` | Opens the native dialog in main; `null` on cancel |
 | `flow:models.list` | none | `{ models: { id, label }[] }` | Needs the key. Each catalog id is listed. A variant with one parameter value is also listed as `<id>-<value>`, and a saved alias of that shape is sent to the SDK as the catalog id plus that variant's parameters |
-| `flow:repos.list` | none | `{ repos: { name, label, worktree, parent, state, pendingQuestion, hasHistory }[] }` | `label` is the folder or branch name the menu shows. `worktree` is true for a git worktree chat. `parent` is the workspace repo name, or null. `hasHistory` is true when that chat file has any message |
+| `flow:repos.list` | none | `{ repos: { name, label, worktree, parent, agent?, agentModel?, state, pendingQuestion, hasHistory }[] }` | `label` is the folder or branch name the menu shows. `worktree` is true for a git worktree chat. `parent` is the workspace repo name, or null. `agent` is an optional boolean, true for an agent chat. `agentModel` is optional: the model saved on that chat's agent, left out when the agent uses the app model or is deleted. The chat header shows it read-only when it is in the models list, and shows the app model otherwise, the same choice `resolveModel` makes on a send. `hasHistory` is true when that chat file has any message |
 | `flow:worktree.branches` | `{ repo }` | `{ head, branches: { name, checkedOut }[] }` | `repo` may be a workspace repo or a worktree id; both use the parent checkout. `head` is null when HEAD is detached. `checkedOut` is true when any worktree has that branch. `not_ready` when the folder is not a git repo or git is not installed |
 | `flow:worktree.add` | `{ repo, branch, create }` | `{ name, label }` | `branch` is trimmed, 1 to 250 characters, and must not start with `-`. `create: true` cuts a new branch from the main checkout's HEAD. `create: false` checks out an existing local branch. `conflict` when the branch is checked out or already exists. `not_found` when `create` is false and the branch is missing. The id is `wt_` plus 8 hex characters |
 | `flow:worktree.remove` | `{ repo }` | `{}` | `repo` must be a worktree id. Deletes the checkout with `git worktree remove` and no `--force`. `conflict` when the chat is busy or the checkout has uncommitted changes. The branch stays. `not_found` for a workspace repo |
@@ -63,6 +63,22 @@ type ErrorCode =
 | `flow:skills.read` | `{ repo, name }` | `Skill` | |
 | `flow:skills.write` | `{ repo, name, description, body }` | `Skill` | Creates or overwrites `.cursor/skills/<name>/SKILL.md` |
 | `flow:skills.delete` | `{ repo, name }` | `{}` | Removes the skill folder. The UI confirms first |
+| `flow:customAgents.list` | none | `{ agents: [{ id, name }] }` | none |
+| `flow:customAgents.read` | `{ id }` | the agent: `{ id, name, prompt, model?, picks }` | `not_found` |
+| `flow:customAgents.save` | `{ id?, name, prompt, model?, picks }` | the saved agent | `invalid_input`, `not_found`, `conflict` (name in use), `io_error` |
+| `flow:customAgents.delete` | `{ id }` | `{}` (also deletes the agent's memory file and its closed chats) | `not_found`, `io_error` |
+| `flow:customAgents.skillChoices` | none | `{ skills: [{ source: "project" or "user", name, description }] }` | none |
+| `flow:customAgents.skillList` | `{ id }` | `{ skills: [{ name, description }] }` | `not_found` |
+| `flow:customAgents.skillRead` | `{ id, name }` | `{ name, description, body }` | `not_found`, `invalid_input` |
+| `flow:customAgents.skillWrite` | `{ id, name, description, body }` | the saved skill | `invalid_input`, `not_found`, `conflict` (more than 30 skills), `io_error` |
+| `flow:customAgents.skillDelete` | `{ id, name }` | `{}` | `not_found`, `invalid_input` |
+| `flow:customAgents.start` | `{ id }` | `{ name, label }` (the new chat's id and row label) | `not_found`, `not_ready` |
+| `flow:customAgents.closeChat` | `{ repo }` | `{}` (hides the row, keeps the conversation; deletes it when the agent no longer exists) | `invalid_input`, `not_found`, `conflict` (the chat is running) |
+| `flow:customAgents.reopenChat` | `{ repo }` | `{ name, label }` | `invalid_input`, `not_found` |
+| `flow:customAgents.deleteChat` | `{ repo }` | `{}` (closed chats only) | `invalid_input`, `not_found`, `conflict` (the chat is still in the menu) |
+| `flow:customAgents.chats` | `{ id }` | `{ chats: [{ name, label, closed, startedAt, lastAt, messageCount, firstMessage }] }`, newest first, at most 25 | `not_found` |
+| `flow:customAgents.memoryRead` | `{ id }` | `{ text }` | `not_found` |
+| `flow:customAgents.memoryWrite` | `{ id, text }` (at most 50 000 characters) | `{ text }` | `invalid_input`, `not_found`, `io_error` |
 | `flow:jira.status` | none | `{ email, site, tokenSet }` | `email` and `site` are null until saved. `site` is an origin such as `https://acme.atlassian.net`. `tokenSet` is a boolean. The token is never returned |
 | `flow:jira.save` | `{ email, site, token? }` | status | `email` is trimmed, 3 to 200 characters, and must contain `@`. `site` is trimmed, 1 to 200 characters, then checked: `https`, host `<name>.atlassian.net`, no port, no user info. A path is dropped. `token`, when present, is trimmed, then 1 to 500 characters. Omitted `token` keeps the stored one. `not_ready` when no token is stored and none was sent. `invalid_input` for a bad site. `io_error` when this Mac cannot encrypt |
 | `flow:jira.clear` | none | status | Writes an empty record over `jira.bin`. Email, site, and token are gone |
@@ -96,6 +112,8 @@ type ErrorCode =
 
 `AGENTS.md` is not a rule or a skill. `flow:agentsmd.read` takes `{ repo }` and returns `{ body }`. `flow:agentsmd.write` takes `{ repo, body }` of at most 200 000 characters and returns `{ body }`. An empty body writes an empty file.
 
+A custom agent chat can also call the `run_repo` tool. That tool uses `flow:chat.send` on the named repo. Every chat can call `ask_agent`, which opens a new agent chat and sends into it. Neither is a new command.
+
 ### Question answers
 
 ```typescript
@@ -106,7 +124,7 @@ type Answers = Record<string /* questionId */, { selected: string[] /* optionIds
 
 ## Events
 
-All events arrive on `flow:event` with a `type` discriminator and a `runId`. Every event includes `repo` as well as `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
+All events arrive on `flow:event` with a `type` discriminator. Every event includes `repo`. Every event except `chat.opened` also includes a `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
 
 | `type` | Payload | Meaning |
 |--------|---------|---------|
@@ -122,6 +140,7 @@ All events arrive on `flow:event` with a `type` discriminator and a `runId`. Eve
 | `side.delta` | `{ text }` | Append `text` to that side thread's agent message. Not saved, and not applied to the chat slice |
 | `side.tool` | `{ toolCallId, name, status, summary, offset?, plan?, truncated?, subagent? }` | A tool line on the side thread. Same fields as `chat.tool`. Not saved |
 | `side.ended` | `{ reason: "end" \| "stopped" \| "error", message? }` | The side agent finished. The row leaves. If that thread is on screen, the window shows the parent chat. The transcript is dropped |
+| `chat.opened` | `{ repo }` | `repo` is the id of an agent chat that `ask_agent` just made. The window reloads `flow:repos.list`. It does not change the view |
 
 ```typescript
 type Question = {

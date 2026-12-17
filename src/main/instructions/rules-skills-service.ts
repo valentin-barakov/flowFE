@@ -451,7 +451,7 @@ function parseRule(name: string, text: string): Rule {
   };
 }
 
-function parseSkill(name: string, text: string): Skill {
+export function parseSkill(name: string, text: string): Skill {
   const split = splitFrontmatter(text);
   return {
     name,
@@ -467,7 +467,7 @@ function renderRule(rule: Rule): string {
   return `${lines.join("\n")}${stripFinalNewline(rule.body)}\n`;
 }
 
-function renderSkill(skill: Skill): string {
+export function renderSkill(skill: Skill): string {
   const lines = ["---", `name: ${skill.name}`, `description: ${yamlString(skill.description)}`, "---", ""];
   return `${lines.join("\n")}${stripFinalNewline(skill.body)}\n`;
 }

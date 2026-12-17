@@ -1,15 +1,29 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { PAST_CHATS_MAX, isAgentChatId, type AgentChatSummary } from "../../shared/custom-agents.js";
 import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../../shared/questions.js";
-import { BUSY_CAP_MESSAGE, MAX_BUSY_REPOS, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
-import { isWorktreeId } from "../../shared/ipc.js";
+import { BUSY_CAP_MESSAGE, DELEGATE_PROMPT_MAX, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
-import { createRepoSession, SessionError, type RepoSession } from "./chat-session.js";
+import { buildAgentPrompt } from "./agent-prompt.js";
+import { createRepoSession, SessionError, type AgentBinding, type RepoSession, type RunSettlement } from "./chat-session.js";
+import type { Delegates } from "./custom-tools.js";
 import { WorktreeError, createCheckout, deleteCheckout, listLocalBranches } from "../git/worktrees.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
+import { AgentStoreError, type AgentChatRecord, type CustomAgentStore } from "../store/agent-store.js";
 import type { RepoRecord, SettingsStore } from "../store/settings-store.js";
 import type { WorktreeRecord, WorktreeStore } from "../store/worktree-store.js";
+
+/** Agent chats never report dirty rules: the marker is per workspace root and is shared with the default chat. */
+const NO_DIRTY: Pick<RulesSkills, "seenDirty" | "clearDirty"> = {
+  seenDirty: () => 0,
+  clearDirty: () => {},
+};
+
+const EMPTY_CHAT = { agentId: null, messages: [], contextTokens: null };
+
+/** The chain of calls is at most this many chats long, the first caller included. */
+const MAX_CALL_DEPTH = 4;
 
 export type SessionManager = {
   view(): Settings;
@@ -24,6 +38,21 @@ export type SessionManager = {
   branches(repo: string): Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] }>;
   addWorktree(repo: string, branch: string, create: boolean): Promise<{ name: string; label: string }>;
   removeWorktree(repo: string): Promise<void>;
+  startAgent(agentId: string): { name: string; label: string };
+  /** Sends into one repo's existing chat and resolves with that agent's reply. Custom agent chats call this through run_repo. */
+  runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string>;
+  /** Opens a new chat of a custom agent, sends into it, waits, and resolves with its reply. Every chat calls this through ask_agent. The new chat stays open. */
+  runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string>;
+  /** Hides the row and keeps the conversation. Deletes it for good when the agent no longer exists. */
+  closeAgentChat(name: string): Promise<void>;
+  /** Brings a closed chat back into the left menu. */
+  reopenAgentChat(name: string): { name: string; label: string };
+  /** Deletes a closed chat for good. */
+  deleteAgentChat(name: string): Promise<void>;
+  /** The Past chats list of one agent in the current workspace folder, newest first. */
+  agentChats(agentId: string): AgentChatSummary[];
+  /** Deletes the agent, its memory, and its closed chats. Chats still in the menu stay. */
+  deleteAgent(agentId: string): void;
   history(repo: string): { messages: Message[]; contextTokens: number | null };
   state(repo: string): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion };
   answer(repo: string, questionId: string, answers: Answers): void;
@@ -41,10 +70,14 @@ export function createSessionManager(options: {
   files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
   emit: (event: FlowEvent) => void;
   listModels(apiKey: string): Promise<{ id: string; label: string }[]>;
-  createAgents(ask: AskUser): AgentService;
+  // A function of one argument still fits, so index.ts and the existing checks stay as they are.
+  createAgents(ask: AskUser, delegates?: Delegates): AgentService;
+  customAgents?: CustomAgentStore;
 }): SessionManager {
   const { store, files, emit, worktrees } = options;
   const sessions = new Map<string, RepoSession>();
+  /** Callee -> the caller that is waiting on it, for as long as that call lasts. */
+  const calledBy = new Map<string, string>();
   let shuttingDown = false;
 
   function anyBusy(): boolean {
@@ -72,7 +105,172 @@ export function createSessionManager(options: {
     return found;
   }
 
+  function requireAgents(): CustomAgentStore {
+    if (options.customAgents === undefined) {
+      throw new SessionError("not_found", "Custom agents are not available", false);
+    }
+    return options.customAgents;
+  }
+
+  function workspaceRoot(): string {
+    const current = store.view();
+    if (current.folder === null || current.folderMissing) {
+      throw new SessionError("not_ready", "Choose a workspace folder first", false);
+    }
+    return realpathSync(current.folder);
+  }
+
+  function agentChatPath(name: string): string {
+    const record = requireAgents().getChat(name);
+    const root = workspaceRoot();
+    if (record === null || record.folder !== root) {
+      throw new SessionError("not_found", "That chat is gone", false);
+    }
+    return root;
+  }
+
+  function agentBinding(name: string, root: string): AgentBinding {
+    const agents = requireAgents();
+    return {
+      chatId: name,
+      prompt(text, seed) {
+        const record = agents.getChat(name);
+        if (record === null) throw new SessionError("not_found", "That chat is gone", false);
+        let agent: ReturnType<CustomAgentStore["read"]>;
+        let memoryFile: string;
+        try {
+          agent = agents.read(record.agentId);
+          memoryFile = agents.ensureMemory(agent.id);
+        } catch (error) {
+          // not_found: the agent was deleted. io_error: the memory file could not be created.
+          if (error instanceof AgentStoreError) throw new SessionError(error.code, error.message, false);
+          throw error;
+        }
+        return buildAgentPrompt({
+          agentName: agent.name,
+          prompt: agent.prompt,
+          skills: agents.resolveSkills(agent, root),
+          memoryFile,
+          workspaceRoot: root,
+          text,
+          seed,
+        });
+      },
+      model() {
+        const record = agents.getChat(name);
+        if (record === null) throw new SessionError("not_found", "That chat is gone", false);
+        try {
+          return agents.read(record.agentId).model ?? null;
+        } catch (error) {
+          if (error instanceof AgentStoreError) throw new SessionError(error.code, error.message, false);
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** The agent's saved model for a repo row, or nothing when it has none or the agent is gone. */
+  function agentModelOf(agents: CustomAgentStore, agentId: string): { agentModel?: string } {
+    try {
+      const model = agents.read(agentId).model;
+      return model === undefined || model === null || model === "" ? {} : { agentModel: model };
+    } catch (error) {
+      if (error instanceof AgentStoreError) return {};
+      throw error;
+    }
+  }
+
+  /** The caller, then whoever is waiting on the caller, and so on. agentIds holds the agent of every agent chat in it. */
+  function callChain(agents: CustomAgentStore, from: string): { agentIds: string[]; depth: number } {
+    const agentIds: string[] = [];
+    let depth = 0;
+    const seen = new Set<string>();
+    for (let name: string | undefined = from; name !== undefined && !seen.has(name); name = calledBy.get(name)) {
+      seen.add(name);
+      depth += 1;
+      const record = isAgentChatId(name) ? agents.getChat(name) : null;
+      if (record !== null) agentIds.push(record.agentId);
+    }
+    return { agentIds, depth };
+  }
+
+  /** The caller stopped or was disposed, so it is no longer waiting on anyone. */
+  function releaseCaller(name: string): void {
+    for (const [callee, caller] of calledBy) {
+      if (caller === name) calledBy.delete(callee);
+    }
+  }
+
+  /** The message the called agent receives: who asks, then the text. */
+  function askFrom(agents: CustomAgentStore, callerName: string, text: string): string {
+    const record = isAgentChatId(callerName) ? agents.getChat(callerName) : null;
+    const who =
+      record !== null
+        ? `the "${agents.chatLabel(record)}" agent`
+        : isWorktreeId(callerName)
+          ? "a worktree agent"
+          : `the ${callerName} repo agent`;
+    return `Message from ${who}. Your reply goes back to them as the result of their ask_agent call.\n\n${text}`;
+  }
+
+  /** The record of an agent chat that belongs to the current workspace folder. */
+  function agentRecord(name: string): AgentChatRecord {
+    if (!isAgentChatId(name)) throw new SessionError("invalid_input", "That is not an agent chat", false);
+    const record = requireAgents().getChat(name);
+    if (record === null || record.folder !== workspaceRoot()) {
+      throw new SessionError("not_found", "That chat is gone", false);
+    }
+    return record;
+  }
+
+  function agentExists(agents: CustomAgentStore, agentId: string): boolean {
+    try {
+      agents.read(agentId);
+      return true;
+    } catch (error) {
+      if (error instanceof AgentStoreError && error.code === "not_found") return false;
+      throw error;
+    }
+  }
+
+  /** Frees the live session of a chat. Refuses while the chat is running. */
+  async function disposeIdleSession(name: string): Promise<void> {
+    const live = sessions.get(name);
+    if (live === undefined) return;
+    if (live.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
+    sessions.delete(name);
+    releaseCaller(name);
+    await live.dispose();
+  }
+
+  /** Deletes the chat file and the record. The folder may be gone, which is fine. */
+  function discardAgentChat(agents: CustomAgentStore, record: AgentChatRecord): void {
+    try {
+      store.deleteChat(record.folder, record.id);
+    } catch {
+      // The folder or the file is already gone. The record is the only thing left.
+    }
+    agents.removeChat(record.id);
+  }
+
+  function summarizeAgentChat(agents: CustomAgentStore, record: AgentChatRecord): AgentChatSummary {
+    const talk = history(record.id).messages.filter(
+      (message): message is Extract<Message, { role: "user" | "agent" }> => message.role === "user" || message.role === "agent",
+    );
+    const first = talk.find((message) => message.role === "user");
+    return {
+      name: record.id,
+      label: agents.chatLabel(record),
+      closed: record.archived,
+      startedAt: record.startedAt,
+      lastAt: talk[talk.length - 1]?.at ?? null,
+      messageCount: talk.length,
+      firstMessage: first === undefined ? "" : first.text.replace(/\s+/g, " ").trim().slice(0, 120),
+    };
+  }
+
   function resolve(name: string): RepoRecord {
+    if (isAgentChatId(name)) return { name, path: agentChatPath(name) };
     const scanned = store.listRepos(chosenFolder()).find((repo) => repo.name === name);
     if (scanned !== undefined) return scanned;
     if (!isWorktreeId(name)) throw new SessionError("not_found", "Unknown repo", false);
@@ -145,21 +343,29 @@ export function createSessionManager(options: {
     if (current && current.path() === repo.path) return current;
     if (current) {
       sessions.delete(repo.name);
+      releaseCaller(repo.name);
       await current.dispose();
     }
+    const agent = isAgentChatId(name) ? agentBinding(name, repo.path) : undefined;
+    // Every chat can ask a custom agent. Only a custom agent chat can run a repo chat.
+    const delegates: Delegates = {
+      runAgent: (agentName, prompt) => runAgentChat(name, agentName, prompt),
+      ...(agent === undefined ? {} : { runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name) }),
+    };
     const bridge: { ask: AskUser | null } = { ask: null };
     const agents = options.createAgents((request) => {
       const ask = bridge.ask;
       if (ask === null) return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
       return ask(request);
-    });
+    }, delegates);
     const session = createRepoSession({
       repoName: repo.name,
       repoPath: repo.path,
       store,
       agents,
-      files,
+      files: agent === undefined ? files : NO_DIRTY,
       emit,
+      ...(agent === undefined ? {} : { agent }),
     });
     bridge.ask = (request) => session.ask(request);
     sessions.set(repo.name, session);
@@ -174,9 +380,14 @@ export function createSessionManager(options: {
   }
 
   async function disposeAll(): Promise<void> {
-    const closing = [...sessions.values()];
+    const closing = [...sessions.entries()];
     sessions.clear();
-    await Promise.all(closing.map((session) => session.dispose()));
+    await Promise.all(
+      closing.map(async ([name, session]) => {
+        releaseCaller(name);
+        await session.dispose();
+      }),
+    );
   }
 
   function view(): Settings {
@@ -251,13 +462,33 @@ export function createSessionManager(options: {
         hasHistory: store.hasChatHistory(record.path),
       });
     }
+    const customAgents = options.customAgents;
+    if (customAgents !== undefined) {
+      const root = workspaceRoot();
+      for (const record of customAgents.listChats(root, "open")) {
+        const live = sessions.get(record.id)?.state() ?? null;
+        rows.push({
+          name: record.id,
+          label: customAgents.chatLabel(record),
+          worktree: false,
+          parent: null,
+          agent: true,
+          ...agentModelOf(customAgents, record.agentId),
+          state: live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
+          pendingQuestion: live?.pendingQuestion !== undefined,
+          hasHistory: store.hasChatHistory(root, record.id),
+        });
+      }
+    }
     return rows;
   }
 
   function history(name: string): { messages: Message[]; contextTokens: number | null } {
     const session = existing(name);
     if (session) return session.history();
-    const chat = store.readChat(resolve(name).path);
+    const repo = resolve(name);
+    const chatId = isAgentChatId(name) ? name : undefined;
+    const chat = store.readChat(repo.path, chatId);
     return { messages: chat.messages, contextTokens: chat.contextTokens };
   }
 
@@ -268,12 +499,16 @@ export function createSessionManager(options: {
     const current = store.view();
     return {
       state: current.setupComplete ? "ready" : "needsSetup",
-      instructionsPending: files.seenDirty(repo.path) !== 0,
+      // No live session yet, so the NO_DIRTY stub is not in play. An agent chat still must not share the marker.
+      instructionsPending: isAgentChatId(name) ? false : files.seenDirty(repo.path) !== 0,
     };
   }
 
   async function send(name: string, text: string) {
     if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
+    if (isAgentChatId(name) && agentRecord(name).archived) {
+      throw new SessionError("conflict", "That chat is closed", false);
+    }
     const session = await sessionFor(name);
     if (!session.isBusy() && busyCount() >= MAX_BUSY_REPOS) {
       throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
@@ -285,6 +520,7 @@ export function createSessionManager(options: {
     const session = sessions.get(name);
     if (session === undefined) throw new SessionError("not_ready", "Nothing is running", false);
     await session.stop();
+    releaseCaller(name);
   }
 
   async function reset(name: string): Promise<void> {
@@ -294,8 +530,9 @@ export function createSessionManager(options: {
       return;
     }
     const repo = resolve(name);
+    const chatId = isAgentChatId(name) ? name : undefined;
     try {
-      store.writeChat(repo.path, { agentId: null, messages: [], contextTokens: null });
+      store.writeChat(repo.path, EMPTY_CHAT, chatId);
     } catch (error) {
       throw new SessionError("io_error", errorText(error), false);
     }
@@ -349,6 +586,7 @@ export function createSessionManager(options: {
     if (session?.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
     if (session !== undefined) {
       sessions.delete(name);
+      releaseCaller(name);
       await session.dispose();
     }
     try {
@@ -362,6 +600,141 @@ export function createSessionManager(options: {
     } catch {
       // The checkout is gone. A leftover chat file is unused because the id is gone.
     }
+  }
+
+  function startAgent(agentId: string): { name: string; label: string } {
+    const agents = requireAgents();
+    const root = workspaceRoot();
+    const record = agents.addChat(agentId, root);
+    return { name: record.id, label: agents.chatLabel(record) };
+  }
+
+  async function runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string> {
+    const text = prompt.trim();
+    if (text === "") throw new SessionError("invalid_input", "Write a message for the repo.", false);
+    if (text.length > DELEGATE_PROMPT_MAX) {
+      throw new SessionError("invalid_input", `Use at most ${DELEGATE_PROMPT_MAX} characters.`, false);
+    }
+    // listRepos names only. A worktree id or an agc_ id is not in that list, so this throws not_found
+    // before send, which would otherwise accept a worktree.
+    const record = workspaceRepo(repo);
+    // Remember who is waiting on this repo chat, so ask_agent can see the whole chain.
+    // A second caller must not replace the first: its send would then fail and its finally would
+    // drop the first caller's link while that call is still waiting.
+    if (callerName !== undefined) {
+      if (calledBy.has(record.name)) throw new SessionError("conflict", busyRepoMessage(record.name), false);
+      calledBy.set(record.name, callerName);
+    }
+    try {
+      const started = await send(record.name, text);
+      const session = sessions.get(record.name);
+      if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
+      return settledReply(await session.whenSettled(started.runId), "repo");
+    } finally {
+      if (callerName !== undefined && calledBy.get(record.name) === callerName) calledBy.delete(record.name);
+    }
+  }
+
+  async function runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string> {
+    const text = prompt.trim();
+    if (text === "") throw new SessionError("invalid_input", "Write a message for the agent.", false);
+    if (text.length > DELEGATE_PROMPT_MAX) {
+      throw new SessionError("invalid_input", `Use at most ${DELEGATE_PROMPT_MAX} characters.`, false);
+    }
+    const agents = requireAgents();
+    const root = workspaceRoot();
+    const all = agents.list();
+    const wanted = agentName.trim().toLowerCase();
+    const target = all.find((agent) => agent.name.toLowerCase() === wanted);
+    if (target === undefined) {
+      const names = all.map((agent) => agent.name).join(", ");
+      throw new SessionError("not_found", `No agent is named "${agentName.trim()}". Agents: ${names === "" ? "none" : names}.`, false);
+    }
+    // Walk up the chats that are waiting on each other. The caller is the first one.
+    const chain = callChain(agents, callerName);
+    if (chain.agentIds.includes(target.id)) {
+      throw new SessionError("conflict", `${target.name} is already waiting on this call chain.`, false);
+    }
+    if (chain.depth >= MAX_CALL_DEPTH) {
+      throw new SessionError("conflict", "Agents are nested too deep.", false);
+    }
+    // A new chat of that agent every time: the same as pressing Start. It is never an existing chat.
+    const record = agents.addChat(target.id, root);
+    calledBy.set(record.id, callerName);
+    try {
+      let started: Awaited<ReturnType<typeof send>>;
+      try {
+        started = await send(record.id, askFrom(agents, callerName, text));
+      } catch (error) {
+        // Refused or failed before the run was accepted (the cap, a missing key, a failed send).
+        // send may already have written the user message and left an idle session. Drop both.
+        const live = sessions.get(record.id);
+        if (live !== undefined) {
+          sessions.delete(record.id);
+          releaseCaller(record.id);
+          await live.dispose().catch(() => undefined);
+        }
+        discardAgentChat(agents, record);
+        // The record was visible to repos() from addChat until now. Reload so that row does not stay.
+        options.emit({ type: "chat.opened", repo: record.id });
+        throw error;
+      }
+      // The run has begun and the row is in flow:repos.list. Tell the window to reload the list.
+      options.emit({ type: "chat.opened", repo: record.id });
+      const session = sessions.get(record.id);
+      if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
+      return settledReply(await session.whenSettled(started.runId), "agent");
+    } finally {
+      if (calledBy.get(record.id) === callerName) calledBy.delete(record.id);
+      // The chat is NOT closed here. Its row stays in the left menu until the user closes it.
+    }
+  }
+
+  async function closeAgentChat(name: string): Promise<void> {
+    const agents = requireAgents();
+    const record = agentRecord(name);
+    await disposeIdleSession(name);
+    if (agentExists(agents, record.agentId)) {
+      // The conversation stays: only the flag changes. The next Open resumes the same chat file.
+      agents.setChatClosed(name, true);
+    } else {
+      // The agent is gone, so no Agents screen could list this chat again.
+      discardAgentChat(agents, record);
+    }
+  }
+
+  function reopenAgentChat(name: string): { name: string; label: string } {
+    const agents = requireAgents();
+    agentRecord(name);
+    const record = agents.setChatClosed(name, false);
+    return { name: record.id, label: agents.chatLabel(record) };
+  }
+
+  async function deleteAgentChat(name: string): Promise<void> {
+    const agents = requireAgents();
+    const record = agentRecord(name);
+    if (!record.archived) throw new SessionError("conflict", "Close the chat before you delete it", false);
+    await disposeIdleSession(name);
+    discardAgentChat(agents, record);
+  }
+
+  function agentChats(agentId: string): AgentChatSummary[] {
+    const agents = requireAgents();
+    agents.read(agentId); // not_found when the agent was deleted
+    const root = workspaceRoot();
+    return agents
+      .listChats(root, "all")
+      .filter((record) => record.agentId === agentId)
+      .map((record) => summarizeAgentChat(agents, record))
+      .sort((a, b) => (b.lastAt ?? b.startedAt).localeCompare(a.lastAt ?? a.startedAt))
+      .slice(0, PAST_CHATS_MAX);
+  }
+
+  function deleteAgent(agentId: string): void {
+    const agents = requireAgents();
+    const closed = agents.chatsOf(agentId).filter((record) => record.archived);
+    agents.remove(agentId); // not_found when it is already gone, before anything else is deleted
+    for (const record of closed) discardAgentChat(agents, record);
   }
 
   function answer(name: string, questionId: string, answers: Answers): void {
@@ -379,6 +752,7 @@ export function createSessionManager(options: {
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
+    for (const name of sessions.keys()) releaseCaller(name);
     const closing = [...sessions.values()].map((session) => session.shutdown());
     await Promise.race([Promise.all(closing), new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 3_000))]);
   }
@@ -396,6 +770,14 @@ export function createSessionManager(options: {
     branches,
     addWorktree,
     removeWorktree,
+    startAgent,
+    runRepoChat,
+    runAgentChat,
+    closeAgentChat,
+    reopenAgentChat,
+    deleteAgentChat,
+    agentChats,
+    deleteAgent,
     history,
     state,
     answer,
@@ -414,6 +796,16 @@ export function createSessionManager(options: {
     shutdown,
     isShuttingDown: () => shuttingDown,
   };
+}
+
+function settledReply(settled: RunSettlement, what: "repo" | "agent"): string {
+  const rest = what === "repo" ? "The repo chat has the rest." : "The agent's chat has the rest.";
+  const failed = what === "repo" ? "The repo chat failed" : "The agent failed";
+  const stopped = what === "repo" ? "The repo chat was stopped." : "The agent was stopped.";
+  const body = settled.text.length > 20_000 ? `${settled.text.slice(0, 20_000)}\n… ${rest}` : settled.text;
+  if (settled.status === "error") throw new SessionError("agent_error", settled.message ?? failed, false);
+  if (settled.status === "stopped") return body === "" ? stopped : `${body}\n\n${stopped}`;
+  return body;
 }
 
 function errorText(error: unknown): string {

@@ -28,6 +28,10 @@ type RepoSidebarProps = {
   onClickup: () => void;
   onGithubPrs: () => void;
   onGithubProjects: () => void;
+  customAgentsActive: boolean;
+  onCustomAgents: () => void;
+  /** Hides an agent chat's row and keeps the conversation. */
+  onCloseAgentChat: (name: string) => void;
   onRemove: (name: string) => void;
   onOpenFolder: (name: string) => void;
 };
@@ -50,6 +54,9 @@ export function RepoSidebar({
   onClickup,
   onGithubPrs,
   onGithubProjects,
+  customAgentsActive,
+  onCustomAgents,
+  onCloseAgentChat,
   onRemove,
   onOpenFolder,
 }: RepoSidebarProps) {
@@ -84,6 +91,9 @@ export function RepoSidebar({
           Projects
         </button>
       ) : null}
+      <button type="button" className="btn mark-btn" aria-current={customAgentsActive ? "page" : undefined} onClick={onCustomAgents}>
+        Agents
+      </button>
       <ul className="repo-list">
         {rows.map((row, index) => {
           const blocked = row.status === "running" || row.status === "waiting" || pending;
@@ -114,8 +124,8 @@ export function RepoSidebar({
                 <button
                   type="button"
                   className="btn icon-btn repo-remove"
-                  title={`Remove ${row.label}`}
-                  aria-label={`Remove ${row.label}`}
+                  title={row.agent ? `Close ${row.label}` : `Remove ${row.label}`}
+                  aria-label={row.agent ? `Close ${row.label}` : `Remove ${row.label}`}
                   disabled={blocked}
                   onClick={() => setConfirmName(row.name)}
                 >
@@ -142,11 +152,13 @@ export function RepoSidebar({
       {confirming ? (
         <div className="dialog-back">
           <div className="dialog" role="dialog" aria-labelledby="remove-title">
-            <h2 id="remove-title">Remove chat</h2>
+            <h2 id="remove-title">{confirming.agent ? "Close chat" : "Remove chat"}</h2>
             <p>
-              {confirming.worktree
-                ? `This deletes the checkout for ${confirming.label} when it has no uncommitted changes. The branch stays. A checkout with uncommitted changes is kept.`
-                : `This clears the conversation for ${confirming.label} and takes it off the list. The next message starts a new agent.`}
+              {confirming.agent
+                ? `This takes ${confirming.label} off the list. The conversation is kept: open Agents and pick the agent to find it under Past chats.`
+                : confirming.worktree
+                  ? `This deletes the checkout for ${confirming.label} when it has no uncommitted changes. The branch stays. A checkout with uncommitted changes is kept.`
+                  : `This clears the conversation for ${confirming.label} and takes it off the list. The next message starts a new agent.`}
             </p>
             <div className="actions">
               <button type="button" className="btn" onClick={() => setConfirmName(null)}>
@@ -154,15 +166,16 @@ export function RepoSidebar({
               </button>
               <button
                 type="button"
-                className="btn danger"
+                className={confirming.agent ? "btn" : "btn danger"}
                 disabled={confirmBlocked}
                 onClick={() => {
                   const name = confirming.name;
                   setConfirmName(null);
-                  onRemove(name);
+                  if (confirming.agent) onCloseAgentChat(name);
+                  else onRemove(name);
                 }}
               >
-                Remove chat
+                {confirming.agent ? "Close chat" : "Remove chat"}
               </button>
             </div>
           </div>
