@@ -3,7 +3,7 @@
 import type { PromptSkill } from "../../shared/custom-agents.js";
 import {
   ASK_USER,
-  PROJECT_WINS,
+  PROJECT_FIRST,
   seedLines,
   type SeedMessage,
 } from "./prompt.js";
@@ -28,9 +28,11 @@ const SOURCE_LABEL: Record<PromptSkill["source"], string> = {
 };
 
 function skillBlock(skills: readonly PromptSkill[]): string[] {
-  if (skills.length === 0) return [];
+  if (skills.length === 0) {
+    return ["This agent has no skills. Do not use any skill, even one you can see.", ""];
+  }
   return [
-    "Skills for this agent. Read a skill's file before you use it, and follow it when the task fits it:",
+    "Skills for this agent. Use only the skills listed here. Do not use or read any other skill, even one you can see. Read a skill's file before you use it, and follow it when the task fits it:",
     ...skills.map(
       (skill) =>
         `- ${skill.name} (${SOURCE_LABEL[skill.source]}): ${skill.description.replace(/\s+/g, " ").trim()}\n  File: ${skill.file}`,
@@ -66,7 +68,7 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
   if (instructions !== "") lines.push("Your instructions:", instructions, "");
   lines.push(...skillBlock(input.skills));
   lines.push(...memoryBlock(input.memoryFile));
-  lines.push(PROJECT_WINS, "", ASK_USER, "", RUN_REPO, "", ASK_AGENT, "");
+  lines.push(PROJECT_FIRST, "", ASK_USER, "", RUN_REPO, "", ASK_AGENT, "");
   lines.push(...seedLines(input.seed));
   lines.push(input.text);
   return lines.join("\n");

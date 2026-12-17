@@ -91,6 +91,8 @@ flowchart TB
 
 `chat-session.ts` is the one place that coordinates; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. `stream.ts` translates SDK messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `done`, `error`). `agent-service.ts` creates and sends. A beta SDK change stays in those two files (the sibling project's spikes S1 to S3 used SDK 1.2.0, which is pinned). How a send runs, how custom tools are attached, and how to add a tool or a dependency is [ai-service.md](ai-service.md). A custom agent chat also has `run_repo`, which sends into one repo's chat and waits. A repo chat does not have it. Every chat has `ask_agent`, which opens a new custom agent chat and waits. The `createAgents` hook takes a second argument, `delegates`, that carries both callbacks, and `index.ts` passes it to `createAgentService`.
 
+A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It has no row in the left menu and no rules marker. At most four are open at once. A builder send counts toward `MAX_BUSY_REPOS`. The chat file is deleted when the builder closes or the app quits, so a restart does not bring it back. A builder chat starts on the app model. `flow:builder.model` can give one builder its own model; it is not saved.
+
 ## Data ownership
 
 | Data | Owner | Stored in | Seen by renderer |

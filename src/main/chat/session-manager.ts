@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { PAST_CHATS_MAX, isAgentChatId, type AgentChatSummary } from "../../shared/custom-agents.js";
+import { isBuilderId, type InstructionDraft, type InstructionKind } from "../../shared/instruction-draft.js";
 import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../../shared/questions.js";
 import { BUSY_CAP_MESSAGE, DELEGATE_PROMPT_MAX, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
@@ -9,12 +10,14 @@ import { buildAgentPrompt } from "./agent-prompt.js";
 import { createRepoSession, SessionError, type AgentBinding, type RepoSession, type RunSettlement } from "./chat-session.js";
 import type { Delegates } from "./custom-tools.js";
 import { WorktreeError, createCheckout, deleteCheckout, listLocalBranches } from "../git/worktrees.js";
+import { buildBuilderPrompt } from "../instructions/builder-prompt.js";
+import { sharedLines, type InstructionIndex } from "../instructions/instruction-index.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
 import { AgentStoreError, type AgentChatRecord, type CustomAgentStore } from "../store/agent-store.js";
 import type { RepoRecord, SettingsStore } from "../store/settings-store.js";
 import type { WorktreeRecord, WorktreeStore } from "../store/worktree-store.js";
 
-/** Agent chats never report dirty rules: the marker is per workspace root and is shared with the default chat. */
+/** Agent chats and builder chats never report dirty rules: the marker is per workspace root and is shared with the default chat. */
 const NO_DIRTY: Pick<RulesSkills, "seenDirty" | "clearDirty"> = {
   seenDirty: () => 0,
   clearDirty: () => {},
@@ -43,6 +46,12 @@ export type SessionManager = {
   runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string>;
   /** Opens a new chat of a custom agent, sends into it, waits, and resolves with its reply. Every chat calls this through ask_agent. The new chat stays open. */
   runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string>;
+  /** Opens a builder chat for one repo. It has no row and is gone when it is discarded or the app closes. */
+  startBuilder(repo: string, kind: InstructionKind): { name: string };
+  /** Stops a builder chat and deletes its file. Closing one that is already gone is fine. */
+  discardBuilder(name: string): Promise<void>;
+  /** Sets the model one builder chat uses from its next message. `conflict` while it is busy, `not_found` when it is closed. */
+  setBuilderModel(name: string, model: string): void;
   /** Hides the row and keeps the conversation. Deletes it for good when the agent no longer exists. */
   closeAgentChat(name: string): Promise<void>;
   /** Brings a closed chat back into the left menu. */
@@ -64,6 +73,12 @@ export type SessionManager = {
   isShuttingDown(): boolean;
 };
 
+/** A builder chat is not a repo. It works for one repo folder and lives until the editor closes it. */
+type BuilderRecord = { repoPath: string; root: string; kind: InstructionKind; /** null means the app model. */ model: string | null };
+
+/** At most this many builder chats are open at once. */
+const MAX_BUILDERS = 4;
+
 export function createSessionManager(options: {
   store: SettingsStore;
   worktrees: WorktreeStore;
@@ -73,9 +88,12 @@ export function createSessionManager(options: {
   // A function of one argument still fits, so index.ts and the existing checks stay as they are.
   createAgents(ask: AskUser, delegates?: Delegates): AgentService;
   customAgents?: CustomAgentStore;
+  /** Builds the workspace's instruction index for repo prompts. */
+  index?: (root: string) => InstructionIndex;
 }): SessionManager {
   const { store, files, emit, worktrees } = options;
   const sessions = new Map<string, RepoSession>();
+  const builders = new Map<string, BuilderRecord>();
   /** Callee -> the caller that is waiting on it, for as long as that call lasts. */
   const calledBy = new Map<string, string>();
   let shuttingDown = false;
@@ -118,6 +136,16 @@ export function createSessionManager(options: {
       throw new SessionError("not_ready", "Choose a workspace folder first", false);
     }
     return realpathSync(current.folder);
+  }
+
+  function sharedBlock(repoPath: string): string[] {
+    if (options.index === undefined) return [];
+    try {
+      const root = workspaceRoot();
+      return root === repoPath ? [] : sharedLines(options.index(root));
+    } catch {
+      return [];
+    }
   }
 
   function agentChatPath(name: string): string {
@@ -167,6 +195,84 @@ export function createSessionManager(options: {
         }
       },
     };
+  }
+
+  function builderRecord(name: string): BuilderRecord {
+    const record = builders.get(name);
+    if (record === undefined || record.root !== workspaceRoot()) {
+      throw new SessionError("not_found", "That builder is closed", false);
+    }
+    return record;
+  }
+
+  function builderBinding(name: string, record: BuilderRecord): AgentBinding {
+    return {
+      chatId: name,
+      mode: "agent",
+      prompt: (text, seed) =>
+        buildBuilderPrompt({ kind: record.kind, repoPath: record.repoPath, workspaceRoot: record.root, text, seed }),
+      model: () => record.model,
+    };
+  }
+
+  function publishDraft(name: string, draft: InstructionDraft): void {
+    if (!builders.has(name)) return; // discarded while the tool ran
+    emit({ type: "builder.draft", repo: name, draft });
+  }
+
+  function freshBuilderId(): string {
+    for (;;) {
+      const name = `bld_${randomBytes(4).toString("hex")}`;
+      if (!builders.has(name)) return name;
+    }
+  }
+
+  function startBuilder(repo: string, kind: InstructionKind): { name: string } {
+    if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
+    if (isBuilderId(repo)) throw new SessionError("invalid_input", "A builder cannot start another builder", false);
+    if (builders.size >= MAX_BUILDERS) throw new SessionError("conflict", "Close a builder before you start another", false);
+    const target = resolve(repo);
+    const name = freshBuilderId();
+    builders.set(name, { repoPath: target.path, root: workspaceRoot(), kind, model: null });
+    return { name };
+  }
+
+  async function discardBuilder(name: string): Promise<void> {
+    const record = builders.get(name);
+    if (record === undefined) return;
+    builders.delete(name);
+    const session = sessions.get(name);
+    sessions.delete(name);
+    if (session !== undefined) await session.dispose();
+    try {
+      store.deleteChat(record.repoPath, name);
+    } catch {
+      // The file may never have been written.
+    }
+  }
+
+  function setBuilderModel(name: string, model: string): void {
+    const record = builderRecord(name);
+    if (sessions.get(name)?.isBusy() === true) {
+      throw new SessionError("conflict", "Wait for the builder to finish", false);
+    }
+    record.model = model;
+  }
+
+  function dropBuilderFiles(): void {
+    for (const [name, record] of builders) {
+      try {
+        store.deleteChat(record.repoPath, name);
+      } catch {
+        // Already gone.
+      }
+    }
+    builders.clear();
+  }
+
+  /** Agent chats and builder chats keep their own chat file and never use the rules marker. */
+  function hasOwnChat(name: string): boolean {
+    return isAgentChatId(name) || isBuilderId(name);
   }
 
   /** The agent's saved model for a repo row, or nothing when it has none or the agent is gone. */
@@ -270,6 +376,7 @@ export function createSessionManager(options: {
   }
 
   function resolve(name: string): RepoRecord {
+    if (isBuilderId(name)) return { name, path: builderRecord(name).repoPath };
     if (isAgentChatId(name)) return { name, path: agentChatPath(name) };
     const scanned = store.listRepos(chosenFolder()).find((repo) => repo.name === name);
     if (scanned !== undefined) return scanned;
@@ -346,12 +453,19 @@ export function createSessionManager(options: {
       releaseCaller(repo.name);
       await current.dispose();
     }
-    const agent = isAgentChatId(name) ? agentBinding(name, repo.path) : undefined;
-    // Every chat can ask a custom agent. Only a custom agent chat can run a repo chat.
-    const delegates: Delegates = {
-      runAgent: (agentName, prompt) => runAgentChat(name, agentName, prompt),
-      ...(agent === undefined ? {} : { runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name) }),
-    };
+    const builder = isBuilderId(name);
+    const agent = isAgentChatId(name)
+      ? agentBinding(name, repo.path)
+      : builder
+        ? builderBinding(name, builderRecord(name))
+        : undefined;
+    // Every chat can ask a custom agent. Only a custom agent chat can run a repo chat. A builder only proposes.
+    const delegates: Delegates = builder
+      ? { propose: (draft) => publishDraft(name, draft) }
+      : {
+          runAgent: (agentName, prompt) => runAgentChat(name, agentName, prompt),
+          ...(isAgentChatId(name) ? { runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name) } : {}),
+        };
     const bridge: { ask: AskUser | null } = { ask: null };
     const agents = options.createAgents((request) => {
       const ask = bridge.ask;
@@ -365,7 +479,7 @@ export function createSessionManager(options: {
       agents,
       files: agent === undefined ? files : NO_DIRTY,
       emit,
-      ...(agent === undefined ? {} : { agent }),
+      ...(agent === undefined ? { shared: () => sharedBlock(repo.path) } : { agent }),
     });
     bridge.ask = (request) => session.ask(request);
     sessions.set(repo.name, session);
@@ -388,6 +502,7 @@ export function createSessionManager(options: {
         await session.dispose();
       }),
     );
+    dropBuilderFiles();
   }
 
   function view(): Settings {
@@ -487,7 +602,7 @@ export function createSessionManager(options: {
     const session = existing(name);
     if (session) return session.history();
     const repo = resolve(name);
-    const chatId = isAgentChatId(name) ? name : undefined;
+    const chatId = hasOwnChat(name) ? name : undefined;
     const chat = store.readChat(repo.path, chatId);
     return { messages: chat.messages, contextTokens: chat.contextTokens };
   }
@@ -499,8 +614,8 @@ export function createSessionManager(options: {
     const current = store.view();
     return {
       state: current.setupComplete ? "ready" : "needsSetup",
-      // No live session yet, so the NO_DIRTY stub is not in play. An agent chat still must not share the marker.
-      instructionsPending: isAgentChatId(name) ? false : files.seenDirty(repo.path) !== 0,
+      // No live session yet, so the NO_DIRTY stub is not in play. An agent chat or a builder chat still must not share the marker.
+      instructionsPending: hasOwnChat(name) ? false : files.seenDirty(repo.path) !== 0,
     };
   }
 
@@ -530,7 +645,7 @@ export function createSessionManager(options: {
       return;
     }
     const repo = resolve(name);
-    const chatId = isAgentChatId(name) ? name : undefined;
+    const chatId = hasOwnChat(name) ? name : undefined;
     try {
       store.writeChat(repo.path, EMPTY_CHAT, chatId);
     } catch (error) {
@@ -755,6 +870,7 @@ export function createSessionManager(options: {
     for (const name of sessions.keys()) releaseCaller(name);
     const closing = [...sessions.values()].map((session) => session.shutdown());
     await Promise.race([Promise.all(closing), new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 3_000))]);
+    dropBuilderFiles();
   }
 
   return {
@@ -771,6 +887,9 @@ export function createSessionManager(options: {
     addWorktree,
     removeWorktree,
     startAgent,
+    startBuilder,
+    discardBuilder,
+    setBuilderModel,
     runRepoChat,
     runAgentChat,
     closeAgentChat,

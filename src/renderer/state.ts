@@ -1,3 +1,4 @@
+import { isBuilderId, type InstructionDraft } from "../shared/instruction-draft.js";
 import type { Answers, ChatStateName, FlowEvent, Message, PendingQuestion, Question, RepoListItem, Settings, SideRole, Subagent } from "../shared/ipc.js";
 import { mergeSubagent } from "../shared/task.js";
 
@@ -57,6 +58,8 @@ export type ChatSlice = {
   contextTokens: number | null;
   /** Bumps on every live context change, so an older history reload cannot overwrite it. */
   contextSerial: number;
+  /** The latest draft a builder chat proposed. Always null in other chats. */
+  proposal: InstructionDraft | null;
 };
 
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
@@ -108,6 +111,7 @@ export function emptySlice(): ChatSlice {
     unseen: false,
     contextTokens: null,
     contextSerial: 0,
+    proposal: null,
   };
 }
 
@@ -196,7 +200,7 @@ export function sidebarRows(state: AppState): SidebarRow[] {
     const current = state.view.kind === "repo" && state.view.repo === row.name;
     const watch = state.sides[row.name];
     const watchingHere = state.watchingRepo === row.name;
-    const active = current && !paneOpen(state) && !watchingHere;
+    const active = current && !paneOpen(state) && !watchingHere && !state.instructionsOpen;
     const keepParent = !row.worktree && parents.has(row.name);
     const pinned = row.worktree || row.agent === true;
     if (
@@ -353,6 +357,9 @@ export type Action =
   | { type: "dismiss-banner"; repo: string }
   | { type: "question-settled"; repo: string; questionId: string; answers: Answers | null; skipped: boolean }
   | { type: "repos"; repos: RepoListItem[] }
+  | { type: "open-builder"; name: string }
+  | { type: "drop-chat"; repo: string }
+  | { type: "set-proposal"; repo: string; draft: InstructionDraft | null }
   | { type: "event"; event: FlowEvent };
 
 export const initialState: AppState = {
@@ -441,9 +448,17 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, editing: true, instructionsOpen: false };
     case "close-setup":
       return { ...state, editing: false };
-    case "open-instructions":
-      if (state.view.kind !== "repo") return state;
-      return { ...state, instructionsOpen: true, watchingRepo: null };
+    case "open-instructions": {
+      const repo = rulesRepo(state);
+      if (repo === null) return state;
+      return {
+        ...state,
+        ...NO_PANE,
+        view: { kind: "repo", repo },
+        instructionsOpen: true,
+        watchingRepo: null,
+      };
+    }
     case "close-instructions":
       return { ...state, instructionsOpen: false };
     case "open-jira":
@@ -559,7 +574,9 @@ export function reducer(state: AppState, action: Action): AppState {
         banner: null,
         notice: null,
       };
-      return { ...placeSlice(state, action.repo, slice), homeDraft: "", homeNotice: null };
+      const placed = placeSlice(state, action.repo, slice);
+      // A builder is not New chat: a message there must not clear what the user typed on the home screen.
+      return isBuilderId(action.repo) ? placed : { ...placed, homeDraft: "", homeNotice: null };
     }
     case "banner":
       return withSlice(state, action.repo, (slice) => ({ ...slice, banner: action.banner }));
@@ -645,6 +662,21 @@ export function reducer(state: AppState, action: Action): AppState {
       return withSlice(state, action.repo, (slice) => ({ ...slice, instructionsPending: action.pending }));
     case "dismiss-banner":
       return withSlice(state, action.repo, (slice) => ({ ...slice, banner: null }));
+    case "open-builder": {
+      const slice: ChatSlice = {
+        ...emptySlice(),
+        loaded: true,
+        chatState: state.settings?.setupComplete ? "ready" : "needsSetup",
+      };
+      return { ...state, chats: { ...state.chats, [action.name]: slice } };
+    }
+    case "drop-chat": {
+      const chats = { ...state.chats };
+      delete chats[action.repo];
+      return { ...state, chats };
+    }
+    case "set-proposal":
+      return withSlice(state, action.repo, (slice) => ({ ...slice, proposal: action.draft }));
     case "question-settled": {
       const current = state.chats[action.repo] ?? emptySlice();
       const slice: ChatSlice = {
@@ -710,7 +742,8 @@ export function toItems(messages: readonly Message[], openQuestionId: string | n
 
 type SideEvent = Extract<FlowEvent, { type: "side.started" | "side.delta" | "side.tool" | "side.ended" }>;
 type OpenedEvent = Extract<FlowEvent, { type: "chat.opened" }>;
-type ChatStreamEvent = Exclude<FlowEvent, SideEvent | OpenedEvent>;
+type DraftEvent = Extract<FlowEvent, { type: "builder.draft" }>;
+type ChatStreamEvent = Exclude<FlowEvent, SideEvent | OpenedEvent | DraftEvent>;
 
 function toolItem(event: Extract<FlowEvent, { type: "chat.tool" | "side.tool" }>): Extract<Item, { role: "tool" }> {
   return {
@@ -805,6 +838,11 @@ function applyEvent(state: ChatSlice, event: ChatStreamEvent): ChatSlice {
 
 function routeEvent(state: AppState, event: FlowEvent): AppState {
   if (event.type === "chat.opened") return state; // use-session reloads the list, see Step 10
+  if (event.type === "builder.draft") {
+    // The builder may have been closed while the tool ran. Then there is no slice to update.
+    if (state.chats[event.repo] === undefined) return state;
+    return withSlice(state, event.repo, (slice) => ({ ...slice, proposal: event.draft }));
+  }
   if (
     event.type === "side.started" ||
     event.type === "side.delta" ||
@@ -1094,6 +1132,13 @@ function loadedSlice(
 
 export function workspaceRepos(repos: readonly RepoListItem[]): RepoListItem[] {
   return repos.filter((row) => !row.worktree && row.agent !== true);
+}
+
+/** The repo the Rules screen edits. The open chat, or a workspace repo when New chat is showing. */
+export function rulesRepo(state: AppState): string | null {
+  if (state.view.kind === "repo") return state.view.repo;
+  const repos = workspaceRepos(state.repos);
+  return repos.find((row) => row.name === ".")?.name ?? repos[0]?.name ?? null;
 }
 
 function viewForRepos(repos: readonly RepoListItem[]): View {

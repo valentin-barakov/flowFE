@@ -352,6 +352,22 @@ test("the agent prompt has the role, skills, shared rules, and the user's text l
   );
 });
 
+test("an agent prompt says to use only the listed skills, and that an agent with none has none", () => {
+  const none = buildAgentPrompt({ agentName: "A", prompt: "", skills: [], memoryFile: "/m.md", workspaceRoot: "/w", text: "go", seed: null });
+  assert.match(none, /This agent has no skills\. Do not use any skill/);
+  assert.doesNotMatch(none, /Follow a user skill when the project has no skill/);
+  const some = buildAgentPrompt({
+    agentName: "A",
+    prompt: "",
+    skills: [{ source: "project", name: "triage", description: "d", file: "/w/.cursor/skills/triage/SKILL.md" }],
+    memoryFile: "/m.md",
+    workspaceRoot: "/w",
+    text: "go",
+    seed: null,
+  });
+  assert.match(some, /Use only the skills listed here/);
+});
+
 test("the normal chat prompt still ends with the user's text", () => {
   assert.ok(buildPrompt("hello", null).endsWith("hello"));
 });

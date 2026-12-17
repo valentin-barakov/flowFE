@@ -17,6 +17,7 @@ export type SessionApi = {
   drainHold(box: HeldEvents): FlowEvent[];
   replayHold(events: readonly FlowEvent[]): void;
   prepareReset(repo: string): void;
+  dropRepo(repo: string): void;
 };
 
 export function useSession(options: {
@@ -240,6 +241,12 @@ export function useSession(options: {
     loadTokens.current.set(repo, (loadTokens.current.get(repo) ?? 0) + 1);
   }
 
+  /** A closed builder: a history load that is still running must not bring its slice back. */
+  function dropRepo(repo: string): void {
+    loadTokens.current.set(repo, (loadTokens.current.get(repo) ?? 0) + 1);
+    holds.current.delete(repo);
+  }
+
   return {
     loadRepo,
     refreshRepos,
@@ -253,5 +260,6 @@ export function useSession(options: {
     drainHold,
     replayHold,
     prepareReset,
+    dropRepo,
   };
 }

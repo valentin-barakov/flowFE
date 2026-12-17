@@ -630,6 +630,26 @@ button.md-link:hover { text-decoration-style: solid; }
 .side-actions { margin-top: auto; padding: 8px; display: flex; gap: 6px; }
 .editor-form { padding: 8px 24px 32px; }
 .editor-form h2 { margin: 12px 0 4px; font-size: 16px; padding: 0; }
+.builder { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1; min-height: 0; }
+.builder-chat { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.builder-chat .thread { flex: 1; min-height: 0; }
+.builder-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.builder-head h2 { margin: 0; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.builder-head .model-picker { margin-left: auto; flex-shrink: 0; }
+.builder-head .btn { flex-shrink: 0; }
+.builder-head + .error { margin: 0; padding: 0 16px 8px; }
+.builder-examples { display: flex; flex-direction: column; gap: 6px; padding: 14px; }
+.builder-examples .btn { text-align: left; }
+.builder-side { min-height: 0; overflow: auto; padding: 14px 18px 24px; display: flex; flex-direction: column; gap: 12px; }
+.scope-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 14px; }
+.builder-side .scope-row { padding: 0; }
+.body-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preview-card { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 14px 16px; }
+.preview-card header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.preview-card h3 { margin: 0; font-size: 15px; }
+.preview-chip { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.preview-desc { margin: 8px 0 0; }
+.preview-body { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
 .editor-note { color: var(--muted); font-size: 13px; margin: 0; }
 .editor-body { min-height: 220px; }
 .pick-group h3,
@@ -794,7 +814,8 @@ textarea { resize: vertical; min-height: 44px; }
 .setup-notes p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.45; }
 .setup-notes p + p { margin-top: 6px; }
 .setup .actions { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
-label { display: block; font-size: 13px; margin: 12px 0 4px; }
+label,
+.body-label { display: block; font-size: 13px; margin: 12px 0 4px; }
 .warn { color: var(--warn); font-size: 13px; }
 .error { color: var(--danger); font-size: 13px; }
 .secret { display: flex; gap: 8px; align-items: center; }
@@ -865,7 +886,22 @@ label { display: block; font-size: 13px; margin: 12px 0 4px; }
   flex-direction: column;
   gap: 6px;
   padding: 8px;
+  overflow: hidden;
+}
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sidebar-foot {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 .repo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .repo-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }

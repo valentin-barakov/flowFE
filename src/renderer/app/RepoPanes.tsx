@@ -5,6 +5,7 @@ import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady } from "../../shared/github.js";
 import { Chat } from "../chat/Chat.js";
 import type { ChatFruit } from "../chat/fruits.js";
+import type { BuilderApi } from "../instructions/builder-api.js";
 import { Instructions } from "../instructions/Instructions.js";
 import { anyBusy, canRetry, emptySlice, type Action, type AppState } from "../state.js";
 
@@ -126,17 +127,20 @@ export function ChatPane({
 
 type InstructionsPaneProps = {
   repoName: string;
+  builder: BuilderApi;
   state: AppState;
   dispatch: Dispatch<Action>;
   retryFor: (repo: string) => void;
   refreshInstructions: () => Promise<boolean>;
 };
 
-export function InstructionsPane({ repoName, state, dispatch, retryFor, refreshInstructions }: InstructionsPaneProps) {
+export function InstructionsPane({ repoName, builder, state, dispatch, retryFor, refreshInstructions }: InstructionsPaneProps) {
   const slice = state.chats[repoName] ?? emptySlice();
   return (
     <Instructions
       repo={repoName}
+      builder={builder}
+      showScope={repoName !== "." && !isAgentChatId(repoName)}
       banner={slice.banner}
       canRetry={canRetry(slice)}
       onBack={() => dispatch({ type: "close-instructions" })}

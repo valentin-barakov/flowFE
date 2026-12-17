@@ -30,6 +30,11 @@ type RepoSidebarProps = {
   onGithubProjects: () => void;
   customAgentsActive: boolean;
   onCustomAgents: () => void;
+  rulesActive: boolean;
+  /** False when the workspace has no repo whose rules can be edited. */
+  rulesEnabled: boolean;
+  onRules: () => void;
+  onSettings: () => void;
   /** Hides an agent chat's row and keeps the conversation. */
   onCloseAgentChat: (name: string) => void;
   onRemove: (name: string) => void;
@@ -56,6 +61,10 @@ export function RepoSidebar({
   onGithubProjects,
   customAgentsActive,
   onCustomAgents,
+  rulesActive,
+  rulesEnabled,
+  onRules,
+  onSettings,
   onCloseAgentChat,
   onRemove,
   onOpenFolder,
@@ -66,89 +75,108 @@ export function RepoSidebar({
 
   return (
     <aside className="sidebar">
-      <button type="button" className="btn" onClick={onNew}>
-        New chat
-      </button>
-      <button type="button" className="btn mark-btn" aria-current={jiraActive ? "page" : undefined} onClick={onJira}>
-        <JiraIcon />
-        Jira
-      </button>
-      {clickup ? (
-        <button type="button" className="btn mark-btn" aria-current={clickupActive ? "page" : undefined} onClick={onClickup}>
-          <ClickUpIcon />
-          ClickUp
+      <div className="sidebar-scroll">
+        <button type="button" className="btn" onClick={onNew}>
+          New chat
         </button>
-      ) : null}
-      {githubPrs ? (
-        <button type="button" className="btn mark-btn" aria-current={prsActive ? "page" : undefined} onClick={onGithubPrs}>
-          <GitHubIcon />
-          Pull requests
+        <button type="button" className="btn mark-btn" aria-current={jiraActive ? "page" : undefined} onClick={onJira}>
+          <JiraIcon />
+          Jira
         </button>
-      ) : null}
-      {githubProjects ? (
-        <button type="button" className="btn mark-btn" aria-current={projectsActive ? "page" : undefined} onClick={onGithubProjects}>
-          <GitHubIcon />
-          Projects
+        {clickup ? (
+          <button type="button" className="btn mark-btn" aria-current={clickupActive ? "page" : undefined} onClick={onClickup}>
+            <ClickUpIcon />
+            ClickUp
+          </button>
+        ) : null}
+        {githubPrs ? (
+          <button type="button" className="btn mark-btn" aria-current={prsActive ? "page" : undefined} onClick={onGithubPrs}>
+            <GitHubIcon />
+            Pull requests
+          </button>
+        ) : null}
+        {githubProjects ? (
+          <button type="button" className="btn mark-btn" aria-current={projectsActive ? "page" : undefined} onClick={onGithubProjects}>
+            <GitHubIcon />
+            Projects
+          </button>
+        ) : null}
+        <button type="button" className="btn mark-btn" aria-current={customAgentsActive ? "page" : undefined} onClick={onCustomAgents}>
+          Agents
         </button>
-      ) : null}
-      <button type="button" className="btn mark-btn" aria-current={customAgentsActive ? "page" : undefined} onClick={onCustomAgents}>
-        Agents
-      </button>
-      <ul className="repo-list">
-        {rows.map((row, index) => {
-          const blocked = row.status === "running" || row.status === "waiting" || pending;
-          return (
-            <li key={row.name} className="repo-item">
-              <div className="repo-line">
-                <button
-                  type="button"
-                  className={row.active ? "repo-row active" : "repo-row"}
-                  aria-current={row.active ? "page" : undefined}
-                  onClick={() => onOpen(row.name)}
-                >
-                  <span className="sr">{statusText(row.status)}</span>
-                  <Bot kind="agent" fruit={fruits[index] ?? "mango"} running={row.status === "running"} />
-                  <span className="repo-name">{row.label}</span>
-                  {row.unseen ? <span className="unseen">new</span> : null}
-                  <span className={`dot ${row.status}`} />
-                </button>
-                <button
-                  type="button"
-                  className="btn icon-btn repo-cursor"
-                  title={`Open ${row.label} in Cursor`}
-                  aria-label={`Open ${row.label} in Cursor`}
-                  onClick={() => onOpenFolder(row.name)}
-                >
-                  <CursorIcon />
-                </button>
-                <button
-                  type="button"
-                  className="btn icon-btn repo-remove"
-                  title={row.agent ? `Close ${row.label}` : `Remove ${row.label}`}
-                  aria-label={row.agent ? `Close ${row.label}` : `Remove ${row.label}`}
-                  disabled={blocked}
-                  onClick={() => setConfirmName(row.name)}
-                >
-                  <TrashIcon />
-                </button>
-              </div>
-              {row.side ? (
-                <button
-                  type="button"
-                  className={row.side.active ? "repo-row side-row active" : "repo-row side-row"}
-                  aria-current={row.side.active ? "page" : undefined}
-                  onClick={() => onOpenSide(row.name)}
-                >
-                  <span className="sr">Running</span>
-                  <Bot kind="agent" fruit={fruits[index] ?? "mango"} running />
-                  <span className="repo-name">{row.side.role === "review" ? "Reviewer" : "Architect"}</span>
-                  <span className="dot running" />
-                </button>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
+        <ul className="repo-list">
+          {rows.map((row, index) => {
+            const blocked = row.status === "running" || row.status === "waiting" || pending;
+            return (
+              <li key={row.name} className="repo-item">
+                <div className="repo-line">
+                  <button
+                    type="button"
+                    className={row.active ? "repo-row active" : "repo-row"}
+                    aria-current={row.active ? "page" : undefined}
+                    onClick={() => onOpen(row.name)}
+                  >
+                    <span className="sr">{statusText(row.status)}</span>
+                    <Bot kind="agent" fruit={fruits[index] ?? "mango"} running={row.status === "running"} />
+                    <span className="repo-name">{row.label}</span>
+                    {row.unseen ? <span className="unseen">new</span> : null}
+                    <span className={`dot ${row.status}`} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn icon-btn repo-cursor"
+                    title={`Open ${row.label} in Cursor`}
+                    aria-label={`Open ${row.label} in Cursor`}
+                    onClick={() => onOpenFolder(row.name)}
+                  >
+                    <CursorIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn icon-btn repo-remove"
+                    title={row.agent ? `Close ${row.label}` : `Remove ${row.label}`}
+                    aria-label={row.agent ? `Close ${row.label}` : `Remove ${row.label}`}
+                    disabled={blocked}
+                    onClick={() => setConfirmName(row.name)}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+                {row.side ? (
+                  <button
+                    type="button"
+                    className={row.side.active ? "repo-row side-row active" : "repo-row side-row"}
+                    aria-current={row.side.active ? "page" : undefined}
+                    onClick={() => onOpenSide(row.name)}
+                  >
+                    <span className="sr">Running</span>
+                    <Bot kind="agent" fruit={fruits[index] ?? "mango"} running />
+                    <span className="repo-name">{row.side.role === "review" ? "Reviewer" : "Architect"}</span>
+                    <span className="dot running" />
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      <div className="sidebar-foot">
+        <span title={rulesEnabled ? "Rules and skills" : "No repo to edit"}>
+          <button
+            type="button"
+            className="btn icon-btn"
+            aria-label="Rules and skills"
+            aria-current={rulesActive ? "page" : undefined}
+            disabled={!rulesEnabled}
+            onClick={onRules}
+          >
+            <RulesIcon />
+          </button>
+        </span>
+        <button type="button" className="btn icon-btn" title="Settings" aria-label="Settings" onClick={onSettings}>
+          <SettingsIcon />
+        </button>
+      </div>
       {confirming ? (
         <div className="dialog-back">
           <div className="dialog" role="dialog" aria-labelledby="remove-title">
@@ -182,6 +210,27 @@ export function RepoSidebar({
         </div>
       ) : null}
     </aside>
+  );
+}
+
+function RulesIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 2.4h5.1L12.6 5.8V13.6H4z" />
+      <path d="M9.1 2.4V5.8h3.5" />
+      <path d="M6 8.2h4M6 10.6h4" />
+    </svg>
+  );
+}
+
+function SettingsIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 4.2h12M2 8h12M2 11.8h12" />
+      <circle cx="5.2" cy="4.2" r="1.35" />
+      <circle cx="10.8" cy="8" r="1.35" />
+      <circle cx="6.4" cy="11.8" r="1.35" />
+    </svg>
   );
 }
 

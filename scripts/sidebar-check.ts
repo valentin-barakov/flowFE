@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventSchema } from "../src/shared/ipc.ts";
 import type { ChatStateName, RepoListItem, Settings } from "../src/shared/ipc.ts";
-import { emptySlice, initialState, reducer, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
+import { emptySlice, initialState, reducer, screenOf, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 
 function repo(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return {
@@ -389,4 +389,43 @@ test("one workspace repo plus a worktree still opens that repo", () => {
     ],
   });
   assert.deepEqual(next.view, { kind: "repo", repo: "." });
+});
+
+test("Rules from the left menu closes Agents and opens the rules screen for the open chat", () => {
+  const state = {
+    ...app([repo("api", true), repo("web", true)], { kind: "repo", repo: "web" }),
+    settings,
+    customAgentsOpen: true,
+  };
+  const next = reducer(state, { type: "open-instructions" });
+  assert.equal(next.customAgentsOpen, false);
+  assert.equal(next.instructionsOpen, true);
+  assert.deepEqual(next.view, { kind: "repo", repo: "web" });
+  assert.equal(screenOf(next), "instructions");
+  assert.equal(sidebarRows(next).find((row) => row.name === "web")?.active, false);
+});
+
+test("Rules from New chat prefers the workspace folder, and otherwise the first repo", () => {
+  const withFolder = {
+    ...app([repo("api", true), repo(".", false)], { kind: "home" }),
+    settings,
+  };
+  assert.deepEqual(reducer(withFolder, { type: "open-instructions" }).view, { kind: "repo", repo: "." });
+  const children = {
+    ...app([repo("api", true), repo("web", true)], { kind: "home" }),
+    settings,
+  };
+  assert.deepEqual(reducer(children, { type: "open-instructions" }).view, { kind: "repo", repo: "api" });
+});
+
+test("Rules from New chat skips agent chats and does nothing when no repo is left", () => {
+  const mixed = {
+    ...app([{ ...repo("agc_aa11bb22", true), agent: true }, repo("api", true)], { kind: "home" }),
+    settings,
+  };
+  assert.deepEqual(reducer(mixed, { type: "open-instructions" }).view, { kind: "repo", repo: "api" });
+  const none = { ...app([], { kind: "home" }), settings };
+  const next = reducer(none, { type: "open-instructions" });
+  assert.equal(next.instructionsOpen, false);
+  assert.deepEqual(next.view, { kind: "home" });
 });

@@ -9,13 +9,14 @@ import { SideThread } from "../chat/SideThread.js";
 import { ClickUpTasks } from "../clickup/ClickUpTasks.js";
 import { GitHubPrs } from "../github/GitHubPrs.js";
 import { GitHubProjects } from "../github/GitHubProjects.js";
+import type { BuilderApi } from "../instructions/builder-api.js";
 import { JiraTickets } from "../jira/JiraTickets.js";
 import { RepoSidebar } from "../sidebar/RepoSidebar.js";
 import type { ClickUpSetupProps } from "../setup/ClickUpSetup.js";
 import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
 import type { JiraSetupProps } from "../setup/JiraSetup.js";
 import { Setup } from "../setup/Setup.js";
-import { anyBusy, reviewPhase, screenOf, sidebarRows, sidebarVisible, workspaceRepos, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
+import { anyBusy, emptySlice, reviewPhase, rulesRepo, screenOf, sidebarRows, sidebarVisible, workspaceRepos, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
 import { ChatPane, InstructionsPane } from "./RepoPanes.js";
 import type { ChatApi } from "./use-chat.js";
 import type { SessionApi } from "./use-session.js";
@@ -200,9 +201,24 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       retryFor={chat.retryFor}
     />
   ) : null;
+  const builderApi: BuilderApi = {
+    slice: (name) => state.chats[name] ?? emptySlice(),
+    models: state.models,
+    defaultModel: state.settings?.model ?? "",
+    start: chat.startBuilder,
+    send: (name, text) => chat.sendRepo(name, text, { restoreDraft: false }),
+    stop: chat.stopRepo,
+    answer: chat.answerIn,
+    skip: chat.skipIn,
+    dismissBanner: (name) => dispatch({ type: "dismiss-banner", repo: name }),
+    clearProposal: (name) => dispatch({ type: "set-proposal", repo: name, draft: null }),
+    setModel: chat.setBuilderModel,
+    discard: chat.discardBuilder,
+  };
   const instructionsPane = repo !== null ? (
     <InstructionsPane
       repoName={repo}
+      builder={builderApi}
       state={state}
       dispatch={dispatch}
       retryFor={chat.retryFor}
@@ -277,6 +293,10 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             onGithubProjects={() => dispatch({ type: "open-github-projects" })}
             customAgentsActive={state.customAgentsOpen}
             onCustomAgents={() => dispatch({ type: "open-custom-agents" })}
+            rulesActive={screen === "instructions"}
+            rulesEnabled={rulesRepo(state) !== null}
+            onRules={() => dispatch({ type: "open-instructions" })}
+            onSettings={() => dispatch({ type: "edit-setup" })}
             onCloseAgentChat={(name) => void chat.closeAgentChat(name)}
             onRemove={(name) => {
               const row = state.repos.find((item) => item.name === name);

@@ -39,6 +39,18 @@ export function toolDetail(args: unknown, cwd: string, toolName = ""): string {
   return clip(relativeTo(text, cwd), MAX_DETAIL);
 }
 
+/** "Draft skill: name" for a propose_instruction call. Any other call gives null. */
+export function proposalLabel(toolName: string, args: unknown): string | null {
+  const record = flatten(asRecord(args));
+  const wrapped = record === null ? "" : textAt(record, ["toolName", "tool"]);
+  const isPropose = [toolName, wrapped].some((value) => value.toLowerCase().replaceAll("-", "_").includes("propose_instruction"));
+  if (!isPropose) return null;
+  const kind = record === null ? "" : textAt(record, ["kind"]);
+  if (kind !== "skill" && kind !== "rule") return "Draft";
+  const name = record === null ? "" : textAt(record, ["name"]);
+  return clip(name === "" ? `Draft ${kind}` : `Draft ${kind}: ${name}`, MAX_DETAIL);
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value === "string") {
     const trimmed = value.trim();

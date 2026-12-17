@@ -44,6 +44,8 @@ sequenceDiagram
 
 `beginSend` then calls `agent.send`. The prompt is the user's text plus the lines from `buildPrompt` in `prompt.ts`. Those lines tell the model when to call a tool. They do not register the tool.
 
+Repo and worktree chats get the workspace folder's skills and rules, listed by name and file, when the workspace folder is not itself the repo. Agent chats and builder chats do not.
+
 A per-send `customTools` replaces the map stored on the agent for that run. Both `agentOptions` and `beginSend` pass a new map, so a tool added to only one of them disappears on the other path.
 
 The map is built by calling `customTools(ask, runSideAgent)` in both places. `agentOptions` puts it on `local.customTools` for `Agent.create` and `Agent.resume`. `beginSend` puts it on `local.customTools` for `agent.send`.
@@ -82,6 +84,12 @@ bridge.ask = (request) => session.ask(request);
 `run_review` and `run_architect` are D-19. One side agent runs at a time. Stop cancels it. Its transcript is not written to the chat file. The tool result is the report that stays in the chat.
 
 The side agent is created inside `runSideAgent`. Its options set `cwd` and `settingSources` only. It does not receive `customTools`, so it cannot call `ask_user_question`, `run_review`, or `run_architect`.
+
+## The builder agent
+
+Create with AI opens a builder chat (D-27). The session binds that chat's `mode` to `agent`, so it stays in agent mode when Setup is in plan mode. When the chat's delegates include `propose`, `agentOptions` sets `disallowedTools` to `shell`, `edit`, `delete`, `applyAgentDiff`, `generateImage`, and `task`. `mcp` is not in that list, so the custom tools still run. Those tools are only `ask_user_question` and `propose_instruction`. The chat does not get `run_review` or `run_architect`. `settingSources` stays `["project", "user"]`. `propose_instruction` checks the draft and emits `builder.draft`. It does not write a file. A `propose_instruction` call is shown as one line, `Draft skill: <name>` or `Draft rule: <name>`.
+
+A builder chat starts on the app model. `flow:builder.model` gives that one chat its own model, which the session binding returns to `resolveModel`. The pick is not saved and is gone when the builder closes.
 
 ## How a call is shown
 

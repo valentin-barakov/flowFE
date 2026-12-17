@@ -186,6 +186,23 @@ A ClickUp control shows the tasks assigned to the user that are not done. The us
 - `run_repo` is a tool on custom agent chats only. It sends a message into one workspace repo's existing chat, the chat New chat uses for `@repo`, waits until that run finishes, and returns the reply. A normal repo chat does not get the tool. It does not start a second chat of that repo.
 - `ask_agent` is a tool on every chat. It opens a new chat of a custom agent, as Start does, sends a message into it, waits until that run finishes, and returns the reply. The chat is not closed when the call ends. The call is refused when the agent is already waiting on the call chain, and when the chain is four chats deep.
 
+Recorded by Step 2 on 2026-12-17 from `npm run spike:sources` (verbatim):
+
+Gate for Step 22 (workspace prompt list): build
+Gate for Step 21 (strict mode): skip
+
+console.table: A. child repo sees the workspace skill = false; B0. control sees the repo skill = true; B1. empty sources hide the repo skill = false; B2. empty sources keep the custom tool = true.
+
+### D-27: The AI builder proposes, the user saves (accepted)
+
+- Create with AI opens a builder chat (`bld_xxxxxxxx`) for one repo and one kind (skill or rule). It is a normal chat with no row in the left menu, no rules marker, and a chat file that is deleted when the builder closes or the app quits.
+- The agent runs with `disallowedTools: shell, edit, delete, applyAgentDiff, generateImage, task` and in `agent` mode. Its only custom tools are `ask_user_question` and `propose_instruction`. It has no `run_review` or `run_architect`, because those side agents can edit.
+- `propose_instruction` validates the draft and emits `builder.draft`. Nothing is written. The window saves through the same `flow:rules.write` and `flow:skills.write` commands the manual editor uses.
+- A builder can use its own model. The choice lives on the builder record, applies from the next message, and does not change the app model.
+- Rules and skills commands take an optional `scope`: `repo` (default) or `workspace`. Workspace is the `.cursor` of the chosen workspace folder. User-level `~/.cursor` stays read-only (D-11). A workspace write marks every repo and worktree dirty. A repo file with the same name wins over the workspace one.
+- Custom agents are told to use only the skills they were given.
+- Spike results (2026-12-17): workspace `.cursor` loaded from a child repo: no. `settingSources: []` hides skills and keeps custom tools: no. Step 22 was built, so a repo prompt lists the workspace folder's skills and rules. Step 21 was skipped.
+
 ## Open questions
 
 | ID | Question | Answer | Owner |
@@ -198,6 +215,8 @@ A ClickUp control shows the tasks assigned to the user that are not done. The us
 | Q-6 | Does the SDK take the key as an option, or only from the environment? | **Answered (1.2.0 typings):** explicit `apiKey` option, always passed | none |
 | Q-7 | How does Mango sign in to Jira if localhost OAuth callbacks are rejected? | **Answered (Valentin, 2026-11-06):** an API token, email, and one site address. See D-16 | none |
 | Q-8 | Does the SDK agent load the user-level `pr-review` skill from `~/.cursor/skills/pr-review/`, so `review pr <url>` writes `pr-reviews/<n>.md`? | **Answered (2026-11-06):** a review of public-link-front #68 got `review pr <url>` and did not open the skill or write `pr-reviews/68.md`. Each send now names `~/.cursor/skills/pr-review/SKILL.md`. See D-11 | none |
+| Q-9 | Does a repo chat load the workspace folder's `.cursor` rules and skills? | **Answered (2026-12-17, `npm run spike:sources`):** no. A child repo did not see the workspace skill (A = false). Gate for Step 22: build. Step 22 was built. See D-27 | none |
+| Q-10 | Does `settingSources: []` hide project and user skills and still expose custom tools? | **Answered (2026-12-17, `npm run spike:sources`):** no. The control saw the repo skill (B0 = true), empty sources did not hide it (B1 = false), and the custom tool still ran (B2 = true). Gate for Step 21: skip. Step 21 was not built. See D-27 | none |
 
 ## Phase 0 spike checklist
 

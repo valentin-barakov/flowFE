@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import type { Banner } from "../state.js";
+import type { BuilderApi } from "./builder-api.js";
 import { RulesEditor } from "./RulesEditor.js";
 import { SkillsEditor } from "./SkillsEditor.js";
-import type { Banner } from "../state.js";
 
 type Mode = "rules" | "skills" | "agents";
 
 type InstructionsProps = {
   repo: string;
+  builder: BuilderApi;
+  /** False when the workspace folder is itself the repo, or in an agent chat: there is no folder above to save to. */
+  showScope: boolean;
   banner: Banner | null;
   canRetry: boolean;
   onBack: () => void;
@@ -16,7 +20,7 @@ type InstructionsProps = {
   onSetup: () => void;
 };
 
-export function Instructions({ repo, banner, canRetry, onBack, onChanged, onDismiss, onRetry, onSetup }: InstructionsProps) {
+export function Instructions({ repo, builder, showScope, banner, canRetry, onBack, onChanged, onDismiss, onRetry, onSetup }: InstructionsProps) {
   const [mode, setMode] = useState<Mode>("rules");
   const dirty = useRef({ rules: false, skills: false, agents: false });
 
@@ -72,10 +76,10 @@ export function Instructions({ repo, banner, canRetry, onBack, onChanged, onDism
         </button>
       </div>
       <div className="editor-pane" hidden={mode !== "rules"}>
-        <RulesEditor repo={repo} onChanged={onChanged} onDirty={(value) => { dirty.current.rules = value; }} />
+        <RulesEditor repo={repo} builder={builder} showScope={showScope} onChanged={onChanged} onDirty={(value) => { dirty.current.rules = value; }} />
       </div>
       <div className="editor-pane" hidden={mode !== "skills"}>
-        <SkillsEditor repo={repo} onChanged={onChanged} onDirty={(value) => { dirty.current.skills = value; }} />
+        <SkillsEditor repo={repo} builder={builder} showScope={showScope} onChanged={onChanged} onDirty={(value) => { dirty.current.skills = value; }} />
       </div>
       <div className="editor-pane" hidden={mode !== "agents"}>
         <AgentsEditor repo={repo} onChanged={onChanged} onDirty={(value) => { dirty.current.agents = value; }} />

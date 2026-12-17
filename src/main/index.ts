@@ -14,6 +14,7 @@ import {
 import { publish, registerIpc, type IpcHost } from "./ipc.js";
 import { createClickupService } from "./clickup/clickup-service.js";
 import { createJiraService } from "./jira/jira-service.js";
+import { buildInstructionIndex } from "./instructions/instruction-index.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
 import { createSessionManager } from "./chat/session-manager.js";
 import { createCustomAgentStore } from "./store/agent-store.js";
@@ -140,6 +141,7 @@ function start(): void {
     listModels: (key) => models.listModels(key),
     createAgents: (ask, delegates) => createAgentService({ ask, ...delegates }),
     customAgents,
+    index: (root) => buildInstructionIndex(files, root),
   });
   registerIpc(host, manager, files, jira, clickup, github, customAgents);
   attach(createMainWindow(distDir));
