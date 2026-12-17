@@ -21,6 +21,10 @@ type CustomTool = {
 };
 
 export type RunSideAgent = (role: SideRole, prompt: string) => Promise<string>;
+export type RunRepo = (repo: string, prompt: string) => Promise<string>;
+export type RunAgent = (agent: string, prompt: string) => Promise<string>;
+/** What a chat may delegate to. A missing member means the chat does not get that tool. */
+export type Delegates = { runRepo?: RunRepo; runAgent?: RunAgent };
 
 const ASK_TOOL_DESCRIPTION =
   "Ask the user to choose and wait for their answer. Use this for any decision that needs the user. " +
@@ -69,34 +73,83 @@ const SIDE_INPUT_SCHEMA: { [key: string]: Json } = {
   required: ["prompt"],
 };
 
-export function customTools(ask: AskUser, runSide: RunSideAgent): Record<string, CustomTool> {
+const AGENT_TOOL_DESCRIPTION =
+  "Send a message to another custom agent and wait until it finishes. " +
+  "Pass agent: the name of a custom agent, as shown on the Agents screen. " +
+  "Pass prompt: the message that agent receives. It does not see this conversation, so put everything it needs in the message. " +
+  "The result is that agent's reply. Each call opens a new chat of that agent, which stays in the left menu. " +
+  "Do not call an agent that is already waiting on you.";
+
+const AGENT_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    agent: {
+      type: "string",
+      description: "Name of the custom agent, such as Triage.",
+    },
+    prompt: {
+      type: "string",
+      description: "The message to send to that agent.",
+    },
+  },
+  required: ["agent", "prompt"],
+};
+
+const REPO_TOOL_DESCRIPTION =
+  "Send a message to one repo's chat and wait until that agent finishes. " +
+  "Pass repo: the folder name of a repo in this workspace, the same name New chat accepts after @. " +
+  "Pass prompt: the message that chat receives. The result is that agent's reply. " +
+  "The repo keeps its own conversation, and this continues it. It does not open a second chat for the repo. " +
+  "Pass one repo at a time.";
+
+const REPO_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    repo: {
+      type: "string",
+      description: "Folder name of the repo, such as api.",
+    },
+    prompt: {
+      type: "string",
+      description: "The message to send to that repo's chat.",
+    },
+  },
+  required: ["repo", "prompt"],
+};
+
+export function customTools(
+  ask: AskUser,
+  runSide: RunSideAgent,
+  delegates: Delegates = {},
+): Record<string, CustomTool> {
   return {
     ask_user_question: questionTool(ask),
     run_review: sideTool("review", runSide),
     run_architect: sideTool("architect", runSide),
+    ...(delegates.runRepo === undefined ? {} : { run_repo: repoTool(delegates.runRepo) }),
+    ...(delegates.runAgent === undefined ? {} : { ask_agent: agentTool(delegates.runAgent) }),
   };
 }
 
 function sideTool(role: SideRole, runSide: RunSideAgent): CustomTool {
   const name = role === "review" ? "reviewer" : "architect";
-  return {
+  return delegateTool({
     description:
       `Run the ${name} as its own agent on ${SONNET_MODEL} and wait. ` +
       "Pass prompt: the filled template for that role. The result is the agent's report. " +
       "Do not launch a Task for this role.",
-    inputSchema: SIDE_INPUT_SCHEMA,
-    execute: async (args) => {
-      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-      if (prompt === "") return toolError("Pass prompt: the filled template as one string.");
-      try {
-        return await runSide(role, prompt);
-      } catch (error) {
-        if (error instanceof Cancelled) return toolError(`The ${name} was stopped`);
-        if (error instanceof AgentCallError) return toolError(error.message);
-        return toolError(`The ${name} failed`);
-      }
+    schema: SIDE_INPUT_SCHEMA,
+    keys: ["prompt"],
+    missing: "Pass prompt: the filled template as one string.",
+    run: ({ prompt = "" }) => runSide(role, prompt),
+    fail(error) {
+      if (error instanceof Cancelled) return toolError(`The ${name} was stopped`);
+      if (error instanceof AgentCallError) return toolError(error.message);
+      return toolError(`The ${name} failed`);
     },
-  };
+  });
 }
 
 function questionTool(ask: AskUser): CustomTool {
@@ -120,6 +173,61 @@ function questionTool(ask: AskUser): CustomTool {
       }
     },
   };
+}
+
+function agentTool(runAgent: RunAgent): CustomTool {
+  return delegateTool({
+    description: AGENT_TOOL_DESCRIPTION,
+    schema: AGENT_INPUT_SCHEMA,
+    keys: ["agent", "prompt"],
+    missing: "Pass agent and prompt.",
+    run: ({ agent = "", prompt = "" }) => runAgent(agent, prompt),
+    fail: (error) => toolFailure(error, "The agent was stopped", "The agent failed"),
+  });
+}
+
+function repoTool(runRepo: RunRepo): CustomTool {
+  return delegateTool({
+    description: REPO_TOOL_DESCRIPTION,
+    schema: REPO_INPUT_SCHEMA,
+    keys: ["repo", "prompt"],
+    missing: "Pass repo and prompt.",
+    run: ({ repo = "", prompt = "" }) => runRepo(repo, prompt),
+    fail: (error) => toolFailure(error, "The repo chat was stopped", "The repo chat failed"),
+  });
+}
+
+function delegateTool(options: {
+  description: string;
+  schema: { [key: string]: Json };
+  keys: readonly string[];
+  missing: string;
+  run: (values: { [key: string]: string }) => Promise<string>;
+  fail: (error: unknown) => ToolError;
+}): CustomTool {
+  return {
+    description: options.description,
+    inputSchema: options.schema,
+    execute: async (args) => {
+      const values: { [key: string]: string } = {};
+      for (const key of options.keys) {
+        const value = typeof args[key] === "string" ? args[key].trim() : "";
+        if (value === "") return toolError(options.missing);
+        values[key] = value;
+      }
+      try {
+        return await options.run(values);
+      } catch (error) {
+        return options.fail(error);
+      }
+    },
+  };
+}
+
+function toolFailure(error: unknown, stopped: string, failed: string): ToolError {
+  if (error instanceof Cancelled) return toolError(stopped);
+  const message = error instanceof Error && error.message.trim() !== "" ? error.message : failed;
+  return toolError(message.slice(0, 400));
 }
 
 function toolError(text: string): ToolError {

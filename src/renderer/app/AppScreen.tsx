@@ -2,6 +2,7 @@ import { useEffect, useMemo, type Dispatch } from "react";
 import type { GithubProjectRef } from "../../shared/ipc.js";
 import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
+import { CustomAgents } from "../agents/CustomAgents.js";
 import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } from "../chat/fruits.js";
 import { NewChat } from "../chat/NewChat.js";
 import { SideThread } from "../chat/SideThread.js";
@@ -25,9 +26,10 @@ const BACK_LABEL: Record<PaneKey, string> = {
   clickupOpen: "Back to tasks",
   githubPrsOpen: "Back to pull requests",
   githubProjectsOpen: "Back to projects",
+  customAgentsOpen: "Back to agents",
 };
 
-const PANE_KEYS: readonly PaneKey[] = ["jiraOpen", "clickupOpen", "githubPrsOpen", "githubProjectsOpen"];
+const PANE_KEYS: readonly PaneKey[] = ["jiraOpen", "clickupOpen", "githubPrsOpen", "githubProjectsOpen", "customAgentsOpen"];
 
 type Props = {
   state: AppState;
@@ -149,6 +151,15 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       onImplement={(text) => dispatch({ type: "implement-ticket", text })}
     />
   );
+  const customAgentsPane = (
+    <CustomAgents
+      onBack={() => dispatch({ type: "close-custom-agents" })}
+      onChanged={() => void session.refreshRepos()}
+      onStart={chat.startCustomAgent}
+      onOpenChat={chat.reopenAgentChat}
+      onDeleteChat={chat.deleteAgentChat}
+    />
+  );
   const openPane = PANE_KEYS.find((key) => state[key]);
   const sidePane = (() => {
     switch (screen) {
@@ -160,6 +171,8 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
         return githubPrsPane;
       case "githubProjects":
         return githubProjectsPane;
+      case "customAgents":
+        return customAgentsPane;
       default:
         return null;
     }
@@ -262,6 +275,9 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             onClickup={() => dispatch({ type: "open-clickup" })}
             onGithubPrs={() => dispatch({ type: "open-github-prs" })}
             onGithubProjects={() => dispatch({ type: "open-github-projects" })}
+            customAgentsActive={state.customAgentsOpen}
+            onCustomAgents={() => dispatch({ type: "open-custom-agents" })}
+            onCloseAgentChat={(name) => void chat.closeAgentChat(name)}
             onRemove={(name) => {
               const row = state.repos.find((item) => item.name === name);
               if (row?.worktree) void chat.removeWorktree(name);

@@ -10,9 +10,10 @@ The window never sees the SDK, the API key, or a tool callback. `chat-session.ts
 | `src/main/chat/session-manager.ts` | One session per repo. Bridges the question callback into the session |
 | `src/main/chat/chat-session.ts` | `ensure`, then `beginSend`. Owns the pending question |
 | `src/main/chat/agent-service.ts` | `Agent.create`, `Agent.resume`, `send`, cancel, dispose, the side agent |
-| `src/main/chat/custom-tools.ts` | The tool map: `ask_user_question`, `run_review`, `run_architect` |
+| `src/main/chat/custom-tools.ts` | The tool map: `ask_user_question`, `run_review`, `run_architect`, and, when a callback is passed, `run_repo` and `ask_agent` |
 | `src/main/chat/stream.ts` | SDK messages become `delta`, `tool`, `usage`, `done`, and `error` |
 | `src/main/chat/prompt.ts` | The lines prepended to each send, including when to call a tool |
+| `src/main/chat/agent-prompt.ts` | The text put in front of each message of an agent chat |
 | `src/main/chat/tool-summary.ts` | The one-line detail on a tool row, taken from the call's arguments |
 | `src/main/chat/agent-errors.ts` | `Cancelled` and `AgentCallError` |
 
@@ -159,3 +160,17 @@ If a `tools` allowlist is ever set on the chat agent, it must include `"mcp"`. W
 - Keep secrets out of tool results, logs, and the prompt.
 - One pending question at a time, and one side agent at a time. A second call fails with an error result or `AgentCallError`.
 - The side agent's transcript is temporary. The tool's return string is the part the chat keeps.
+
+## Custom agents
+
+An agent chat uses the same local SDK agent as a normal chat, with `cwd` set to the workspace folder. Mango does not use the SDK `systemPrompt` option. Instead `buildAgentPrompt` puts the agent's role, prompt, and skill list in front of each message. The skill list names each SKILL.md file by absolute path; the agent reads a file when it needs it. Private skills are files in the app data folder, so the agent must be able to read absolute paths there (see D-26).
+
+The prompt is built on every send. Editing an agent changes the next message of every open chat. A deleted agent makes `send` fail with `not_found` before anything is written.
+
+Each agent has a notes file, `agent-memory/<agentId>.md` in the app data folder. `buildAgentPrompt` adds its absolute path and three rules: read it first, add short notes for later chats when you finish, and never write secrets in it. The file is created empty on every send when it is missing, so the first read does not fail. The prompt carries only the path, not the notes, so a long memory does not grow the prompt. All chats of one agent share the file, and the last write wins. Like private skills, the file is outside the workspace, so it depends on the same open question: the Cursor agent must be able to read and write an absolute path in the app data folder (see D-26).
+
+A closed chat is not a different kind of chat. It is a chat record with `archived: true`. Opening it clears the flag, and the next message resumes the same chat file the way a restart does.
+
+A custom agent chat has one more tool, `run_repo`. A normal chat does not. The tool takes a repo folder name and a message. The main process checks the name against `listRepos` of the workspace folder, then uses the same `send` as New chat. The tool waits until that run settles and returns the reply, clipped at 20 000 characters. The full reply stays in the repo chat. The repo agent runs with that repo as its working folder and with the normal chat prompt, not the custom agent's prompt. `ask_user`, `run_review`, and `run_architect` are unchanged.
+
+Every chat, repo chats included, has one more tool, `ask_agent`. It takes the name of a custom agent and a message. The main process opens a new chat of that agent in the workspace folder, the same as pressing Start, and sends the message with a first line that says who is asking. The tool waits until that run settles and returns the reply, clipped at 20 000 characters. The new chat keeps running as a normal chat: the row stays in the left menu after the call, and the user closes it when they are done. Mango does not close it. The main process remembers which chat is waiting on which, refuses a call to an agent that is already waiting on the chain, and refuses a chain longer than four chats. The window learns about the new row from the `chat.opened` event.

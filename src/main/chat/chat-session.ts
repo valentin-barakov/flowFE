@@ -22,7 +22,7 @@ import {
   type Question,
 } from "../../shared/questions.js";
 import { AgentCallError, Cancelled, debugContext, type AgentService, type AgentStreamEvent, type SideUpdate } from "./agent-service.js";
-import { buildPrompt, selectSeed } from "./prompt.js";
+import { buildPrompt, selectSeed, type SeedMessage } from "./prompt.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
 import type { ChatFile, SettingsStore } from "../store/settings-store.js";
 
@@ -48,6 +48,13 @@ type Pending = {
   reject: (error: QuestionRejected) => void;
 };
 
+export type RunSettlement = {
+  status: "done" | "stopped" | "error";
+  text: string;
+  /** Set when status is "error": the message settle already reported. */
+  message?: string;
+};
+
 type RunRecord = {
   id: string;
   agentMessageId: string;
@@ -63,6 +70,26 @@ type RunRecord = {
   persisted: number | null;
   /** Last percent sent to the glass, so token chunks only repaint when it changes. */
   shownPercent: number;
+  outcome?: RunSettlement;
+};
+
+export type AgentBinding = {
+  /** The `agc_` id. It names the chat file. */
+  chatId: string;
+  /** Builds the full prompt. Throws SessionError("not_found") when the agent was deleted. */
+  prompt(text: string, seed: readonly SeedMessage[] | null): string;
+  /** The agent's own model id, or null for "use the global model". Throws SessionError("not_found") when the agent was deleted. */
+  model(): string | null;
+};
+
+export type RepoSessionOptions = {
+  repoName: string;
+  repoPath: string;
+  store: SettingsStore;
+  agents: AgentService;
+  files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
+  emit: (event: FlowEvent) => void;
+  agent?: AgentBinding;
 };
 
 /** `FlowEvent` already requires `repo`. Call sites build the rest; the session wrapper sets it. */
@@ -82,17 +109,16 @@ export type RepoSession = {
   state(): { state: ChatStateName; runId?: string; instructionsPending: boolean; pendingQuestion?: PendingQuestion };
   dispose(): Promise<void>;
   shutdown(): Promise<void>;
+  whenSettled(runId: string): Promise<RunSettlement>;
 };
 
-export function createRepoSession(options: {
-  repoName: string;
-  repoPath: string;
-  store: SettingsStore;
-  agents: AgentService;
-  files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
-  emit: (event: FlowEvent) => void;
-}): RepoSession {
+export function createRepoSession(options: RepoSessionOptions): RepoSession {
   const { repoName, repoPath, store, agents, files } = options;
+  const chatId = options.agent?.chatId;
+  const readChat = (): ChatFile => store.readChat(repoPath, chatId);
+  const writeChat = (chat: ChatFile): void => {
+    store.writeChat(repoPath, chat, chatId);
+  };
   const emit = (event: EventWithoutRepo): void => {
     options.emit({ ...event, repo: repoName } as FlowEvent);
   };
@@ -102,6 +128,7 @@ export function createRepoSession(options: {
   let sideOffsets = new Map<string, number>();
   let sideRunId: string | null = null;
   let pending: Pending | null = null;
+  const waiters = new Map<string, (result: RunSettlement) => void>();
   let generation = 0;
   let shuttingDown = false;
 
@@ -121,7 +148,7 @@ export function createRepoSession(options: {
     closePending();
     await agents.dispose();
     try {
-      store.writeChat(repoPath, { agentId: null, messages: [], contextTokens: null });
+      writeChat({ agentId: null, messages: [], contextTokens: null });
     } catch (error) {
       throw new SessionError("io_error", errorText(error), false);
     }
@@ -130,7 +157,7 @@ export function createRepoSession(options: {
   }
 
   function history(): { messages: Message[]; contextTokens: number | null } {
-    const chat = store.readChat(repoPath);
+    const chat = readChat();
     return { messages: chat.messages, contextTokens: chat.contextTokens };
   }
 
@@ -171,14 +198,17 @@ export function createRepoSession(options: {
     }
 
     agents.prepare();
-    const prior = store.readChat(repoPath);
+    const prior = readChat();
     const seed = selectSeed(prior.messages);
     const seenInstructions = files.seenDirty(repoPath);
     const fresh = seenInstructions !== 0;
     const now = new Date().toISOString();
     const userMessage: Message = { id: randomUUID(), role: "user", text, at: now };
     const agentMessage: Message = { id: randomUUID(), role: "agent", text: "", at: now, status: "interrupted" };
-    store.writeChat(repoPath, keepChat(prior, { messages: [...prior.messages, userMessage, agentMessage] }));
+    // prompt() throws when the agent was deleted. Call it before the chat file is written so a failed send leaves the file as it was.
+    // The text sent below is built again after ensure, because the seed depends on `restored`.
+    if (options.agent) options.agent.prompt(text, fresh ? seed : null);
+    writeChat(keepChat(prior, { messages: [...prior.messages, userMessage, agentMessage] }));
 
     const nextGeneration = ++generation;
     run = {
@@ -198,9 +228,10 @@ export function createRepoSession(options: {
 
     const ids = { runId: run.id, userMessageId: userMessage.id, agentMessageId: agentMessage.id };
     try {
+      const modelId = await resolveModel(key, current.model);
       const ensured = await agents.ensure({
         apiKey: key,
-        modelId: current.model,
+        modelId,
         cwd: repoPath,
         agentId: fresh ? null : prior.agentId,
         fresh,
@@ -208,14 +239,15 @@ export function createRepoSession(options: {
       });
       if (isStale(nextGeneration)) return { ...ids, restored: false };
       if (ensured.agentId !== prior.agentId) {
-        const latest = store.readChat(repoPath);
-        store.writeChat(repoPath, keepChat(latest, { agentId: ensured.agentId }));
+        const latest = readChat();
+        writeChat(keepChat(latest, { agentId: ensured.agentId }));
       }
       if (fresh) files.clearDirty(repoPath, seenInstructions);
-      const prompt = buildPrompt(text, fresh || ensured.restored ? seed : null);
+      const seedMessages = fresh || ensured.restored ? seed : null;
+      const prompt = options.agent ? options.agent.prompt(text, seedMessages) : buildPrompt(text, seedMessages);
       await agents.beginSend({
         apiKey: key,
-        modelId: current.model,
+        modelId,
         mode: current.mode,
         prompt,
         onEvent: (event) => handleStream(nextGeneration, event),
@@ -231,6 +263,19 @@ export function createRepoSession(options: {
       const failure = asSessionError(error);
       settle(nextGeneration, "error", failure);
       throw failure;
+    }
+  }
+
+  async function resolveModel(apiKey: string, globalModel: string): Promise<string> {
+    const wanted = options.agent?.model() ?? null;
+    if (wanted === null || wanted === globalModel) return globalModel;
+    // listModels caches the catalog on this chat's agent service, so only the first send lists models.
+    try {
+      const listed = await agents.listModels(apiKey);
+      return listed.some((item) => item.id === wanted) ? wanted : globalModel;
+    } catch {
+      // The lookup failed (offline, bad key). The send itself reports a real auth error.
+      return globalModel;
     }
   }
 
@@ -268,8 +313,8 @@ export function createRepoSession(options: {
       offset,
     };
     try {
-      const chat = store.readChat(repoPath);
-      store.writeChat(repoPath, keepChat(chat, { messages: insertBefore(chat.messages, currentRun.agentMessageId, message) }));
+      const chat = readChat();
+      writeChat(keepChat(chat, { messages: insertBefore(chat.messages, currentRun.agentMessageId, message) }));
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error("The question could not be saved"));
     }
@@ -317,13 +362,13 @@ export function createRepoSession(options: {
   ): void {
     if (run === null) throw new SessionError("not_found", "That question is closed", false);
     if (!repoGone()) {
-      const chat = store.readChat(repoPath);
+      const chat = readChat();
       const messages = chat.messages.map((message): Message => {
         if (message.role !== "question" || message.questionId !== current.questionId) return message;
         return patch(message);
       });
       try {
-        store.writeChat(repoPath, keepChat(chat, { messages }));
+        writeChat(keepChat(chat, { messages }));
       } catch (error) {
         throw new SessionError("io_error", errorText(error), false);
       }
@@ -461,7 +506,7 @@ export function createRepoSession(options: {
   function persistTool(current: number, event: Extract<AgentStreamEvent, { type: "tool" }>, offset: number): void {
     if (run === null || run.generation !== current) return;
     const agentMessageId = run.agentMessageId;
-    const chat = store.readChat(repoPath);
+    const chat = readChat();
     const status: "ok" | "error" = event.status === "error" ? "error" : "ok";
     const saved = {
       name: event.name,
@@ -492,7 +537,7 @@ export function createRepoSession(options: {
           at: new Date().toISOString(),
           ...saved,
         });
-    store.writeChat(repoPath, keepChat(chat, { messages }));
+    writeChat(keepChat(chat, { messages }));
   }
 
   function publishContext(current: number, persist: boolean): void {
@@ -514,8 +559,8 @@ export function createRepoSession(options: {
   function saveContext(current: number, inputTokens: number | null): void {
     if (run === null || run.generation !== current || run.settled) return;
     if (repoGone()) return;
-    const chat = store.readChat(repoPath);
-    store.writeChat(repoPath, keepChat(chat, { contextTokens: inputTokens }));
+    const chat = readChat();
+    writeChat(keepChat(chat, { contextTokens: inputTokens }));
     emit({ type: "chat.context", runId: run.id, inputTokens });
   }
 
@@ -524,7 +569,7 @@ export function createRepoSession(options: {
     run.settled = true;
     const currentRun = run;
     if (!repoGone()) {
-      const chat = store.readChat(repoPath);
+      const chat = readChat();
       const messages = chat.messages.map((message): Message => {
         if (message.id !== currentRun.agentMessageId || message.role !== "agent") return message;
         const status = kind === "end" ? "done" : kind === "stopped" ? "stopped" : "error";
@@ -533,7 +578,7 @@ export function createRepoSession(options: {
       // A stopped or failed reply never gets a usage report. Keep the live estimate so the history reload does not refill the glass.
       const estimate = meterTokens(currentRun.meter);
       const keepEstimate = estimate !== null && estimate !== currentRun.persisted;
-      store.writeChat(repoPath, keepChat(chat, keepEstimate ? { messages, contextTokens: estimate } : { messages }));
+      writeChat(keepChat(chat, keepEstimate ? { messages, contextTokens: estimate } : { messages }));
       if (keepEstimate) currentRun.persisted = estimate;
     }
     if (kind === "error" && failure) {
@@ -553,6 +598,13 @@ export function createRepoSession(options: {
         stopReason: kind === "stopped" ? "stopped" : "end",
       });
     }
+    const outcome: RunSettlement = {
+      status: kind === "end" ? "done" : kind,
+      text: currentRun.text,
+      ...(failure !== undefined ? { message: failure.message } : {}),
+    };
+    currentRun.outcome = outcome;
+    finishWait(currentRun.id, outcome);
     state = store.view().setupComplete ? "ready" : "needsSetup";
     emitState();
   }
@@ -573,10 +625,27 @@ export function createRepoSession(options: {
     }
   }
 
+  function finishWait(runId: string, result: RunSettlement): void {
+    const waiter = waiters.get(runId);
+    if (waiter === undefined) return;
+    waiters.delete(runId);
+    waiter(result);
+  }
+
+  function whenSettled(runId: string): Promise<RunSettlement> {
+    if (run !== null && run.id === runId && run.outcome !== undefined) return Promise.resolve(run.outcome);
+    return new Promise((resolve) => {
+      waiters.set(runId, resolve);
+    });
+  }
+
   async function dispose(): Promise<void> {
     if (run && !run.settled) {
       run.abandoned = true;
       run.settled = true;
+      const outcome: RunSettlement = { status: "stopped", text: run.text };
+      run.outcome = outcome;
+      finishWait(run.id, outcome);
     }
     closePending();
     await agents.dispose();
@@ -601,6 +670,7 @@ export function createRepoSession(options: {
     state: stateValue,
     dispose,
     shutdown,
+    whenSettled,
   };
 }
 

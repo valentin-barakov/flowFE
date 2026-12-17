@@ -12,7 +12,7 @@ import {
 import type { AgentMode, SideRole } from "../../shared/ipc.js";
 import type { AskUser } from "../../shared/questions.js";
 import { AgentCallError, Cancelled } from "./agent-errors.js";
-import { customTools, SONNET_MODEL } from "./custom-tools.js";
+import { customTools, SONNET_MODEL, type Delegates } from "./custom-tools.js";
 import { consume, contextUpdate, translate, type AgentStreamEvent } from "./stream.js";
 import { taskActivity } from "./tool-summary.js";
 
@@ -49,7 +49,7 @@ export type AgentService = {
   dispose(): Promise<void>;
 };
 
-export function createAgentService(hooks: { ask: AskUser }): AgentService {
+export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentService {
   let holder: { agent: { agentId: string; send: SendFn; [Symbol.asyncDispose](): Promise<void> }; cwd: string } | null = null;
   let activeRun: Run | null = null;
   let sideContext: { apiKey: string; cwd: string; onSide: ((event: SideUpdate) => void) | null } | null = null;
@@ -57,6 +57,7 @@ export function createAgentService(hooks: { ask: AskUser }): AgentService {
   let sideRun: Run | null = null;
   let cancelRequested = false;
   let epoch = 0;
+  const { ask, ...delegates } = hooks;
 
   function prepare(): void {
     cancelRequested = false;
@@ -98,7 +99,7 @@ export function createAgentService(hooks: { ask: AskUser }): AgentService {
     if (holder) await disposeHolder();
     if (cancelRequested || seen !== epoch) throw new Cancelled();
 
-    const options = await agentOptions(input, hooks.ask, selectionFor, runSideAgent);
+    const options = await agentOptions(input, ask, selectionFor, runSideAgent, delegates);
     if (!input.fresh && input.agentId !== null) {
       try {
         const agent = await resumeWithTimeout(input.agentId, options, RESUME_TIMEOUT_MS);
@@ -142,7 +143,7 @@ export function createAgentService(hooks: { ask: AskUser }): AgentService {
       run = await current.agent.send(input.prompt, {
         model: await selectionFor(input.apiKey, input.modelId),
         mode: input.mode,
-        local: { customTools: customTools(hooks.ask, runSideAgent) },
+        local: { customTools: customTools(ask, runSideAgent, delegates) },
         // The run stream drops nested task updates. onDelta is how the card learns what the subagent is doing.
         onDelta: ({ update }) => {
           const usage = contextUpdate(update);
@@ -350,13 +351,14 @@ async function agentOptions(
   ask: AskUser,
   selectionFor: (apiKey: string, modelId: string) => Promise<ModelSelection>,
   runSide: (role: SideRole, prompt: string) => Promise<string>,
+  delegates: Delegates,
 ): Promise<AgentOptions> {
   const settingSources: Array<"project" | "user"> = ["project", "user"];
   return {
     apiKey: input.apiKey,
     model: await selectionFor(input.apiKey, input.modelId),
     mode: input.mode,
-    local: { cwd: input.cwd, settingSources, customTools: customTools(ask, runSide) },
+    local: { cwd: input.cwd, settingSources, customTools: customTools(ask, runSide, delegates) },
   };
 }
 

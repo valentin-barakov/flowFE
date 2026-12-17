@@ -118,6 +118,10 @@ export function useSession(options: {
   }, [screen]);
 
   function dispatchEvent(event: FlowEvent): void {
+    if (event.type === "chat.opened") {
+      void refreshRepos();
+      return;
+    }
     dispatch({ type: "event", event });
     if (event.type !== "chat.done" && event.type !== "chat.error") return;
     const token = loadTokens.current.get(event.repo);

@@ -71,12 +71,14 @@ export type AppState = {
   instructionsOpen: boolean;
   /** The Jira ticket list replaces the main pane. `view` and `instructionsOpen` stay as they were. */
   jiraOpen: boolean;
-  /** The ClickUp task list replaces the main pane like jiraOpen. At most one of the four panes is open. */
+  /** The ClickUp task list replaces the main pane like jiraOpen. At most one of these panes is open. */
   clickupOpen: boolean;
-  /** The GitHub Pull requests pane replaces the main pane like jiraOpen. At most one of the four panes is open. */
+  /** The GitHub Pull requests pane replaces the main pane like jiraOpen. At most one of these panes is open. */
   githubPrsOpen: boolean;
-  /** The GitHub Projects pane replaces the main pane like jiraOpen. At most one of the four panes is open. */
+  /** The GitHub Projects pane replaces the main pane like jiraOpen. At most one of these panes is open. */
   githubProjectsOpen: boolean;
+  /** The Agents screen replaces the main pane like jiraOpen. At most one of these panes is open. */
+  customAgentsOpen: boolean;
   view: View;
   repos: RepoListItem[];
   chats: Record<string, ChatSlice>;
@@ -130,13 +132,25 @@ export function reviewPhase(
   return null;
 }
 
-export type PaneKey = "jiraOpen" | "clickupOpen" | "githubPrsOpen" | "githubProjectsOpen";
+export type PaneKey = "jiraOpen" | "clickupOpen" | "githubPrsOpen" | "githubProjectsOpen" | "customAgentsOpen";
 
-const NO_PANE = { jiraOpen: false, clickupOpen: false, githubPrsOpen: false, githubProjectsOpen: false } as const;
+const NO_PANE = {
+  jiraOpen: false,
+  clickupOpen: false,
+  githubPrsOpen: false,
+  githubProjectsOpen: false,
+  customAgentsOpen: false,
+} as const;
 
-/** True while the Jira list, the ClickUp list, or a GitHub pane covers the chat, New chat, or Rules. */
+/** True while the Jira list, the ClickUp list, a GitHub pane, or Agents covers the chat, New chat, or Rules. */
 export function paneOpen(state: AppState): boolean {
-  return state.jiraOpen || state.clickupOpen || state.githubPrsOpen || state.githubProjectsOpen;
+  return (
+    state.jiraOpen ||
+    state.clickupOpen ||
+    state.githubPrsOpen ||
+    state.githubProjectsOpen ||
+    state.customAgentsOpen
+  );
 }
 
 /** Closes one pane. The chat underneath, if any, is no longer unseen. */
@@ -166,6 +180,8 @@ export type SidebarRow = {
   name: string;
   label: string;
   worktree: boolean;
+  /** True for a chat of a custom agent. Those rows stay in the menu with no history, like a worktree. */
+  agent: boolean;
   status: "idle" | "running" | "waiting" | "error";
   unseen: boolean;
   active: boolean;
@@ -182,8 +198,9 @@ export function sidebarRows(state: AppState): SidebarRow[] {
     const watchingHere = state.watchingRepo === row.name;
     const active = current && !paneOpen(state) && !watchingHere;
     const keepParent = !row.worktree && parents.has(row.name);
+    const pinned = row.worktree || row.agent === true;
     if (
-      !row.worktree &&
+      !pinned &&
       !keepParent &&
       watch === undefined &&
       !current &&
@@ -201,6 +218,7 @@ export function sidebarRows(state: AppState): SidebarRow[] {
       name: row.name,
       label: row.label,
       worktree: row.worktree,
+      agent: row.agent === true,
       status,
       unseen: slice?.unseen === true,
       active,
@@ -214,11 +232,14 @@ export function sidebarRows(state: AppState): SidebarRow[] {
 }
 
 export function sidebarVisible(state: AppState): boolean {
+  if (state.repos.some((row) => row.worktree || row.agent === true)) return true;
   if (state.repos.length > 1) return true;
   return Object.keys(state.sides).length > 0;
 }
 
 export function shouldLeaveAfterReset(state: AppState, repo: string): boolean {
+  const row = state.repos.find((item) => item.name === repo);
+  if (row?.agent === true) return false;
   return state.repos.length > 1 && state.view.kind === "repo" && state.view.repo === repo;
 }
 
@@ -294,6 +315,8 @@ export type Action =
   | { type: "close-github-prs" }
   | { type: "open-github-projects" }
   | { type: "close-github-projects" }
+  | { type: "open-custom-agents" }
+  | { type: "close-custom-agents" }
   | { type: "open-home" }
   | { type: "open-repo"; repo: string }
   | { type: "watch-side"; repo: string }
@@ -344,6 +367,7 @@ export const initialState: AppState = {
   clickupOpen: false,
   githubPrsOpen: false,
   githubProjectsOpen: false,
+  customAgentsOpen: false,
   view: { kind: "home" },
   repos: [],
   chats: {},
@@ -438,6 +462,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, ...NO_PANE, githubProjectsOpen: true, watchingRepo: null };
     case "close-github-projects":
       return closePane(state, "githubProjectsOpen");
+    case "open-custom-agents":
+      return { ...state, ...NO_PANE, customAgentsOpen: true, watchingRepo: null };
+    case "close-custom-agents":
+      return closePane(state, "customAgentsOpen");
     case "open-home":
       return {
         ...state,
@@ -637,7 +665,7 @@ export function reducer(state: AppState, action: Action): AppState {
   }
 }
 
-export type Screen = "loading" | "setup" | "jira" | "clickup" | "githubPrs" | "githubProjects" | "instructions" | "home" | "chat";
+export type Screen = "loading" | "setup" | "jira" | "clickup" | "githubPrs" | "githubProjects" | "customAgents" | "instructions" | "home" | "chat";
 
 export function screenOf(state: AppState): Screen {
   if (!state.booted || state.settings === null) return "loading";
@@ -646,6 +674,7 @@ export function screenOf(state: AppState): Screen {
   if (state.clickupOpen) return "clickup";
   if (state.githubPrsOpen) return "githubPrs";
   if (state.githubProjectsOpen) return "githubProjects";
+  if (state.customAgentsOpen) return "customAgents";
   if (state.instructionsOpen && state.view.kind === "repo") return "instructions";
   if (state.view.kind === "home") return "home";
   return "chat";
@@ -680,7 +709,8 @@ export function toItems(messages: readonly Message[], openQuestionId: string | n
 }
 
 type SideEvent = Extract<FlowEvent, { type: "side.started" | "side.delta" | "side.tool" | "side.ended" }>;
-type ChatStreamEvent = Exclude<FlowEvent, SideEvent>;
+type OpenedEvent = Extract<FlowEvent, { type: "chat.opened" }>;
+type ChatStreamEvent = Exclude<FlowEvent, SideEvent | OpenedEvent>;
 
 function toolItem(event: Extract<FlowEvent, { type: "chat.tool" | "side.tool" }>): Extract<Item, { role: "tool" }> {
   return {
@@ -774,6 +804,7 @@ function applyEvent(state: ChatSlice, event: ChatStreamEvent): ChatSlice {
 }
 
 function routeEvent(state: AppState, event: FlowEvent): AppState {
+  if (event.type === "chat.opened") return state; // use-session reloads the list, see Step 10
   if (
     event.type === "side.started" ||
     event.type === "side.delta" ||
@@ -1062,7 +1093,7 @@ function loadedSlice(
 }
 
 export function workspaceRepos(repos: readonly RepoListItem[]): RepoListItem[] {
-  return repos.filter((row) => !row.worktree);
+  return repos.filter((row) => !row.worktree && row.agent !== true);
 }
 
 function viewForRepos(repos: readonly RepoListItem[]): View {

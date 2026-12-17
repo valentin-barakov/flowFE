@@ -31,15 +31,20 @@ export function selectSeed(messages: readonly Message[]): SeedMessage[] {
   return text.slice(-SEED_LIMIT);
 }
 
+/** The earlier conversation, as the "Earlier conversation, text only" block. Empty when there is none. */
+export function seedLines(seed: readonly SeedMessage[] | null): string[] {
+  if (seed === null || seed.length === 0) return [];
+  const lines = ["Earlier conversation, text only. Continue from it."];
+  for (const message of seed) {
+    const who = message.role === "user" ? "User" : "Agent";
+    lines.push(`${who}: ${clip(message.text, SEED_CLIP)}`);
+  }
+  return lines;
+}
+
 export function buildPrompt(userText: string, seed: readonly SeedMessage[] | null): string {
   const parts = [PROJECT_WINS, ASK_USER, IMPLEMENT_PLAN, PR_REVIEW, SIDE_AGENT];
-  if (seed !== null && seed.length > 0) {
-    parts.push("Earlier conversation, text only. Continue from it.");
-    for (const message of seed) {
-      const who = message.role === "user" ? "User" : "Agent";
-      parts.push(`${who}: ${clip(message.text, SEED_CLIP)}`);
-    }
-  }
+  parts.push(...seedLines(seed));
   parts.push(userText);
   return parts.join("\n\n");
 }

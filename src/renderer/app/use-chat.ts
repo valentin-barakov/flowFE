@@ -1,5 +1,5 @@
 // Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
-import { type Dispatch } from "react";
+import type { Dispatch } from "react";
 import {
   BUSY_CAP_MESSAGE,
   MAX_BUSY_REPOS,
@@ -172,9 +172,12 @@ export function useChat(options: {
     return null;
   }
 
-  async function removeWorktree(repo: string): Promise<void> {
+  async function leaveRow(
+    repo: string,
+    channel: "flow:worktree.remove" | "flow:customAgents.closeChat",
+  ): Promise<void> {
     setPending(true);
-    const result = await window.flow.invoke("flow:worktree.remove", { repo });
+    const result = await window.flow.invoke(channel, { repo });
     if (!result.ok) {
       setPending(false);
       dispatch({ type: "banner", repo, banner: bannerFrom(result.error) });
@@ -185,9 +188,40 @@ export function useChat(options: {
     if (listed.ok) dispatch({ type: "repos", repos: listed.value.repos });
     const viewing = stateRef.current.view.kind === "repo" && stateRef.current.view.repo === repo;
     if (!viewing) return;
-    const opened = listed.ok ? listed.value.repos.filter((row) => !row.worktree) : [];
+    const opened = listed.ok ? workspaceRepos(listed.value.repos) : [];
     if (opened.length === 1 && opened[0] !== undefined) await session.openChat(opened[0].name);
     else dispatch({ type: "open-home" });
+  }
+
+  async function removeWorktree(repo: string): Promise<void> {
+    await leaveRow(repo, "flow:worktree.remove");
+  }
+
+  async function startCustomAgent(id: string): Promise<string | null> {
+    const started = await window.flow.invoke("flow:customAgents.start", { id });
+    if (!started.ok) return started.error.message;
+    await session.refreshRepos();
+    dispatch({ type: "close-custom-agents" });
+    await session.openChat(started.value.name);
+    return null;
+  }
+
+  async function reopenAgentChat(name: string): Promise<string | null> {
+    const reopened = await window.flow.invoke("flow:customAgents.reopenChat", { repo: name });
+    if (!reopened.ok) return reopened.error.message;
+    await session.refreshRepos();
+    dispatch({ type: "close-custom-agents" });
+    await session.openChat(reopened.value.name);
+    return null;
+  }
+
+  async function deleteAgentChat(name: string): Promise<string | null> {
+    const deleted = await window.flow.invoke("flow:customAgents.deleteChat", { repo: name });
+    return deleted.ok ? null : deleted.error.message;
+  }
+
+  async function closeAgentChat(repo: string): Promise<void> {
+    await leaveRow(repo, "flow:customAgents.closeChat");
   }
 
   async function openInCursor(repo: string, target: "agent" | "editor"): Promise<void> {
@@ -234,6 +268,10 @@ export function useChat(options: {
     loadWorktreeBranches,
     addWorktree,
     removeWorktree,
+    startCustomAgent,
+    reopenAgentChat,
+    deleteAgentChat,
+    closeAgentChat,
     openInCursor,
     stop,
     retryFor,
