@@ -388,7 +388,7 @@ export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOp
                       <button
                         type="button"
                         className="ticket-chip gh-review-link"
-                        title={`Open pr-reviews/${pr.number}.md`}
+                        title={`Open pr-reviews/${pr.number}.md in the preview`}
                         onClick={() => void openReview(repo, pr.number)}
                       >
                         See review

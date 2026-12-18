@@ -510,7 +510,7 @@ test("a saved pr-reviews/<number>.md is marked on the card and opened", async ()
   const notes = path.join(tempDir(), "checkout", "pr-reviews", "5.md");
   mkdirSync(path.dirname(notes), { recursive: true });
   writeFileSync(notes, "# PR review — Add cache (#5)\n\n## Verdict\n\nNo\n");
-  const opened: string[] = [];
+  const opened: { repo: string; path: string }[] = [];
   const { service } = await repoService(() => ({ status: 200, body: PR_BODY }));
   service.selectRepos({ repos: ["octo/hello"] });
   const withNotes = createGithubService({
@@ -519,8 +519,9 @@ test("a saved pr-reviews/<number>.md is marked on the card and opened", async ()
     fetch: fakeFetch((call) => viewerOr(call, () => ({ status: 200, body: PR_BODY })), []),
     openExternal: async () => {},
     reviewFile: (_repo, number) => (number === 5 ? notes : number === 6 ? "/tmp/secret.txt" : null),
-    openPath: async (file) => {
-      opened.push(file);
+    localRepoName: (repo) => (repo === "octo/hello" ? "hello" : null),
+    openMarkdown: (repo, relativePath) => {
+      opened.push({ repo, path: relativePath });
     },
   });
   await withNotes.saveRepoToken({ token: REPO_TOKEN });
@@ -533,10 +534,27 @@ test("a saved pr-reviews/<number>.md is marked on the card and opened", async ()
   assert.equal(result.prs[1]?.verdict, null);
 
   await withNotes.openReview({ repo: "octo/hello", number: 5 });
-  assert.deepEqual(opened, [notes]);
+  assert.deepEqual(opened, [{ repo: "hello", path: "pr-reviews/5.md" }]);
   await assert.rejects(() => withNotes.openReview({ repo: "octo/hello", number: 6 }), isError("not_found", false));
   await assert.rejects(() => withNotes.openReview({ repo: "octo/other", number: 5 }), isError("invalid_input"));
   await assert.rejects(() => service.openReview({ repo: "octo/hello", number: 5 }), isError("not_found", false));
+  assert.deepEqual(opened, [{ repo: "hello", path: "pr-reviews/5.md" }]);
+
+  const noCheckout = createGithubService({
+    userDataDir: tempDir(),
+    secrets: box,
+    fetch: fakeFetch((call) => viewerOr(call, () => ({ status: 200, body: PR_BODY })), []),
+    openExternal: async () => {},
+    reviewFile: () => notes,
+    localRepoName: () => null,
+    openMarkdown: (repo, relativePath) => {
+      opened.push({ repo, path: relativePath });
+    },
+  });
+  await noCheckout.saveRepoToken({ token: REPO_TOKEN });
+  noCheckout.selectRepos({ repos: ["octo/hello"] });
+  await assert.rejects(() => noCheckout.openReview({ repo: "octo/hello", number: 5 }), isError("not_found", false));
+  assert.deepEqual(opened, [{ repo: "hello", path: "pr-reviews/5.md" }]);
 });
 
 test("a card knows its workspace checkout, and whether the review file is saved yet", async () => {

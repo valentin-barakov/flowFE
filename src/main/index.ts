@@ -111,17 +111,16 @@ function start(): void {
     // Only https://github.com/settings/tokens/new?... (a fixed table) and
     // https://github.com/<owner>/<repo>/(pull|issues)/<n>, both built in github-service, reach this function.
     openExternal: (url) => shell.openExternal(url),
-    // reviewFile only returns <checkout>/pr-reviews/<number>.md. openPath receives that path.
+    // reviewFile only returns <checkout>/pr-reviews/<number>.md. The preview opens that relative path.
     reviewFile: (repo, number) => {
       const checkout = localRepoPath(repo, workspaceRepos());
       if (checkout === null) return null;
       return existingReviewFile(checkout, number);
     },
-    // Only the repo name (`.` or a child folder) leaves main. The window never gets a path.
+    // Only the repo name (`.` or a child folder) reaches the preview. The window never gets a path.
     localRepoName: (repo) => localRepoName(repo, workspaceRepos()),
-    openPath: async (file) => {
-      const error = await shell.openPath(file);
-      if (error !== "") throw new Error(error);
+    openMarkdown: (repo, relativePath) => {
+      host.openPreview(repo, relativePath);
     },
   });
   const models = createAgentService({

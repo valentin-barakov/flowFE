@@ -16,7 +16,7 @@ import {
   type GithubItemKind,
   type GithubTokenKind,
 } from "../../shared/github.js";
-import { isSavedReviewPath, readReviewVerdict } from "./pr-review-file.js";
+import { isSavedReviewPath, PR_REVIEW_DIR, readReviewVerdict } from "./pr-review-file.js";
 import type {
   GithubItem,
   GithubItemsResult,
@@ -73,7 +73,7 @@ export type GithubService = {
     cursor?: string | undefined;
   }): Promise<GithubItemsResult>;
   open(input: { repo: string; kind: GithubItemKind; number: number }): Promise<void>;
-  /** Opens pr-reviews/<number>.md for a picked repo when that file is in the local checkout. */
+  /** Opens pr-reviews/<number>.md in the markdown preview when that file is in the local checkout. */
   openReview(input: { repo: string; number: number }): Promise<void>;
   /** True when pr-reviews/<number>.md is a saved review in the local checkout. Reads the disk only, never GitHub. */
   reviewReady(input: { repo: string; number: number }): {
@@ -91,8 +91,11 @@ export type GithubOptions = {
   reviewFile?(repo: string, number: number): string | null;
   /** The workspace repo name whose origin is `repo`, or null when the workspace has no such checkout. */
   localRepoName?(repo: string): string | null;
-  /** Opens a path that reviewFile returned. */
-  openPath?(file: string): Promise<void>;
+  /**
+   * Opens the saved review in the markdown preview.
+   * `repo` is the workspace checkout name. `relativePath` is `pr-reviews/<number>.md`.
+   */
+  openMarkdown?(repo: string, relativePath: string): void;
   fetch?: typeof globalThis.fetch;
 };
 
@@ -339,11 +342,12 @@ export function createGithubService(options: GithubOptions): GithubService {
       throw new GithubError("invalid_input", "Pick that repository in Setup first.", false);
     }
     const file = options.reviewFile?.(input.repo, input.number) ?? null;
-    if (file === null || !savedReview(file, input.number) || options.openPath === undefined) {
+    const checkout = options.localRepoName?.(input.repo) ?? null;
+    if (file === null || checkout === null || !savedReview(file, input.number) || options.openMarkdown === undefined) {
       throw new GithubError("not_found", "No saved review for that pull request.", false);
     }
     try {
-      await options.openPath(file);
+      options.openMarkdown(checkout, `${PR_REVIEW_DIR}/${input.number}.md`);
     } catch {
       throw new GithubError("io_error", "Could not open the review.", true);
     }

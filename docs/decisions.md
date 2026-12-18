@@ -115,9 +115,9 @@ Two optional sections, each behind its own token, both classic personal access t
 
 ### D-18: A pull request card starts a review as an ordinary chat message (accepted)
 
-A card for a pull request the user has not approved has a **Review** button, shown only when the workspace has a checkout whose `origin` is that repo. The button sends `review pr https://github.com/<owner>/<repo>/pull/<n>` to that repo's one chat through the same path as the chat box (`flow:chat.send`), so the 7-agent cap, the busy message, Agent or Plan mode, events, and history all apply. The card shows a spinner while that repo's chat is running exactly that message, read from the chat slice, not from a second run record. `flow:github.reviewReady` reports whether `pr-reviews/<n>.md` is saved, from disk only, and the card shows **See review** when it is. The same read returns `verdict` from a `## Verdict` section at the top of that file, and the card shows **Yes** or **No**. `flow:github.prs` returns `checkout` (the workspace repo name) so the card can decide before the click.
+A card for a pull request the user has not approved has a **Review** button, shown only when the workspace has a checkout whose `origin` is that repo. The button sends `review pr https://github.com/<owner>/<repo>/pull/<n>` to that repo's one chat through the same path as the chat box (`flow:chat.send`), so the 7-agent cap, the busy message, Agent or Plan mode, events, and history all apply. The card shows a spinner while that repo's chat is running exactly that message, read from the chat slice, not from a second run record. `flow:github.reviewReady` reports whether `pr-reviews/<n>.md` is saved, from disk only, and the card shows **See review** when it is. The same read returns `verdict` from a `## Verdict` section at the top of that file, and the card shows **Yes** or **No**. `flow:github.prs` returns `checkout` (the workspace repo name) so the card can decide before the click. **See review** opens that file in the markdown preview (D-21). The window still sends `{ repo, number }`; main passes the checkout name and `pr-reviews/<n>.md` to the preview.
 **Reason:** Valentin, 2026-11-06. The review is the user's own `pr-review` skill, which already saves `pr-reviews/<n>.md`. Sending its trigger phrase as a chat message adds no run machinery, no GitHub write, and no new boundary, and a review is visible in the chat like any other run.
-**Rejected:** a new IPC command that starts a run (a second path past the busy and cap checks, for no gain); a separate agent or a second chat per repo (D-5); the card keeping its own run state from events (it would disagree with the sidebar after leaving the pane); polling GitHub or re-listing PRs to find the file (a token request every 2 seconds); showing the markdown in the card (the file opens in the system app, like **Review notes** did); a separate `flow:github.checkout` command (an extra round trip, and the card could not hide Review before the click).
+**Rejected:** a new IPC command that starts a run (a second path past the busy and cap checks, for no gain); a separate agent or a second chat per repo (D-5); the card keeping its own run state from events (it would disagree with the sidebar after leaving the pane); polling GitHub or re-listing PRs to find the file (a token request every 2 seconds); showing the markdown in the card (**See review** opens the markdown preview); a separate `flow:github.checkout` command (an extra round trip, and the card could not hide Review before the click).
 **Accepted trade-off:** a review waits while that repo's chat is busy, and a user who types the exact review message into that chat gets the same spinner. In Plan mode the agent cannot save the file, so the card shows no link and the pane says so.
 **Still open:** none. Q-8 is answered: the prompt names `~/.cursor/skills/pr-review/SKILL.md` (D-11).
 
@@ -184,7 +184,7 @@ A ClickUp control shows the tasks assigned to the user that are not done. The us
 - Memory: each agent has a notes file (`agent-memory/<agentId>.md`) shared by all its chats. Its path is in every prompt, and the Cursor agent reads and appends to it. It is guidance, not a guarantee, and the user can edit it.
 - Rejected: "continue from this chat" (copying or summarizing an old chat into a new one), automatic summaries, and a `remember` tool. They can be added later without changing the shapes above.
 - `run_repo` is a tool on custom agent chats only. It sends a message into one workspace repo's existing chat, the chat New chat uses for `@repo`, waits until that run finishes, and returns the reply. A normal repo chat does not get the tool. It does not start a second chat of that repo.
-- `ask_agent` is a tool on every chat. It opens a new chat of a custom agent, as Start does, sends a message into it, waits until that run finishes, and returns the reply. The chat is not closed when the call ends. The call is refused when the agent is already waiting on the call chain, and when the chain is four chats deep.
+- `ask_agent` is a tool on every chat except a builder (D-27). It opens a new chat of a custom agent, as Start does, sends a message into it, waits until that run finishes, and returns the reply. The chat is not closed when the call ends. The call is refused when the agent is already waiting on the call chain, and when the chain is four chats deep.
 
 Recorded by Step 2 on 2026-12-17 from `npm run spike:sources` (verbatim):
 
@@ -220,7 +220,7 @@ console.table: A. child repo sees the workspace skill = false; B0. control sees 
 
 ## Phase 0 spike checklist
 
-Rows marked reused were not run again. The gap script ran on 2026-11-05. Detail is in [phase0-spike.md](phase0-spike.md).
+Rows marked reused were not run again. The gap script ran on 2026-11-05. Raw output is `.spike/phase0-result.json`, written by `npm run spike` (`scripts/phase0-spike.ts`).
 
 | Check | Decides | State |
 |-------|---------|-------|
