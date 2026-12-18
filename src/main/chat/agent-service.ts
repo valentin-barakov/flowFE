@@ -12,7 +12,7 @@ import {
 import type { AgentMode, SideRole } from "../../shared/ipc.js";
 import type { AskUser } from "../../shared/questions.js";
 import { AgentCallError, Cancelled } from "./agent-errors.js";
-import { customTools, SONNET_MODEL, type Delegates } from "./custom-tools.js";
+import { customTools, SONNET_MODEL, sideCommandTools, type Delegates } from "./custom-tools.js";
 import { consume, contextUpdate, translate, type AgentStreamEvent } from "./stream.js";
 import { taskActivity } from "./tool-summary.js";
 
@@ -210,12 +210,17 @@ export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentSe
     if (ctx === null) throw new AgentCallError("agent_error", "The chat agent is not open", true);
     let agent: Awaited<ReturnType<typeof Agent.create>>;
     try {
+      const commands = sideCommandTools(delegates.runCommand, role);
       agent = await Agent.create({
         apiKey: ctx.apiKey,
         model: await selectionFor(ctx.apiKey, SONNET_MODEL),
         mode: "agent",
-        local: { cwd: ctx.cwd, settingSources: ["project", "user"] },
-        ...(role === "review" ? { tools: REVIEW_TOOLS } : { disallowedTools: NO_TASK }),
+        local: {
+          cwd: ctx.cwd,
+          settingSources: ["project", "user"],
+          ...(Object.keys(commands).length === 0 ? {} : { customTools: commands }),
+        },
+        ...(role === "review" ? { tools: REVIEW_TOOLS } : { disallowedTools: ARCHITECT_DENIED }),
       });
     } catch (error) {
       throw translate(error, ctx.apiKey);
@@ -299,8 +304,12 @@ export type SideUpdate =
   | Extract<AgentStreamEvent, { type: "tool" }>
   | { type: "ended"; reason: "end" | "stopped" | "error"; message?: string };
 
-const REVIEW_TOOLS: ToolName[] = ["read", "grep", "glob", "ls", "shell"];
-const NO_TASK: ToolName[] = ["task"];
+/** The reviewer reads and searches. "mcp" has to be listed, or its run_command tool is hidden. It has no built-in shell. */
+const REVIEW_TOOLS: ToolName[] = ["read", "grep", "glob", "ls", "mcp"];
+/** The architect may edit. It cannot launch a Task or use the built-in shell. */
+const ARCHITECT_DENIED: ToolName[] = ["shell", "task"];
+/** Every other chat loses the built-in shell. run_command is how it runs a command (D-28). */
+const NO_SHELL: ToolName[] = ["shell"];
 
 /** A catalog id stays `{ id }`. `<id>-<value>` is that model's variant, sent as the catalog id plus its parameters. */
 export function modelSelection(modelId: string, models: readonly ModelListItem[]): ModelSelection {
@@ -361,7 +370,7 @@ export async function agentOptions(
     apiKey: input.apiKey,
     model: await selectionFor(input.apiKey, input.modelId),
     mode: input.mode,
-    ...(delegates.propose === undefined ? {} : { disallowedTools: BUILDER_DENIED }),
+    disallowedTools: delegates.propose === undefined ? NO_SHELL : BUILDER_DENIED,
     local: { cwd: input.cwd, settingSources, customTools: customTools(ask, runSide, delegates) },
   };
 }

@@ -65,12 +65,12 @@ Messages are stored by Mango. On a failed or slow resume, create a new agent see
 
 ### D-11: Project skills come first; user skills are loaded, not edited (accepted)
 
-The app never writes `~/.cursor`. The agent is created with `settingSources: ["project", "user"]`, so the user layer is loaded. Each send starts with a line that a project instruction wins over a user one, and that a user skill applies when the project has no skill for that request, then a line that tells the agent to call `ask_user_question`, then a line that says implementing a plan follows the project skill and, when the project has none, `~/.cursor/skills/implement-plan/SKILL.md`, then a line that says reviewing a pull request follows the project skill and, when the project has none, `~/.cursor/skills/pr-review/SKILL.md`, then a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19). Those lines are part of the prompt `prompt.ts` builds. They are not written into `~/.cursor` or the project.
+The app never writes `~/.cursor`. The agent is created with `settingSources: ["project", "user"]`, so the user layer is loaded. Each send starts with a line that a project instruction wins over a user one, and that a user skill applies when the project has no skill for that request, then a line that tells the agent to call `ask_user_question`, then a line that says implementing a plan follows the project skill and, when the project has none, `~/.cursor/skills/implement-plan/SKILL.md`, then a line that says reviewing a pull request follows the project skill and, when the project has none, `~/.cursor/skills/pr-review/SKILL.md`, then a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19), then a line that says the built-in shell is not available and that commands run through `run_command` (D-28). Those lines are part of the prompt `prompt.ts` builds. They are not written into `~/.cursor` or the project.
 **Reason:** Valentin, 2026-11-14. Project skills come first, then his user skills. Editing `~/.cursor` would change his other Cursor projects. `implement-plan` is not auto-invoked (`disable-model-invocation`), so the prompt names the file as the fallback. A review of public-link-front #68 on 2026-11-06 received `review pr <url>` and did not open `pr-review`, so that file stays named the same way.
 **Rejected:** editing `~/.cursor` from the app; a user skill winning over a project skill for the same request.
 **Still open:** the Phase 0 log loaded 23 skills that were not in the temp folder. `settingSources: ["project"]` may not be a complete block. The prepended line is the override until that source is known.
 
-### D-12: No read-only mode in v1 (accepted)
+### D-12: No read-only mode in v1 (superseded by D-28)
 
 The agent can run shell and edit tools. This version has no toggle that removes them. The setup screen says the agent acts without asking first.
 **Reason:** Valentin, 2026-11-05.
@@ -78,7 +78,7 @@ The agent can run shell and edit tools. This version has no toggle that removes 
 
 ### D-13: Conversation mode is Agent or Plan (accepted)
 
-The workspace has one mode, `agent` or `plan`, stored in `settings.json`. A missing field reads as `agent`. Each send passes that mode to the SDK on `Agent.create` and on `agent.send`. Changing it does not create a new agent, and it is refused while any repo is busy, the same as changing the model. A finished `createPlan` tool is shown as a rendered plan card. The user switches back to Agent and sends another message to have the work implemented.
+The workspace has one mode, `agent` or `plan`, stored in `settings.json`. A missing field reads as `agent`. Each send passes that mode to the SDK on `Agent.create` and on `agent.send`. Changing it does not create a new agent, and it is refused while any repo is busy, the same as changing the model. A finished `createPlan` tool is shown as a rendered plan card. The user switches back to Agent and sends another message to have the work implemented. Plan stays a conversation mode, not a tool lock (D-28 does not change that).
 
 **Reason:** Valentin, 2026-11-06. `@cursor/sdk` 1.2.0 `AgentModeOption` is `"agent" | "plan"`.
 **Rejected:** Ask mode or a read-only tool lock (still D-12); a separate mode per repo; a Build button.
@@ -123,7 +123,7 @@ A card for a pull request the user has not approved has a **Review** button, sho
 
 ### D-19: The architect and the reviewer are separate agents (accepted)
 
-`run_architect` and `run_review` are custom tools on the chat agent. Each call creates a second local agent with `modelSelection("claude-sonnet-5-5")`, sends the prompt the chat agent passed, and returns that agent's text as the tool result. The second agent is not stored in `holder` and is disposed when the call ends. Stop cancels its run. The reviewer is limited to read, search, and shell. The architect may edit, and cannot launch a Task. While the call runs, its `delta` and `tool` events are sent to the window as `side.*` events. The left menu shows a temporary row under that repo, and opening it shows a read-only thread. The thread is discarded when the call ends. It is not a chat and it is not saved. One chat per repo (D-5) is unchanged.
+`run_architect` and `run_review` are custom tools on the chat agent. Each call creates a second local agent with `modelSelection("claude-sonnet-5-5")`, sends the prompt the chat agent passed, and returns that agent's text as the tool result. The second agent is not stored in `holder` and is disposed when the call ends. Stop cancels its run. The reviewer is limited to read and search. D-28 replaces its built-in shell with `run_command`. The architect may edit, and cannot launch a Task or use the built-in shell. While the call runs, its `delta` and `tool` events are sent to the window as `side.*` events. The left menu shows a temporary row under that repo, and opening it shows a read-only thread. The thread is discarded when the call ends. It is not a chat and it is not saved. One chat per repo (D-5) is unchanged.
 **Reason:** Valentin, 2026-11-06. A Task inside an SDK local agent is pinned to the parent model, so a Grok chat cannot start a Sonnet reviewer. A second `Agent.create` is its own parent, so the model sticks. The tool result is how the report gets back to the chat agent. Valentin, 2026-11-07: the catalog id is `claude-sonnet-5-5`. A review that sent `claude-sonnet-5-5-high` was rejected, and the closest listed model was `claude-sonnet-5-5`. Valentin, 2026-11-07: the side agent's own stream is shown in the left menu while it runs, and dropped when the call ends.
 **Rejected:** a Task with `model: claude-sonnet-5-5-high` (the SDK never sends a subagent model catalog, and the harness rejects the slug); `AgentOptions.agents` (this local loop ignores the model pin and runs the child as the parent); a cloud agent (it clones a remote ref and does not see the local diff).
 **Still open:** a live Sonnet review has not been measured.
@@ -203,6 +203,23 @@ console.table: A. child repo sees the workspace skill = false; B0. control sees 
 - Custom agents are told to use only the skills they were given.
 - Spike results (2026-12-17): workspace `.cursor` loaded from a child repo: no. `settingSources: []` hides skills and keeps custom tools: no. Step 22 was built, so a repo prompt lists the workspace folder's skills and rules. Step 21 was skipped.
 
+### D-28: Shell commands go through run_command, with approval (accepted)
+
+Supersedes D-12.
+
+- The SDK's `shell` tool is in `disallowedTools` for every chat, the reviewer, and the architect. Edits are unchanged and still run without asking.
+- `run_command` is a custom tool in `custom-tools.ts`. A command that parses as one simple command and is on the default list (`git status|diff|log|show|rev-parse`, `gh pr view|diff|checks|list`, `gh issue view|list`, `ls`, `pwd`, `rg`, with the flags that write files or run programs removed) runs at once. Anything else asks through the same question form `ask_user_question` uses: Allow once, Always allow, Deny. A typed note on a denial goes back to the agent.
+- A compound command (`; & | < > $( )`, a backtick, a newline, a wildcard) always asks, and Always allow is never offered for it. Always allow is also not offered for `sudo`, `rm`, `curl`, a shell, `env`, `xargs`, `find`, and similar commands.
+- Always allow saves the exact words for one repo path in `userData/command-rules.json`. The file is never read from a workspace. Setup has a button that forgets every saved command.
+- The reviewer and the architect get `run_command` in a stricter form: a command that is not listed or saved is refused with no card.
+- A command runs through `/bin/zsh -lic` in the repo folder with a short environment, a 120 second default timeout (600 at most), and output capped at 30 000 characters. Stop, a run error, a reset, a folder or key change, and quit kill the commands that chat started.
+- Every tool call and every command decision is written to `userData/audit/YYYY-MM-DD.jsonl` (30 days, mode `0600`, secrets hidden, no file contents or results). Setup has a button that opens the folder.
+- Limits, stated in Setup: an approved `npm test` runs whatever the project defines, and the built-in `read` tool reads any file. Project hooks and MCP servers loaded through `settingSources` can add their own tools. File edits are not gated. Plan mode is still a conversation mode (D-13).
+- Spike results (2026-12-18, `npm run spike:command`): G1 built-in shell unused with `run_command` present: build (G1a true, G1b true, G1c true). G2 a 180 second wait inside the tool: ok (the result returned). G3 a Task subagent keeps the shell: no (gate: keep Task; `task` was not denied). G4 reviewer-shaped agent: build (calls `run_command`, cannot write a file, no built-in shell). G5 `zsh -lc` finds node, gh, git: no, missing node; `zsh -lic` does (gate: use `-lic`). G6 stream name for a custom tool: `mcp`, with `args.toolName` `run_command` and `args.args.command` the command. Example: `{"name":"mcp","status":"running","args":{"providerIdentifier":"custom-user-tools","toolName":"run_command","args":{"command":"echo hello"}}}`.
+
+**Reason:** Valentin, 2026-12-18. The SDK has no approval callback in headless local mode (Mango spike S3), so Mango supplies the tool and owns the approval.
+**Rejected:** access levels (read-only, edit, full): a blunt switch with a large surface and no approval; the SDK sandbox (it confines, it does not ask); a `beforeShellExecution` hook (headless it cannot ask, and Mango would write hook files into the user's repos); a dedicated approval card in v1 (the question form is reused).
+
 ## Open questions
 
 | ID | Question | Answer | Owner |
@@ -210,7 +227,7 @@ console.table: A. child repo sees the workspace skill = false; B0. control sees 
 | Q-1 | One chat per folder, or several? | **Answered (Valentin, 2026-11-06):** one chat per repo inside a workspace folder. Several repos run at once. See D-5 | none |
 | Q-2 | Edit user-level rules and skills in `~/.cursor`? | **Answered (Valentin, 2026-11-14):** do not edit them. A project instruction wins over a user one, and a user skill applies when the project has none. See D-11 | none |
 | Q-3 | How many past messages to seed on a failed resume? | **Answered (Valentin, 2026-11-05):** the last 20 messages, text only. See D-7 | none |
-| Q-4 | A read-only mode (no shell or edit tools)? | **Answered (Valentin, 2026-11-05):** not in v1. See D-12 | none |
+| Q-4 | A read-only mode (no shell or edit tools)? | **Answered (Valentin, 2026-11-05):** not in v1. Superseded 2026-12-18: shell commands ask before they run. See D-28 | none |
 | Q-5 | Does `Agent.resume(agentId, options)` re-read the project's rules and skills? | **Answered (2026-11-05):** the reply kept the old rule ending after the file changed. Recreate the agent after an edit | none |
 | Q-6 | Does the SDK take the key as an option, or only from the environment? | **Answered (1.2.0 typings):** explicit `apiKey` option, always passed | none |
 | Q-7 | How does Mango sign in to Jira if localhost OAuth callbacks are rejected? | **Answered (Valentin, 2026-11-06):** an API token, email, and one site address. See D-16 | none |

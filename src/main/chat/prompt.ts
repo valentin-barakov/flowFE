@@ -20,6 +20,9 @@ export const PR_REVIEW =
 export const SIDE_AGENT =
   "When a skill tells you to run the architect or the reviewer on claude-sonnet-5-5-high, call run_architect or run_review with the filled prompt and wait. The tool result is that agent's report. Do not launch a Task for that role.";
 
+export const RUN_COMMAND =
+  "The built-in shell is not available. To run a command, call run_command with the command and a short why, and wait for its result. Prefer one simple command per call. If the user denies a command, do not run it another way. Ask what they want instead.";
+
 const SEED_LIMIT = 20;
 const SEED_CLIP = 8_000;
 
@@ -47,7 +50,7 @@ export function seedLines(seed: readonly SeedMessage[] | null): string[] {
 }
 
 export function buildPrompt(userText: string, seed: readonly SeedMessage[] | null, shared: readonly string[] = []): string {
-  const parts = [PROJECT_WINS, ASK_USER, IMPLEMENT_PLAN, PR_REVIEW, SIDE_AGENT];
+  const parts = [PROJECT_WINS, ASK_USER, IMPLEMENT_PLAN, PR_REVIEW, SIDE_AGENT, RUN_COMMAND];
   if (shared.length > 0) parts.push(shared.join("\n"));
   parts.push(...seedLines(seed));
   parts.push(userText);

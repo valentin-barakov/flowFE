@@ -22,6 +22,7 @@ export function useSetup(options: {
   const [clickupMessage, setClickupMessage] = useState<string | null>(null);
   const [github, setGithub] = useState<GithubStatus | null>(null);
   const [githubMessage, setGithubMessage] = useState<string | null>(null);
+  const [commandsMessage, setCommandsMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const chosen = theme ?? "system";
@@ -174,6 +175,16 @@ export function useSetup(options: {
     return true;
   }
 
+  async function commandsUpdate(run: () => Promise<Result<unknown>>): Promise<boolean> {
+    setCommandsMessage(null);
+    const result = await run();
+    if (!result.ok) {
+      setCommandsMessage(result.error.message);
+      return false;
+    }
+    return true;
+  }
+
   async function pickFolder(): Promise<void> {
     session.holdBoot();
     setPending(true);
@@ -219,6 +230,9 @@ export function useSetup(options: {
     github,
     githubMessage,
     setGithubMessage,
+    commandsMessage,
+    setCommandsMessage,
+    commandsUpdate,
     saveSettings,
     saveKey,
     clearKey,

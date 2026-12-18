@@ -300,7 +300,7 @@ test("the builder model cannot change while it is busy or after it is closed", a
   }
 });
 
-test("disallowedTools is set only when propose is present", async () => {
+test("disallowedTools always holds shell, and a builder holds the full list", async () => {
   const input = { apiKey: "k", modelId: "composer-2", cwd: "/repo", agentId: null, fresh: true, mode: "agent" as const };
   const select = async () => ({}) as never;
   const ask = (async () => "") as never;
@@ -309,9 +309,9 @@ test("disallowedTools is set only when propose is present", async () => {
   const builder = await agentOptions(input, ask, select, runSide, { propose() {} });
   assert.deepEqual(builder.disallowedTools, denied);
   const delegated = await agentOptions(input, ask, select, runSide, { runRepo: async () => "" });
-  assert.equal("disallowedTools" in delegated, false);
+  assert.deepEqual(delegated.disallowedTools, ["shell"]);
   const plain = await agentOptions(input, ask, select, runSide, {});
-  assert.equal("disallowedTools" in plain, false);
+  assert.deepEqual(plain.disallowedTools, ["shell"]);
 });
 
 test("sharedLines names the skill and rule files", () => {

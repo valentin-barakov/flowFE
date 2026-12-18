@@ -10,7 +10,7 @@ import { PLAN_TEXT_MAX, type Subagent } from "../../shared/ipc.js";
 import { isCreatePlan } from "../../shared/plan-markdown.js";
 import { isTask } from "../../shared/task.js";
 import { AgentCallError, Cancelled } from "./agent-errors.js";
-import { proposalLabel, taskFields, toolDetail } from "./tool-summary.js";
+import { commandLabel, proposalLabel, taskFields, toolDetail } from "./tool-summary.js";
 
 export type AgentStreamEvent =
   | { type: "delta"; text: string }
@@ -23,6 +23,8 @@ export type AgentStreamEvent =
       plan?: string;
       truncated?: boolean;
       subagent?: Subagent;
+      /** True for a run_command call. The executor writes its audit line. */
+      command?: true;
     }
   | { type: "done"; stopReason: "end" | "stopped" }
   | { type: "error"; code: "auth" | "agent_error"; message: string; retryable: boolean }
@@ -175,16 +177,19 @@ export function emitMessage(
   const task = isTask(name) ? taskFields(message.args) : null;
   const side = sideSummary(name);
   const proposal = proposalLabel(name, message.args);
+  const command = commandLabel(name, message.args);
   const summary =
     side !== null
       ? side
       : proposal !== null
         ? proposal
-        : isCreatePlan(name)
-          ? planSummary(status)
-          : task !== null
-            ? task.description
-            : toolDetail(message.args, cwd, name);
+        : command !== null
+          ? command
+          : isCreatePlan(name)
+            ? planSummary(status)
+            : task !== null
+              ? task.description
+              : toolDetail(message.args, cwd, name);
   const activity = activities?.get(toolCallId);
   emit(accumulated, {
     type: "tool",
@@ -192,6 +197,7 @@ export function emitMessage(
     name,
     status,
     summary,
+    ...(command === null ? {} : { command: true as const }),
     ...subagentFields(name, task, activity),
     ...planFields(name, message),
   });

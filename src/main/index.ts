@@ -16,7 +16,10 @@ import { createClickupService } from "./clickup/clickup-service.js";
 import { createJiraService } from "./jira/jira-service.js";
 import { buildInstructionIndex } from "./instructions/instruction-index.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
+import { createCommandRunner } from "./chat/command-runner.js";
 import { createSessionManager } from "./chat/session-manager.js";
+import { createAuditLog } from "./store/audit-log.js";
+import { createCommandRules } from "./store/command-rules.js";
 import { createCustomAgentStore } from "./store/agent-store.js";
 import { createSettingsStore } from "./store/settings-store.js";
 import { createWorktreeStore } from "./store/worktree-store.js";
@@ -132,6 +135,11 @@ function start(): void {
   const customAgents = createCustomAgentStore({
     userDataDir: app.getPath("userData"),
   });
+  const audit = createAuditLog({ userDataDir: app.getPath("userData") });
+  const commands = {
+    rules: createCommandRules({ userDataDir: app.getPath("userData") }),
+    runner: createCommandRunner({ args: ["-lic"] }),
+  };
   const manager = createSessionManager({
     store,
     worktrees,
@@ -141,6 +149,8 @@ function start(): void {
     createAgents: (ask, delegates) => createAgentService({ ask, ...delegates }),
     customAgents,
     index: (root) => buildInstructionIndex(files, root),
+    audit,
+    commands,
   });
   registerIpc(host, manager, files, jira, clickup, github, customAgents);
   attach(createMainWindow(distDir));

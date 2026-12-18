@@ -13,7 +13,7 @@ The delivery plan is [.cursor/plans/cursor_agent_mac_app_1b2c39e4.plan.md](../.c
 | [custom-tools.md](custom-tools.md) | The tools Mango adds, which chat gets each one, what they return, and how to add a tool |
 | [project-graph.md](project-graph.md) | One diagram of every folder under `src` and which folder imports which |
 | [dependency-graph.md](dependency-graph.md) | Who imports whom, the edges that already point both ways, and when the graph has become a tangle |
-| [decisions.md](decisions.md) | Design decisions with reasons and rejected alternatives, including D-26 for custom workspace agents and D-27 for the AI builder, plus open questions and the Phase 0 spike checklist |
+| [decisions.md](decisions.md) | Design decisions with reasons and rejected alternatives, including D-26 for custom workspace agents, D-27 for the AI builder, and D-28 for shell approvals, plus open questions and the Phase 0 spike checklist |
 
 ## Status
 

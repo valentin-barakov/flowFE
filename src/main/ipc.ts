@@ -1,5 +1,5 @@
 // Registers commands. Checks the sender, parses the input, and returns a Result.
-import { dialog, ipcMain, type BrowserWindow } from "electron";
+import { dialog, ipcMain, shell, type BrowserWindow } from "electron";
 import { ZodError } from "zod";
 import { isAgentChatId } from "../shared/custom-agents.js";
 import { isBuilderId } from "../shared/instruction-draft.js";
@@ -193,6 +193,15 @@ async function run<C extends CommandChannel>(
       manager.setBuilderModel(body.name, body.model);
       return {} as OutputOf<C>;
     }
+    case "flow:audit.open": {
+      // `shell.openPath` resolves to an error text, or "" on success. `failure` is already the name of an import here.
+      const opened = await shell.openPath(manager.auditFolder());
+      if (opened !== "") throw new SessionError("io_error", "Could not open the audit folder", false);
+      return {} as OutputOf<C>;
+    }
+    case "flow:commands.clear":
+      manager.clearCommandRules();
+      return {} as OutputOf<C>;
     case "flow:agentsmd.read":
       return files.readAgents(manager.repoPath((input as InputOf<"flow:agentsmd.read">).repo)) as OutputOf<C>;
     case "flow:agentsmd.write": {

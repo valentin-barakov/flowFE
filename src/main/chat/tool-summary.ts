@@ -51,6 +51,26 @@ export function proposalLabel(toolName: string, args: unknown): string | null {
   return clip(name === "" ? `Draft ${kind}` : `Draft ${kind}: ${name}`, MAX_DETAIL);
 }
 
+/** "$ git status" for Mango's run_command. A wrapped call counts only for the custom-user-tools server. */
+export function commandLabel(toolName: string, args: unknown): string | null {
+  const record = flatten(asRecord(args));
+  if (!isOurCommand(toolName, record)) return null;
+  const command = record === null ? "" : textAt(record, ["command"]).replace(/\s+/g, " ");
+  return clip(command === "" ? "Command" : `$ ${command}`, MAX_DETAIL);
+}
+
+/** An unwrapped name matches on its own. A wrapped call matches only when the server is ours. */
+function isOurCommand(toolName: string, record: Record<string, unknown> | null): boolean {
+  if (isRunCommandName(toolName)) return true;
+  if (record === null) return false;
+  if (!isRunCommandName(textAt(record, ["toolName", "tool"]))) return false;
+  return textAt(record, ["providerIdentifier", "serverIdentifier"]) === "custom-user-tools";
+}
+
+function isRunCommandName(value: string): boolean {
+  return value.toLowerCase().replaceAll("-", "_").includes("run_command");
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value === "string") {
     const trimmed = value.trim();

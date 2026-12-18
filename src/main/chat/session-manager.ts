@@ -8,12 +8,16 @@ import { BUSY_CAP_MESSAGE, DELEGATE_PROMPT_MAX, MAX_BUSY_REPOS, busyRepoMessage,
 import { AgentCallError, type AgentService } from "./agent-service.js";
 import { buildAgentPrompt } from "./agent-prompt.js";
 import { createRepoSession, SessionError, type AgentBinding, type RepoSession, type RunSettlement } from "./chat-session.js";
+import { createCommandExecutor } from "./command-executor.js";
+import type { CommandRunner } from "./command-runner.js";
 import type { Delegates } from "./custom-tools.js";
 import { WorktreeError, createCheckout, deleteCheckout, listLocalBranches } from "../git/worktrees.js";
 import { buildBuilderPrompt } from "../instructions/builder-prompt.js";
 import { sharedLines, type InstructionIndex } from "../instructions/instruction-index.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
 import { AgentStoreError, type AgentChatRecord, type CustomAgentStore } from "../store/agent-store.js";
+import type { AuditLog } from "../store/audit-log.js";
+import type { CommandRules } from "../store/command-rules.js";
 import type { RepoRecord, SettingsStore } from "../store/settings-store.js";
 import type { WorktreeRecord, WorktreeStore } from "../store/worktree-store.js";
 
@@ -69,6 +73,10 @@ export type SessionManager = {
   repoPath(repo: string): string;
   /** The workspace root (real path) and its repos, for a path lookup across repos. */
   workspace(): { root: string; repos: RepoRecord[] };
+  /** The folder of the audit log, created when missing. `not_found` when the app has no log. */
+  auditFolder(): string;
+  /** Forgets every command the user chose to always allow. */
+  clearCommandRules(): void;
   shutdown(): Promise<void>;
   isShuttingDown(): boolean;
 };
@@ -90,6 +98,10 @@ export function createSessionManager(options: {
   customAgents?: CustomAgentStore;
   /** Builds the workspace's instruction index for repo prompts. */
   index?: (root: string) => InstructionIndex;
+  /** The saved approvals and the runner behind run_command. Absent in checks: those chats get no command tool. */
+  commands?: { rules: CommandRules; runner: CommandRunner };
+  /** Records every tool call and every command decision. Absent in checks. */
+  audit?: AuditLog;
 }): SessionManager {
   const { store, files, emit, worktrees } = options;
   const sessions = new Map<string, RepoSession>();
@@ -459,19 +471,34 @@ export function createSessionManager(options: {
       : builder
         ? builderBinding(name, builderRecord(name))
         : undefined;
+    const bridge: { ask: AskUser | null } = { ask: null };
+    const askVia: AskUser = (request) => {
+      const ask = bridge.ask;
+      if (ask === null) return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
+      return ask(request);
+    };
+    // A builder only asks and proposes. Every other chat can run a command, with the user's approval.
+    const executor =
+      options.commands === undefined || builder
+        ? null
+        : createCommandExecutor({
+            chat: name,
+            cwd: repo.path,
+            label: path.basename(repo.path).slice(0, 60),
+            ask: askVia,
+            rules: options.commands.rules,
+            runner: options.commands.runner,
+            ...(options.audit === undefined ? {} : { audit: options.audit }),
+          });
     // Every chat can ask a custom agent. Only a custom agent chat can run a repo chat. A builder only proposes.
     const delegates: Delegates = builder
       ? { propose: (draft) => publishDraft(name, draft) }
       : {
           runAgent: (agentName, prompt) => runAgentChat(name, agentName, prompt),
           ...(isAgentChatId(name) ? { runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name) } : {}),
+          ...(executor === null ? {} : { runCommand: executor.run }),
         };
-    const bridge: { ask: AskUser | null } = { ask: null };
-    const agents = options.createAgents((request) => {
-      const ask = bridge.ask;
-      if (ask === null) return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
-      return ask(request);
-    }, delegates);
+    const agents = options.createAgents(askVia, delegates);
     const session = createRepoSession({
       repoName: repo.name,
       repoPath: repo.path,
@@ -479,6 +506,8 @@ export function createSessionManager(options: {
       agents,
       files: agent === undefined ? files : NO_DIRTY,
       emit,
+      ...(options.audit === undefined ? {} : { audit: options.audit }),
+      ...(executor === null ? {} : { halt: () => executor.halt() }),
       ...(agent === undefined ? { shared: () => sharedBlock(repo.path) } : { agent }),
     });
     bridge.ask = (request) => session.ask(request);
@@ -864,6 +893,16 @@ export function createSessionManager(options: {
     session.skip(questionId);
   }
 
+  function auditFolder(): string {
+    if (options.audit === undefined) throw new SessionError("not_found", "The audit log is not available", false);
+    return options.audit.folder();
+  }
+
+  function clearCommandRules(): void {
+    if (options.commands === undefined) throw new SessionError("not_found", "Saved commands are not available", false);
+    if (!options.commands.rules.clear()) throw new SessionError("io_error", "Could not clear the saved commands", false);
+  }
+
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -913,6 +952,8 @@ export function createSessionManager(options: {
       return { root, repos: store.listRepos(folder) };
     },
     shutdown,
+    auditFolder,
+    clearCommandRules,
     isShuttingDown: () => shuttingDown,
   };
 }

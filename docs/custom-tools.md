@@ -2,16 +2,21 @@
 
 Mango adds its own tools on top of the Cursor agent's built-in tools (read, edit, shell, grep, and the rest). Those built-in tools come from `@cursor/sdk`. They are not defined in this repo. The tools in this document are the ones Mango registers itself.
 
-`customTools` in `src/main/chat/custom-tools.ts` returns a map. The SDK exposes that map to the model as an MCP server named `custom-user-tools`. A call needs no approval. `execute` runs in the Electron main process and may wait as long as it needs. The window never sees the SDK, the API key, or a tool callback.
+`customTools` in `src/main/chat/custom-tools.ts` returns a map. The SDK exposes that map to the model as an MCP server named `custom-user-tools`. A call needs no approval, except `run_command`, which asks before a command that is not listed or saved (D-28). `execute` runs in the Electron main process and may wait as long as it needs. The window never sees the SDK, the API key, or a tool callback.
 
-`custom-tools.ts` is the only place a tool is defined. It does not import `@cursor/sdk` and it does not import Electron (D-2). The question state machine is [session-and-questions.md](session-and-questions.md). How a send attaches the map is [ai-service.md](ai-service.md). The decisions are D-4, D-19, D-26, and D-27 in [decisions.md](decisions.md).
+`custom-tools.ts` is the only place a tool is defined. It does not import `@cursor/sdk` and it does not import Electron (D-2). The question state machine is [session-and-questions.md](session-and-questions.md). How a send attaches the map is [ai-service.md](ai-service.md). The decisions are D-4, D-19, D-26, D-27, and D-28 in [decisions.md](decisions.md).
 
 ## Where the code lives
 
 | File | Role |
 |------|------|
-| `src/main/chat/custom-tools.ts` | The map, each tool's description, JSON Schema, and `execute` |
-| `src/main/chat/agent-service.ts` | Passes the map on create, resume, and send. Runs the reviewer and the architect. Denies built-in tools on a builder chat |
+| `src/main/chat/custom-tools.ts` | The map, each tool's description, JSON Schema, and `execute`, including `run_command` |
+| `src/main/chat/command-policy.ts` | Whether one command runs at once or asks |
+| `src/main/chat/command-runner.ts` | Running one command: login shell, timeout, output cap, kill |
+| `src/main/chat/command-executor.ts` | One chat's `run_command`: decide, ask, run, and record |
+| `src/main/store/command-rules.ts` | The commands the user chose to always allow |
+| `src/main/store/audit-log.ts` | One JSON line per tool call and per command decision |
+| `src/main/chat/agent-service.ts` | Passes the map on create, resume, and send. Runs the reviewer and the architect. Denies `shell` on every chat, and the edit tools on a builder chat |
 | `src/main/chat/session-manager.ts` | Decides which callbacks a chat gets. Implements `run_repo`, `ask_agent`, and the draft event |
 | `src/main/chat/prompt.ts` | Lines in front of every repo and worktree message |
 | `src/main/chat/agent-prompt.ts` | Lines in front of every custom-agent message |
@@ -33,6 +38,7 @@ Mango adds its own tools on top of the Cursor agent's built-in tools (read, edit
 | `run_architect` | yes | yes | yes | |
 | `ask_agent` | yes | yes | yes | |
 | `run_repo` | | | yes | |
+| `run_command` | yes | yes | yes | |
 | `propose_instruction` | | | | yes |
 
 ```mermaid
@@ -42,20 +48,23 @@ flowchart LR
         S[run_review and run_architect]
         AA[ask_agent]
         RR[run_repo]
+        RC[run_command]
         P[propose_instruction]
     end
     Repo["Repo or worktree"] --> Q
     Repo --> S
     Repo --> AA
+    Repo --> RC
     Agent["Custom agent chat"] --> Q
     Agent --> S
     Agent --> AA
     Agent --> RR
+    Agent --> RC
     Builder["Builder chat"] --> Q
     Builder --> P
 ```
 
-The reviewer and the architect are a second agent created inside `runSideAgent`. That create does not set `customTools`, so a side agent cannot call any tool in this document. The reviewer is also on an allowlist (`read`, `grep`, `glob`, `ls`, `shell`), which hides MCP and therefore would hide this map even if it were passed.
+The reviewer and the architect are a second agent created inside `runSideAgent`. Both receive `customTools` with only `run_command`, in a form that never asks: a command that is not listed or saved is refused. They cannot call `ask_user_question`, `run_review`, or `run_architect`. The reviewer's allowlist is `read`, `grep`, `glob`, `ls`, and `mcp` (without `mcp`, its command tool is hidden). The architect denies `shell` and `task`.
 
 A builder chat stays in agent mode. `agentOptions` sets `disallowedTools` to `shell`, `edit`, `delete`, `applyAgentDiff`, `generateImage`, and `task`. `mcp` is not in that list, so `ask_user_question` and `propose_instruction` still run. `settingSources` stays `["project", "user"]`.
 
@@ -79,8 +88,8 @@ The description on the tool is always part of the schema. A line in the prompt i
 
 | Chat | Built by | Lines that name a tool |
 |------|----------|------------------------|
-| Repo or worktree | `buildPrompt` in `prompt.ts` | Call `ask_user_question` for a decision. When a skill says to run the architect or the reviewer on `claude-sonnet-5-5-high`, call `run_architect` or `run_review` and wait. Do not launch a Task for that role |
-| Custom agent | `buildAgentPrompt` in `agent-prompt.ts` | Call `ask_user_question`. Call `run_repo` to work in one repo. Call `ask_agent` to ask another custom agent. The architect and reviewer lines are not in this prompt; those two tools are still on the map |
+| Repo or worktree | `buildPrompt` in `prompt.ts` | Call `ask_user_question` for a decision. When a skill says to run the architect or the reviewer on `claude-sonnet-5-5-high`, call `run_architect` or `run_review` and wait. Do not launch a Task for that role. Call `run_command` to run a command. The built-in shell is not available |
+| Custom agent | `buildAgentPrompt` in `agent-prompt.ts` | Call `ask_user_question`. Call `run_command` the same way. Call `run_repo` to work in one repo. Call `ask_agent` to ask another custom agent. The architect and reviewer lines are not in this prompt; those two tools are still on the map |
 | Builder | `buildBuilderPrompt` in `builder-prompt.ts` | Ask at most two rounds with `ask_user_question`. Call `propose_instruction` with the whole draft, and call it again with the whole draft when the user wants a change. The prompt says the agent cannot write files |
 
 ## `ask_user_question`
@@ -109,6 +118,14 @@ The string returned to the model:
 
 The chat shows a question card. `isQuestionTool` in `stream.ts` drops the tool row, including when the SDK wrapped the call as MCP. The card rules, validation, and recovery are in [session-and-questions.md](session-and-questions.md).
 
+## `run_command`
+
+| | |
+|--|--|
+| `run_command` | Parses the command, runs it at once when it is listed or saved, otherwise asks through the question form, then runs it in the repo folder. The result is `{ exit_code, signal, timed_out, stdout, stderr, truncated }`, or an error for a denial. The chat shows a tool line, `$ <command>`, then a question card when the command needs approval |
+
+A repo, worktree, or custom agent chat gets this tool when the session was built with `commands`. A builder does not, and neither does a chat created without `commands` (the existing checks). The reviewer and the architect get it in a form that never asks. The policy, the runner, the saved approvals, and the audit log are D-28.
+
 ## `run_review` and `run_architect`
 
 Both take one argument, `prompt`, the filled role template. Empty or missing `prompt` returns `Pass prompt: the filled template as one string.`
@@ -117,8 +134,8 @@ Both take one argument, `prompt`, the filled role template. Empty or missing `pr
 
 | | Reviewer (`run_review`) | Architect (`run_architect`) |
 |--|-------------------------|-----------------------------|
-| Built-in tools | Allowlist: `read`, `grep`, `glob`, `ls`, `shell` | `disallowedTools` is `task` only, so it can edit and cannot launch a Task |
-| Custom tools | None. The allowlist has no `mcp` | None. The create does not set `customTools` |
+| Built-in tools | Allowlist: `read`, `grep`, `glob`, `ls`, `mcp` (no `shell`; without `mcp` its command tool is hidden) | `disallowedTools` is `shell` and `task`, so it can edit and cannot launch a Task or use the built-in shell |
+| Custom tools | Only `run_command`, and it never asks | Only `run_command`, and it never asks |
 | Can edit | No | Yes |
 | Chat label | `Review on Sonnet 5.5` | `Plan on Sonnet 5.5` |
 
@@ -190,7 +207,8 @@ The tool row is one line from `proposalLabel`: `Draft skill: <name>`, `Draft rul
 1. `isQuestionTool` drops `ask_user_question`. The question card is the display.
 2. `sideSummary` labels `run_review` and `run_architect`.
 3. `proposalLabel` labels `propose_instruction`.
-4. A plan, a Task, or anything else uses `planSummary`, `taskFields`, or `toolDetail`.
+4. `commandLabel` labels `run_command` as `$ <command>`.
+5. A plan, a Task, or anything else uses `planSummary`, `taskFields`, or `toolDetail`.
 
 `run_repo` and `ask_agent` have no special label. The row is named from the call, and `toolDetail` looks for a command, a search, or a path. Neither tool's arguments use those keys, so the detail is often empty. Add a branch next to `sideSummary` when a fixed line is needed, or add an argument key to `KEYS` in `tool-summary.ts` when the detail should be one of the arguments. `KEYS` prefers `command` and search fields over paths. The line is clipped at 160 characters, and a path under the chat's `cwd` is shown relative to it.
 
@@ -276,7 +294,7 @@ function ticketTool(lookup: (key: string) => Promise<string>): CustomTool {
 
 **A tool that only some chats should have.** Add an optional field on `Delegates` and set it in `sessionFor` in `session-manager.ts`. `propose` means "this is a builder", and that path replaces the whole map. `runRepo` and `runAgent` add one tool each.
 
-A tool that should also be available to the reviewer or the architect has to be passed on that agent's `Agent.create` inside `runSideAgent`. Giving it the chat's map would let the side agent call `run_review` and `run_architect` again, so pass only the tools that agent should have. The reviewer's allowlist must include `"mcp"` or the tool never appears.
+A tool that should also be available to the reviewer or the architect is passed on that agent's `Agent.create` inside `runSideAgent`. Giving it the chat's map would let the side agent call `run_review` and `run_architect` again, so pass only the tools that agent should have. `sideCommandTools` passes only `run_command`, and it never asks. The reviewer's allowlist must include `"mcp"` or the tool never appears.
 
 ## Rules
 
@@ -298,6 +316,7 @@ A tool that should also be available to the reviewer or the architect has to be 
 | A question schema or answer change | `npm run check:questions` (`scripts/phase3-questions-check.ts`) |
 | Who gets `run_repo` and `ask_agent`, the chain limit, the clipped reply | `npm run check:agents` (`scripts/custom-agents-check.ts`) |
 | The builder map, the draft schema, the draft line | `npm run check:builder` (`scripts/instruction-builder-check.ts`) |
+| `run_command`: policy, runner, executor, audit, session wiring | `npm run check:command` (`scripts/command-check.ts`) |
 | A tool row's text | `npm run check:tools` (`scripts/tool-summary-check.ts`) |
 | The order of text, tool rows, and cards | `npm run check:segments` (`scripts/segments-check.ts`) |
 | The temporary reviewer or architect row | `npm run check:sidebar` (`scripts/sidebar-check.ts`) |

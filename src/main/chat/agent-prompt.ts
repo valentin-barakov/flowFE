@@ -4,6 +4,7 @@ import type { PromptSkill } from "../../shared/custom-agents.js";
 import {
   ASK_USER,
   PROJECT_FIRST,
+  RUN_COMMAND,
   seedLines,
   type SeedMessage,
 } from "./prompt.js";
@@ -68,7 +69,7 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
   if (instructions !== "") lines.push("Your instructions:", instructions, "");
   lines.push(...skillBlock(input.skills));
   lines.push(...memoryBlock(input.memoryFile));
-  lines.push(PROJECT_FIRST, "", ASK_USER, "", RUN_REPO, "", ASK_AGENT, "");
+  lines.push(PROJECT_FIRST, "", ASK_USER, "", RUN_COMMAND, "", RUN_REPO, "", ASK_AGENT, "");
   lines.push(...seedLines(input.seed));
   lines.push(input.text);
   return lines.join("\n");

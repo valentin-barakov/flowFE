@@ -12,6 +12,7 @@ import { GitHubProjects } from "../github/GitHubProjects.js";
 import type { BuilderApi } from "../instructions/builder-api.js";
 import { JiraTickets } from "../jira/JiraTickets.js";
 import { RepoSidebar } from "../sidebar/RepoSidebar.js";
+import type { CommandsSetupProps } from "../setup/CommandsSetup.js";
 import type { ClickUpSetupProps } from "../setup/ClickUpSetup.js";
 import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
 import type { JiraSetupProps } from "../setup/JiraSetup.js";
@@ -116,6 +117,11 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     onSelectRepos: (repos: string[]) => setup.githubUpdate(() => window.flow.invoke("flow:github.selectRepos", { repos })),
     onSelectProjects: (projects: GithubProjectRef[]) =>
       setup.githubUpdate(() => window.flow.invoke("flow:github.selectProjects", { projects })),
+  };
+  const commandsSetup: CommandsSetupProps = {
+    message: setup.commandsMessage,
+    onOpenAudit: () => setup.commandsUpdate(() => window.flow.invoke("flow:audit.open", {})),
+    onClear: () => setup.commandsUpdate(() => window.flow.invoke("flow:commands.clear", {})),
   };
   const jiraPane = (
     <JiraTickets
@@ -261,6 +267,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
                     setup.setJiraMessage(null);
                     setup.setClickupMessage(null);
                     setup.setGithubMessage(null);
+                    setup.setCommandsMessage(null);
                     dispatch({ type: "close-setup" });
                   }
                 : null
@@ -269,6 +276,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             jira={jiraSetup}
             clickup={clickupSetup}
             github={githubSetup}
+            commands={commandsSetup}
           />
         </>
       ) : hasSidebar ? (

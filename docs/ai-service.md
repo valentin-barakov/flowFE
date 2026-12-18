@@ -1,6 +1,6 @@
 # AI service
 
-One git repo has one local Cursor agent (`@cursor/sdk`, local runtime, D-2). The app adds its own tools by passing a `customTools` map. The SDK exposes that map to the model as an MCP server named `custom-user-tools`. The tools need no approval. Their `execute` callbacks run in this Electron main process.
+One git repo has one local Cursor agent (`@cursor/sdk`, local runtime, D-2). The app adds its own tools by passing a `customTools` map. The SDK exposes that map to the model as an MCP server named `custom-user-tools`. The tools need no approval, except `run_command`, which asks before a command that is not listed or saved (D-28). Their `execute` callbacks run in this Electron main process.
 
 The window never sees the SDK, the API key, or a tool callback. `chat-session.ts` owns the chat state and calls the agent service. `agent-service.ts` is the only place that creates, resumes, sends, and cancels. `stream.ts` turns the run into Mango events. `custom-tools.ts` is the only place a new tool is defined. The catalog, which chat gets which tool, and how to add one are [custom-tools.md](custom-tools.md).
 
@@ -10,7 +10,8 @@ The window never sees the SDK, the API key, or a tool callback. `chat-session.ts
 | `src/main/chat/session-manager.ts` | One session per repo. Bridges the question callback into the session |
 | `src/main/chat/chat-session.ts` | `ensure`, then `beginSend`. Owns the pending question |
 | `src/main/chat/agent-service.ts` | `Agent.create`, `Agent.resume`, `send`, cancel, dispose, the side agent |
-| `src/main/chat/custom-tools.ts` | The tool map. See [custom-tools.md](custom-tools.md) |
+| `src/main/chat/custom-tools.ts` | The tool map, including `run_command` when a callback is passed. See [custom-tools.md](custom-tools.md) |
+| `src/main/chat/command-executor.ts` | One chat's `run_command`: decide, ask, run, and record |
 | `src/main/chat/stream.ts` | SDK messages become `delta`, `tool`, `usage`, `done`, and `error` |
 | `src/main/chat/prompt.ts` | The lines prepended to each send, including when to call a tool |
 | `src/main/chat/agent-prompt.ts` | The text put in front of each message of an agent chat |
@@ -77,7 +78,9 @@ bridge.ask = (request) => session.ask(request);
 
 The map, which chat receives which tool, what each call returns, how a call is shown, and how to add a tool or a dependency are [custom-tools.md](custom-tools.md).
 
-`run_review` and `run_architect` call `runSideAgent` in this file. That second agent gets `cwd` and `settingSources` only. It does not receive `customTools`. One side agent runs at a time. Stop cancels it.
+The side agent is created inside `runSideAgent`. Its options set `cwd` and `settingSources`. The reviewer's `tools` list is `read`, `grep`, `glob`, `ls`, and `mcp` (without `mcp`, its command tool is hidden), and the architect denies `shell` and `task`. Both receive `customTools` with only `run_command`, in a form that never asks: a command that is not listed or saved is refused. They cannot call `ask_user_question`, `run_review`, or `run_architect`. One side agent runs at a time. Stop cancels it.
+
+Every chat has `disallowedTools: ["shell"]`, set in `agentOptions` on every create and every resume, because the SDK does not store it. A chat runs commands only through `run_command`, which `session-manager.ts` supplies as `delegates.runCommand` from a per-chat executor. A chat created without `commands` (the existing checks) gets no command tool.
 
 ## The builder agent
 

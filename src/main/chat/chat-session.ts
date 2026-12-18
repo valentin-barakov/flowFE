@@ -9,7 +9,7 @@ import {
   remainingPercent,
   type ContextMeter,
 } from "../../shared/context.js";
-import { busyRepoMessage, type AgentMode, type Answers, type ChatStateName, type FlowEvent, type Message, type PendingQuestion } from "../../shared/ipc.js";
+import { busyRepoMessage, type AgentMode, type Answers, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type SideRole } from "../../shared/ipc.js";
 import { mergeSubagent } from "../../shared/task.js";
 import {
   QUESTION_BUSY,
@@ -24,6 +24,7 @@ import {
 import { AgentCallError, Cancelled, debugContext, type AgentService, type AgentStreamEvent, type SideUpdate } from "./agent-service.js";
 import { buildPrompt, selectSeed, type SeedMessage } from "./prompt.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
+import type { AuditLog } from "../store/audit-log.js";
 import type { ChatFile, SettingsStore } from "../store/settings-store.js";
 
 export class SessionError extends Error {
@@ -64,6 +65,8 @@ type RunRecord = {
   text: string;
   /** Length of `text` when each tool call first appeared, keyed by tool call id. */
   toolOffsets: Map<string, number>;
+  /** One entry per call and phase already written to the audit log. */
+  audited: Set<string>;
   /** Prompt size plus tokens streamed since that prompt. */
   meter: ContextMeter;
   /** Last count written to the chat file. */
@@ -94,6 +97,10 @@ export type RepoSessionOptions = {
   agent?: AgentBinding;
   /** Extra prompt lines for a repo chat: the workspace folder's skills and rules. Called on every send. */
   shared?: () => readonly string[];
+  /** Where every tool call is recorded. Absent in checks that do not need it. */
+  audit?: Pick<AuditLog, "record">;
+  /** Called when a run stops, ends, or is disposed. It kills the commands this chat started. */
+  halt?: () => void;
 };
 
 /** `FlowEvent` already requires `repo`. Call sites build the rest; the session wrapper sets it. */
@@ -131,6 +138,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
   let sideText = "";
   let sideOffsets = new Map<string, number>();
   let sideRunId: string | null = null;
+  let sideRole: SideRole | null = null;
   let pending: Pending | null = null;
   const waiters = new Map<string, (result: RunSettlement) => void>();
   let generation = 0;
@@ -223,6 +231,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       abandoned: false,
       text: "",
       toolOffsets: new Map(),
+      audited: new Set(),
       meter: meterFrom(prior.contextTokens),
       persisted: prior.contextTokens,
       shownPercent: remainingPercent(prior.contextTokens),
@@ -296,6 +305,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     run.abandoned = true;
     emitState();
     closePending();
+    halt();
     await agents.cancel();
     settle(current, "stopped");
   }
@@ -396,6 +406,25 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     current.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
   }
 
+  function halt(): void {
+    options.halt?.();
+  }
+
+  /** One line when a tool call starts and one when it ends. A repeated update (a subagent's activity) adds none. */
+  function audit(event: Extract<AgentStreamEvent, { type: "tool" }>, side: SideRole | null): void {
+    if (options.audit === undefined || run === null || event.command === true) return;
+    const key = `${side ?? "chat"}:${event.toolCallId}:${event.status === "running" ? "running" : "end"}`;
+    if (run.audited.has(key)) return;
+    run.audited.add(key);
+    options.audit.record({
+      chat: repoName,
+      tool: event.name,
+      summary: event.summary,
+      status: event.status,
+      ...(side === null ? {} : { side }),
+    });
+  }
+
   function handleStream(current: number, event: AgentStreamEvent): void {
     if (run === null || run.generation !== current || run.settled) return;
     if (event.type === "delta") {
@@ -404,6 +433,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       return;
     }
     if (event.type === "tool") {
+      audit(event, null);
       let offset = run.toolOffsets.get(event.toolCallId);
       if (offset === undefined) {
         offset = run.text.length;
@@ -449,6 +479,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     }
     if (event.type === "error" || event.type === "done") {
       closePending();
+      halt();
       const stopped = run.abandoned || (event.type === "done" && event.stopReason === "stopped");
       if (run.abandoned) {
         settle(current, "stopped");
@@ -469,6 +500,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       sideText = "";
       sideOffsets = new Map();
       sideRunId = null;
+      sideRole = null;
       if (runId === null) return;
       emit({
         type: "side.ended",
@@ -483,6 +515,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       sideText = "";
       sideOffsets = new Map();
       sideRunId = run.id;
+      sideRole = event.role;
       emit({ type: "side.started", runId: run.id, role: event.role });
       return;
     }
@@ -491,6 +524,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       emit({ type: "side.delta", runId: run.id, text: event.text });
       return;
     }
+    audit(event, sideRole);
     let offset = sideOffsets.get(event.toolCallId);
     if (offset === undefined) {
       offset = sideText.length;
@@ -655,6 +689,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       finishWait(run.id, outcome);
     }
     closePending();
+    halt();
     await agents.dispose();
   }
 

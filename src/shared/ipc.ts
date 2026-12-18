@@ -518,6 +518,8 @@ export const COMMANDS = {
     input: z.object({ name: BuilderNameSchema, model: z.string().min(1).max(200) }).strict(),
     output: None,
   },
+  "flow:audit.open": { input: None, output: None },
+  "flow:commands.clear": { input: None, output: None },
   "flow:agentsmd.read": { input: z.object({ repo: RepoNameSchema }).strict(), output: z.object({ body: z.string() }) },
   "flow:agentsmd.write": {
     input: z.object({ repo: RepoNameSchema, body: z.string().max(200_000) }).strict(),

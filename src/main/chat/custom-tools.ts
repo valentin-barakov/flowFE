@@ -26,11 +26,23 @@ export type RunSideAgent = (role: SideRole, prompt: string) => Promise<string>;
 export type RunRepo = (repo: string, prompt: string) => Promise<string>;
 export type RunAgent = (agent: string, prompt: string) => Promise<string>;
 export type Propose = (draft: InstructionDraft) => void;
+/** What the model asked for. `prompt` is false for a side agent: its thread is not watched, so a command that is not allowed is refused, not asked. */
+export type CommandRequest = {
+  command: string;
+  why: string;
+  timeoutSeconds: number | null;
+  toolCallId?: string;
+  prompt: boolean;
+  via: "chat" | SideRole;
+};
+export type CommandReply = { text: string; isError: boolean };
+export type RunCommand = (request: CommandRequest) => Promise<CommandReply>;
 /**
  * What a chat may delegate to. A missing member means the chat does not get that tool.
  * `propose` makes it a builder chat: it gets only the question tool and `propose_instruction`.
+ * `runCommand` adds `run_command`. A chat without it can run no command at all, because the built-in shell is always denied.
  */
-export type Delegates = { runRepo?: RunRepo; runAgent?: RunAgent; propose?: Propose };
+export type Delegates = { runRepo?: RunRepo; runAgent?: RunAgent; propose?: Propose; runCommand?: RunCommand };
 
 const ASK_TOOL_DESCRIPTION =
   "Ask the user to choose and wait for their answer. Use this for any decision that needs the user. " +
@@ -145,6 +157,24 @@ const PROPOSE_INPUT_SCHEMA: { [key: string]: Json } = {
   required: ["kind", "name", "description", "body"],
 };
 
+const COMMAND_TOOL_DESCRIPTION =
+  "Run one shell command in this repo's folder and wait for it. The built-in shell is not available, so this is the only way to run a command. " +
+  "Pass command: one command line. Pass why: one short sentence for the user, who may be asked to approve it. " +
+  "Read-only commands such as git status, git diff, git log, git show, gh pr view, ls, and rg run at once. Any other command waits for the user. " +
+  "Prefer one simple command per call. A command with ; && | a redirect, $( ), or a wildcard always needs the user's approval. " +
+  'The result is JSON: {"exit_code","signal","timed_out","stdout","stderr","truncated"}. If the user denies the command the result is an error. Do not run a denied command another way.';
+
+const COMMAND_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    command: { type: "string", description: "One command line, run in this repo's folder." },
+    why: { type: "string", description: "One short sentence for the user." },
+    timeout_seconds: { type: "number", description: "Optional. At most 600. The default is 120." },
+  },
+  required: ["command", "why"],
+};
+
 export function customTools(
   ask: AskUser,
   runSide: RunSideAgent,
@@ -158,9 +188,15 @@ export function customTools(
     ask_user_question: questionTool(ask),
     run_review: sideTool("review", runSide),
     run_architect: sideTool("architect", runSide),
+    ...(delegates.runCommand === undefined ? {} : { run_command: commandTool(delegates.runCommand, { prompt: true, via: "chat" }) }),
     ...(delegates.runRepo === undefined ? {} : { run_repo: repoTool(delegates.runRepo) }),
     ...(delegates.runAgent === undefined ? {} : { ask_agent: agentTool(delegates.runAgent) }),
   };
+}
+
+/** The map a side agent gets: the command tool and nothing else, and it never prompts. Empty when there is no executor. */
+export function sideCommandTools(runCommand: RunCommand | undefined, role: SideRole): Record<string, CustomTool> {
+  return runCommand === undefined ? {} : { run_command: commandTool(runCommand, { prompt: false, via: role }) };
 }
 
 function proposeTool(propose: Propose): CustomTool {
@@ -206,6 +242,33 @@ function sideTool(role: SideRole, runSide: RunSideAgent): CustomTool {
       return toolError(`The ${name} failed`);
     },
   });
+}
+
+function commandTool(run: RunCommand, options: { prompt: boolean; via: "chat" | SideRole }): CustomTool {
+  return {
+    description: COMMAND_TOOL_DESCRIPTION,
+    inputSchema: COMMAND_INPUT_SCHEMA,
+    execute: async (args, context) => {
+      const command = typeof args.command === "string" ? args.command : "";
+      const why = typeof args.why === "string" ? args.why.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+      const timeoutSeconds = typeof args.timeout_seconds === "number" && Number.isFinite(args.timeout_seconds) ? args.timeout_seconds : null;
+      const toolCallId = context.toolCallId;
+      try {
+        const reply = await run({
+          command,
+          why,
+          timeoutSeconds,
+          prompt: options.prompt,
+          via: options.via,
+          ...(toolCallId ? { toolCallId } : {}),
+        });
+        return reply.isError ? toolError(reply.text) : reply.text;
+      } catch (error) {
+        const message = error instanceof Error && error.message.trim() !== "" ? error.message : "The command failed";
+        return toolError(message.slice(0, 400));
+      }
+    },
+  };
 }
 
 function questionTool(ask: AskUser): CustomTool {

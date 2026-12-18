@@ -561,7 +561,7 @@ button.md-link:hover { text-decoration-style: solid; }
 .question-card h3 { margin: 0 0 8px; font-size: 15px; }
 .question-card fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .question-block { margin: 0 0 12px; }
-.question-block p { margin: 0 0 6px; }
+.question-block p { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-card label.choice {
   display: flex;
   gap: 8px;

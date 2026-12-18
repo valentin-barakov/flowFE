@@ -4,28 +4,28 @@ overview: "Detailed implementation plan for shell approvals. The SDK's built-in 
 todos:
   - id: spike
     content: "Steps 1-2: scripts/command-spike.ts, npm scripts, gates G1-G6 recorded in decisions.md"
-    status: pending
+    status: completed
   - id: policy
     content: "Steps 3-4: command-policy.ts (parse, default list, decide) and command-rules.ts (saved approvals)"
-    status: pending
+    status: completed
   - id: runner
     content: "Steps 5-6: command-runner.ts (login shell, short env, timeout, output cap, kill) and audit-log.ts"
-    status: pending
+    status: completed
   - id: tool
     content: "Steps 7-8: run_command in custom-tools.ts and command-executor.ts (decide, ask, run, record)"
-    status: pending
+    status: completed
   - id: wiring
     content: "Steps 9-12: tool line and prompt lines, agent-service shell denial and side agents, chat-session audit and halt, session-manager wiring"
-    status: pending
+    status: completed
   - id: ui
     content: "Steps 13-14: two IPC commands, index.ts wiring, Commands section in Setup, pre-wrap for question prompts"
-    status: pending
+    status: completed
   - id: checks
     content: "Step 15: scripts/command-check.ts, npm run check:command, patch the builder check, run everything"
-    status: pending
+    status: completed
   - id: docs
     content: "Step 16: D-28 superseding D-12, and the architecture, ai-service, session-and-questions, ipc-contract, README updates"
-    status: pending
+    status: completed
 isProject: false
 ---
 
@@ -199,26 +199,28 @@ Chat session, on each tool event (own run or a side agent's)
 - ✅ `src/main/store/atomic-write.ts`: `writeAtomic(file, data)`, mode `0600`.
 - ✅ `src/shared/ipc.ts`: `COMMANDS` with `None` for empty input and output. `registerIpc` in `src/main/ipc.ts` handles every key in one `switch`, and `sender-policy.ts` lets only the main window call a command that is not in `PREVIEW_CHANNELS`.
 - ✅ `src/renderer/setup/Setup.tsx`: per-integration sections (`JiraSetup`, `ClickUpSetup`, `GitHubSetup`) take a props object built in `AppScreen.tsx`. `use-setup.ts` keeps a message per integration. `QuestionForm.tsx` renders `<p>{question.prompt}</p>`.
-- ✅ `scripts/instruction-builder-check.ts` has the helpers this plan copies (sandbox folder, fake `AgentService`, `createSessionManager` with fakes), and a test that asserts `disallowedTools` is absent for a plain chat.
+- ✅ `scripts/instruction-builder-check.ts` has the helpers this plan copies (sandbox folder, fake `AgentService`, `createSessionManager` with fakes), and a test that expects `disallowedTools` to be `["shell"]` for a plain chat (Step 15).
 - ✅ `scripts/instruction-sources-spike.ts` is the model for the spike.
+- ✅ A policy that decides what runs without asking. COMPLETED in Step 3.
+- ✅ Saved approvals. COMPLETED in Step 4.
+- ✅ A runner with a timeout, an output cap, and kill. COMPLETED in Step 5.
+- ✅ An audit log. COMPLETED in Step 6.
+- ✅ A tool that runs a command. COMPLETED in Steps 7 and 8.
+- ✅ A tool line for `run_command` and the prompt line. COMPLETED in Step 9.
+- ✅ A shell denial on every chat, and side agents without the shell. COMPLETED in Step 10.
+- ✅ Killing a chat's commands on stop. COMPLETED in Steps 11 and 12.
+- ✅ Two IPC commands and a Commands section in Setup. COMPLETED in Steps 13 and 14.
 
 **Missing**
 
-- ❌ A tool that runs a command: Steps 7 and 8.
-- ❌ A policy that decides what runs without asking: Step 3.
-- ❌ Saved approvals: Step 4.
-- ❌ A runner with a timeout, an output cap, and kill: Step 5.
-- ❌ An audit log: Step 6.
-- ❌ A shell denial on every chat, and side agents without the shell: Step 10.
-- ❌ A tool line for `run_command` and the prompt line: Step 9.
-- ❌ Killing a chat's commands on stop: Steps 11 and 12.
-- ❌ Two IPC commands and a Commands section in Setup: Steps 13 and 14.
-- ❌ Check cases: Step 15.
-- ❌ Docs that still say D-12 holds: Step 16.
+- ✅ Check cases. COMPLETED in Step 15.
+- ✅ Docs that still say D-12 holds. COMPLETED in Step 16.
 
 ## Implementation Steps
 
-### Step 1: Spike the SDK and record the gates
+### ✅ Step 1: Spike the SDK and record the gates
+
+Added `scripts/command-spike.ts` and ran `npm run spike:command`. Gates: G1 build, G2 ok, G3 keep Task, G4 build, G5 use -lic (G5a missing node, G5b yes), G6 stream name `mcp` with `args.toolName` `run_command`.
 
 This step writes a script and changes no app code. Run it once with a real key, then write the results into `docs/decisions.md` in Step 16. The rest of the plan does not wait on it, except for two switches: G3 decides whether `task` is also denied, and G5 decides the shell flag.
 
@@ -421,7 +423,9 @@ void main();
 
 **Depends on**: none
 
-### Step 2: Add the npm scripts
+### ✅ Step 2: Add the npm scripts
+
+Added `check:command` after `check:builder` and `spike:command` after `spike:sources` in `package.json`.
 
 **File**: `package.json`
 
@@ -447,7 +451,9 @@ The `spike:sources` line gets a trailing comma, and `spike:command` is the last 
 
 **Depends on**: Step 1
 
-### Step 3: Add the command policy
+### ✅ Step 3: Add the command policy
+
+Added `src/main/chat/command-policy.ts` with `parseCommand`, `decide`, `timeoutMs`, the default list, and `NEVER_REMEMBER`.
 
 **File**: `src/main/chat/command-policy.ts`
 
@@ -578,7 +584,9 @@ export function timeoutMs(seconds: number | null): number {
 
 **Depends on**: none
 
-### Step 4: Add the saved approvals store
+### ✅ Step 4: Add the saved approvals store
+
+Added `src/main/store/command-rules.ts` (`createCommandRules` for `userData/command-rules.json`, written with `writeAtomic`).
 
 **File**: `src/main/store/command-rules.ts`
 
@@ -657,7 +665,9 @@ export function createCommandRules(options: { userDataDir: string }): CommandRul
 
 **Depends on**: none
 
-### Step 5: Add the command runner
+### ✅ Step 5: Add the command runner
+
+Added `src/main/chat/command-runner.ts` (`createCommandRunner`, default `/bin/zsh` with `-lc`, short env, timeout, output cap, `killAll`).
 
 **File**: `src/main/chat/command-runner.ts`
 
@@ -844,7 +854,9 @@ function capture(limit: number): { write(chunk: Buffer | string): void; result()
 
 **Depends on**: none
 
-### Step 6: Add the audit log
+### ✅ Step 6: Add the audit log
+
+Added `src/main/store/audit-log.ts` (`createAuditLog` for `userData/audit/<day>.jsonl`, `redact`, `cleanSummary`, 30-day prune).
 
 **File**: `src/main/store/audit-log.ts`
 
@@ -957,7 +969,9 @@ export function createAuditLog(options: { userDataDir: string; now?: () => Date 
 
 **Depends on**: none
 
-### Step 7: Add `run_command` to the tool map
+### ✅ Step 7: Add `run_command` to the tool map
+
+Added `run_command` to `customTools` when `delegates.runCommand` is set, and `sideCommandTools` (never prompts). Builder maps and maps without `runCommand` are unchanged.
 
 **File**: `src/main/chat/custom-tools.ts`
 
@@ -1059,7 +1073,9 @@ The existing `Delegates` doc comment above the type is replaced by the one in th
 
 **Depends on**: none
 
-### Step 8: Add the command executor
+### ✅ Step 8: Add the command executor
+
+Added `src/main/chat/command-executor.ts` (`createCommandExecutor`: decide, ask, run, record, and `halt`).
 
 **File**: `src/main/chat/command-executor.ts`
 
@@ -1222,7 +1238,9 @@ function serial(): <T>(task: () => Promise<T>) => Promise<T> {
 
 **Depends on**: Steps 3, 4, 5, 6, 7
 
-### Step 9: Show the command, and tell the agent
+### ✅ Step 9: Show the command, and tell the agent
+
+Landed `commandLabel` (`$ <command>` when the call name or `toolName` contains `run_command`; an MCP call named `mcp` with `args.toolName` `run_command` and `args.args.command` shows that command and sets `command: true`), plus the `RUN_COMMAND` line on repo and custom-agent prompts. A builder prompt is unchanged.
 
 **File**: `src/main/chat/tool-summary.ts`
 
@@ -1346,7 +1364,9 @@ import {
 
 **Depends on**: none (Step 15 tests them)
 
-### Step 10: Always deny the shell, and rebuild the side agents
+### ✅ Step 10: Always deny the shell, and rebuild the side agents
+
+Landed `disallowedTools: ["shell"]` on every non-builder chat (`NO_SHELL` is `["shell"]` only; `"task"` was not added), `BUILDER_DENIED` for a builder, reviewer tools `read`, `grep`, `glob`, `ls`, `mcp` (no shell), architect denial `["shell", "task"]`, and `sideCommandTools` when that map is not empty.
 
 **File**: `src/main/chat/agent-service.ts`
 
@@ -1402,7 +1422,9 @@ const NO_SHELL: ToolName[] = ["shell"];
 
 **Depends on**: Step 7
 
-### Step 11: Record tool calls and stop a chat's commands
+### ✅ Step 11: Record tool calls and stop a chat's commands
+
+Landed optional `audit` and `halt` on `RepoSessionOptions`, `RunRecord.audited`, one audit line per tool call start and end (skipping `run_command`), and `halt` next to `closePending` on stop, run error or finish, and dispose.
 
 **File**: `src/main/chat/chat-session.ts`
 
@@ -1531,7 +1553,9 @@ In `dispose`:
 
 **Depends on**: Steps 6 and 9
 
-### Step 12: Wire one executor per chat
+### ✅ Step 12: Wire one executor per chat
+
+Landed optional `commands` and `audit` on the session manager, one executor per non-builder chat when `commands` is set (`delegates.runCommand`, session `audit` and `halt`), shared `askVia`, and `auditFolder` / `clearCommandRules`.
 
 **File**: `src/main/chat/session-manager.ts`
 
@@ -1632,7 +1656,9 @@ Add `auditFolder` and `clearCommandRules` to the returned object, next to `shutd
 
 **Depends on**: Steps 8, 10, 11
 
-### Step 13: Add two IPC commands and build the pieces at startup
+### ✅ Step 13: Add two IPC commands and build the pieces at startup
+
+Landed `flow:audit.open` and `flow:commands.clear` (no input, no output), the `shell.openPath` and `clearCommandRules` cases, and startup wiring of the audit log, saved-commands store, and runner as `createCommandRunner({ args: ["-lic"] })`.
 
 **File**: `src/shared/ipc.ts`
 
@@ -1717,7 +1743,9 @@ If gate G5 says `-lic`, the runner line becomes `createCommandRunner({ args: ["-
 
 **Depends on**: Steps 5, 6, 12
 
-### Step 14: Add the Commands section to Setup
+### ✅ Step 14: Add the Commands section to Setup
+
+Landed `CommandsSetup` after Mode, the folder-notes sentence, `commandsMessage` / `commandsUpdate`, the Setup props from `AppScreen`, and `white-space: pre-wrap` on question prompts.
 
 **File**: `src/renderer/setup/CommandsSetup.tsx`
 
@@ -1888,7 +1916,9 @@ import type { CommandsSetupProps } from "../setup/CommandsSetup.js";
 
 **Depends on**: Step 13
 
-### Step 15: Add the checks and patch the existing one
+### ✅ Step 15: Add the checks and patch the existing one
+
+Landed: `scripts/command-check.ts` (24 cases) and the renamed `disallowedTools` test in `scripts/instruction-builder-check.ts`. `npm run check:command` passed.
 
 **File**: `scripts/instruction-builder-check.ts`
 
@@ -2499,7 +2529,9 @@ test("without commands or an audit log the manager refuses the two actions and c
 
 **Depends on**: Steps 2 to 14
 
-### Step 16: Update documentation
+### ✅ Step 16: Update documentation
+
+Landed: D-28 (shell is `/bin/zsh -lic`, from gate G5), D-12 heading, D-13 sentence, Q-4, and the architecture, ai-service, session, IPC, README, and custom-tools updates. `custom-tools.md` was not in the file list; the tools table and the `Agent.create` paragraph the step named now live there. D-11 lists the sixth prompt line, and D-19 no longer says the reviewer has the built-in shell.
 
 **File**: `docs/decisions.md`
 
@@ -2694,32 +2726,32 @@ Run these from `/Users/valentinbarakov/Projects/flowFE`.
 
 ## Files to Modify
 
-- `scripts/command-spike.ts` (new), Step 1
-- `package.json`, Step 2
-- `src/main/chat/command-policy.ts` (new), Step 3
-- `src/main/store/command-rules.ts` (new), Step 4
-- `src/main/chat/command-runner.ts` (new), Step 5
-- `src/main/store/audit-log.ts` (new), Step 6
-- `src/main/chat/custom-tools.ts`, Step 7
-- `src/main/chat/command-executor.ts` (new), Step 8
-- `src/main/chat/tool-summary.ts`, Step 9
-- `src/main/chat/stream.ts`, Step 9
-- `src/main/chat/prompt.ts`, Step 9
-- `src/main/chat/agent-prompt.ts`, Step 9
-- `src/main/chat/agent-service.ts`, Step 10
-- `src/main/chat/chat-session.ts`, Step 11
-- `src/main/chat/session-manager.ts`, Step 12
-- `src/shared/ipc.ts`, Step 13
-- `src/main/ipc.ts`, Step 13
-- `src/main/index.ts`, Step 13
-- `src/renderer/setup/CommandsSetup.tsx` (new), Step 14
-- `src/renderer/setup/Setup.tsx`, Step 14
-- `src/renderer/app/use-setup.ts`, Step 14
-- `src/renderer/app/AppScreen.tsx`, Step 14
-- `src/renderer/styles.css`, Step 14
-- `scripts/instruction-builder-check.ts`, Step 15
-- `scripts/command-check.ts` (new), Step 15
-- `docs/decisions.md`, `docs/architecture.md`, `docs/ai-service.md`, `docs/session-and-questions.md`, `docs/ipc-contract.md`, `docs/README.md`, `README.md`, Step 16
+- ✅ `scripts/command-spike.ts` (new), Step 1
+- ✅ `package.json`, Step 2
+- ✅ `src/main/chat/command-policy.ts` (new), Step 3
+- ✅ `src/main/store/command-rules.ts` (new), Step 4
+- ✅ `src/main/chat/command-runner.ts` (new), Step 5
+- ✅ `src/main/store/audit-log.ts` (new), Step 6
+- ✅ `src/main/chat/custom-tools.ts`, Step 7
+- ✅ `src/main/chat/command-executor.ts` (new), Step 8
+- ✅ `src/main/chat/tool-summary.ts`, Step 9
+- ✅ `src/main/chat/stream.ts`, Step 9
+- ✅ `src/main/chat/prompt.ts`, Step 9
+- ✅ `src/main/chat/agent-prompt.ts`, Step 9
+- ✅ `src/main/chat/agent-service.ts`, Step 10
+- ✅ `src/main/chat/chat-session.ts`, Step 11
+- ✅ `src/main/chat/session-manager.ts`, Step 12
+- ✅ `src/shared/ipc.ts`, Step 13
+- ✅ `src/main/ipc.ts`, Step 13
+- ✅ `src/main/index.ts`, Step 13
+- ✅ `src/renderer/setup/CommandsSetup.tsx` (new), Step 14
+- ✅ `src/renderer/setup/Setup.tsx`, Step 14
+- ✅ `src/renderer/app/use-setup.ts`, Step 14
+- ✅ `src/renderer/app/AppScreen.tsx`, Step 14
+- ✅ `src/renderer/styles.css`, Step 14
+- ✅ `scripts/instruction-builder-check.ts`, Step 15
+- ✅ `scripts/command-check.ts` (new), Step 15
+- ✅ `docs/decisions.md`, `docs/architecture.md`, `docs/ai-service.md`, `docs/session-and-questions.md`, `docs/ipc-contract.md`, `docs/custom-tools.md`, `docs/README.md`, `README.md`, Step 16
 
 ## Implementation Order
 
@@ -2735,14 +2767,24 @@ Run these from `/Users/valentinbarakov/Projects/flowFE`.
 
 ## Documentation Update
 
-See Step 16. D-28 supersedes D-12, and the architecture, AI service, session, IPC, and README docs change because the change adds a concept (shell approval), a data file (`command-rules.json`), a log (`audit/`), a tool (`run_command`), and two commands.
+See Step 16. D-28 supersedes D-12, and the architecture, AI service, session, IPC, custom-tools, and README docs change because the change adds a concept (shell approval), a data file (`command-rules.json`), a log (`audit/`), a tool (`run_command`), and two commands.
+
+Not affected: `docs/dependency-graph.md` (import direction is unchanged; it does not list every chat file) and `docs/project-graph.md` (no new folder).
 
 ## Open Questions
 
 These change the design, so the spike answers them before the steps that depend on them are final.
 
-1. **Does a Task subagent keep the built-in shell (G3)?** If it does, `task` is denied for every chat and the subagent cards go away. Step 10.
-2. **Does a long wait inside a custom tool survive (G2)?** If the SDK times out the tool, an approval card cannot wait indefinitely and needs a time limit, or the tool must return a "waiting" result. Step 8.
-3. **Does `zsh -lc` find `node`, `gh`, and `git` with a Finder-launch `PATH` (G5)?** If not, use `-lic`, and check that its prompt noise does not leak into `stdout`. Step 13.
-4. **What name and arguments does the stream give for a custom tool call (G6)?** `commandLabel` assumes the call's name or its `toolName` contains `run_command`. If neither does, the tool line and the audit skip fall back to `toolDetail`. Step 9.
-5. **Does a reviewer with `tools: [read, grep, glob, ls, mcp]` see only its `run_command` and the project's MCP servers (G4)?** If a project MCP server can write files, the reviewer is no longer read-only. The docs state this either way. Step 10.
+Recorded answer (2026-12-18): the spike (Step 1) answers each question below. Continue, and stop only if a gate says to redesign or to decide with the owner.
+
+1. **Does a Task subagent keep the built-in shell (G3)?** If it does, `task` is denied for every chat and the subagent cards go away. Step 10. **Answer (2026-12-18):** no. Gate: keep Task. `task` was not denied.
+2. **Does a long wait inside a custom tool survive (G2)?** If the SDK times out the tool, an approval card cannot wait indefinitely and needs a time limit, or the tool must return a "waiting" result. Step 8. **Answer (2026-12-18):** yes. A 180 second wait returned.
+3. **Does `zsh -lc` find `node`, `gh`, and `git` with a Finder-launch `PATH` (G5)?** If not, use `-lic`, and check that its prompt noise does not leak into `stdout`. Step 13. **Answer (2026-12-18):** `-lc` missed node. `-lic` found node, gh, and git. Gate: use `-lic`. `index.ts` passes `args: ["-lic"]`.
+4. **What name and arguments does the stream give for a custom tool call (G6)?** `commandLabel` assumes the call's name or its `toolName` contains `run_command`. If neither does, the tool line and the audit skip fall back to `toolDetail`. Step 9. **Answer (2026-12-18):** name `mcp`, `args.toolName` `run_command`, `args.args.command` the command.
+5. **Does a reviewer with `tools: [read, grep, glob, ls, mcp]` see only its `run_command` and the project's MCP servers (G4)?** If a project MCP server can write files, the reviewer is no longer read-only. The docs state this either way. Step 10. **Answer (2026-12-18):** build. The reviewer calls `run_command`, cannot write a file, and has no built-in shell.
+
+## Review fixes
+
+2026-12-18: Redaction now hides a prefixed token, password, or API key, an `Authorization` scheme plus its value, and a `://user:pass@` URL. A wrapped `run_command` is treated as Mango's only when `providerIdentifier` or `serverIdentifier` is `custom-user-tools`. The command check covers one audit line per call and phase, skipped `run_command` events, the reviewer `side` tag, and `halt` on done, error, and dispose. A second identical command in one turn reads the saved rule inside the approval lock, and the rule is saved before that lock is released. The superseded access-levels plan is deleted. Setup shows "Saved commands cleared" after Forget approved commands. The docs name the `run_command` exception.
+
+2026-12-18: `cleanSummary` caps its input at twice `AUDIT_SUMMARY_MAX` before `redact`, then still keeps the first `AUDIT_SUMMARY_MAX` characters. A long space-free command, including a refused one recorded in full, no longer runs the token rule on the whole string. The command check records that case and asserts the stored summary stays within the cap.

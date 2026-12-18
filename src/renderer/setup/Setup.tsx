@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentMode, Settings, Theme } from "../../shared/ipc.js";
 import { Bot } from "../chat/Bot.js";
 import type { ModelChoice } from "../state.js";
+import { CommandsSetup, type CommandsSetupProps } from "./CommandsSetup.js";
 import { ClickUpSetup, type ClickUpSetupProps } from "./ClickUpSetup.js";
 import { GitHubSetup, type GitHubSetupProps } from "./GitHubSetup.js";
 import { JiraSetup, type JiraSetupProps } from "./JiraSetup.js";
@@ -24,9 +25,10 @@ type SetupProps = {
   jira: JiraSetupProps;
   clickup: ClickUpSetupProps;
   github: GitHubSetupProps;
+  commands: CommandsSetupProps;
 };
 
-export function Setup({ settings, models, modelsError, pending, repos, locked, onSaveKey, onClearKey, onPickFolder, onModel, onTheme, onMode, onBack, backLabel, jira, clickup, github }: SetupProps) {
+export function Setup({ settings, models, modelsError, pending, repos, locked, onSaveKey, onClearKey, onPickFolder, onModel, onTheme, onMode, onBack, backLabel, jira, clickup, github, commands }: SetupProps) {
   const [replacing, setReplacing] = useState(false);
   const [key, setKey] = useState("");
   const showKeyField = !settings.keySet || replacing;
@@ -106,7 +108,7 @@ export function Setup({ settings, models, modelsError, pending, repos, locked, o
             <p className="meta">{repos.map((repo) => (repo.name === "." ? "This folder" : repo.name)).join(", ")}</p>
           ) : null}
           <div className="setup-notes">
-            <p>The agent can run shell commands and edit files in these repos without asking you first.</p>
+            <p>The agent asks before it runs most commands. It edits files in these repos without asking.</p>
             <p>Rules and skills from the repo you message are loaded first, then your Cursor skills. A project skill wins when both cover the same request. The agent may also see other instruction sources.</p>
           </div>
         </section>
@@ -136,6 +138,8 @@ export function Setup({ settings, models, modelsError, pending, repos, locked, o
           <label>Mode</label>
           <ModeSwitch mode={settings.mode} disabled={pending || locked} onMode={onMode} />
         </section>
+
+        <CommandsSetup {...commands} pending={pending} />
 
         <JiraSetup {...jira} pending={pending} />
 
