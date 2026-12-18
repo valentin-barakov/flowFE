@@ -7,6 +7,8 @@ import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, t
 import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
 import { AgentStoreError, type CustomAgentStore } from "./store/agent-store.js";
+import { implementState } from "./store/implement-state.js";
+import { ImplementStoreError, type ImplementStore } from "./store/implement-store.js";
 import { GithubError, type GithubService } from "./github/github-service.js";
 import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { ClickupError, type ClickupService } from "./clickup/clickup-service.js";
@@ -34,6 +36,7 @@ export function registerIpc(
   clickup: ClickupService,
   github: GithubService,
   customAgents: CustomAgentStore,
+  implement: ImplementStore,
 ): void {
   const channels = Object.keys(COMMANDS) as CommandChannel[];
   for (const channel of channels) {
@@ -45,7 +48,7 @@ export function registerIpc(
       const parsed = COMMANDS[channel].input.safeParse(input);
       if (!parsed.success) return failure("invalid_input", issueMessage(parsed.error), false);
       try {
-        const value = await run(channel, parsed.data, host, manager, files, jira, clickup, github, customAgents);
+        const value = await run(channel, parsed.data, host, manager, files, jira, clickup, github, customAgents, implement);
         const checked = COMMANDS[channel].output.safeParse(value);
         if (!checked.success) return failure("io_error", "The app sent a bad response", false);
         return { ok: true, value: checked.data };
@@ -58,6 +61,7 @@ export function registerIpc(
         if (error instanceof GithubError) return failure(error.code, error.message, error.retryable);
         if (error instanceof CursorOpenError) return failure(error.code, error.message, error.retryable);
         if (error instanceof MarkdownError) return failure(error.code, error.message, error.retryable);
+        if (error instanceof ImplementStoreError) return failure(error.code, error.message, error.retryable);
         return failure("io_error", "Something went wrong", false);
       }
     });
@@ -80,6 +84,7 @@ async function run<C extends CommandChannel>(
   clickup: ClickupService,
   github: GithubService,
   customAgents: CustomAgentStore,
+  implement: ImplementStore,
 ): Promise<OutputOf<C>> {
   switch (channel) {
     case "flow:settings.get":
@@ -216,6 +221,8 @@ async function run<C extends CommandChannel>(
     case "flow:jira.open":
       await jira.open((input as InputOf<"flow:jira.open">).key);
       return {} as OutputOf<C>;
+    case "flow:jira.ticket":
+      return (await jira.ticket((input as InputOf<"flow:jira.ticket">).key)) as OutputOf<C>;
     case "flow:clickup.status":
       return clickup.status() as OutputOf<C>;
     case "flow:clickup.saveToken":
@@ -229,6 +236,8 @@ async function run<C extends CommandChannel>(
     case "flow:clickup.open":
       await clickup.open((input as InputOf<"flow:clickup.open">).id);
       return {} as OutputOf<C>;
+    case "flow:clickup.ticket":
+      return (await clickup.ticket((input as InputOf<"flow:clickup.ticket">).id)) as OutputOf<C>;
     case "flow:github.status":
       return github.status() as OutputOf<C>;
     case "flow:github.saveRepoToken":
@@ -259,6 +268,8 @@ async function run<C extends CommandChannel>(
     case "flow:github.open":
       await github.open(input as InputOf<"flow:github.open">);
       return {} as OutputOf<C>;
+    case "flow:github.ticket":
+      return (await github.ticket(input as InputOf<"flow:github.ticket">)) as OutputOf<C>;
     case "flow:github.openReview":
       await github.openReview(input as InputOf<"flow:github.openReview">);
       return {} as OutputOf<C>;
@@ -356,6 +367,16 @@ async function run<C extends CommandChannel>(
     case "flow:customAgents.memoryWrite": {
       const body = input as InputOf<"flow:customAgents.memoryWrite">;
       return { text: customAgents.writeMemory(body.id, body.text) } as OutputOf<C>;
+    }
+    case "flow:implement.get":
+      return implementState(manager, customAgents, implement.get()) as OutputOf<C>;
+    case "flow:implement.save": {
+      const next = input as InputOf<"flow:implement.save">;
+      const checked = implementState(manager, customAgents, next);
+      if (checked.notices.length > 0) {
+        throw new ImplementStoreError("invalid_input", checked.notices[0] ?? "That agent or skill is gone.");
+      }
+      return { config: implement.save(next), notices: [] } as OutputOf<C>;
     }
     default:
       return assertNever(channel);

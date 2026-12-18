@@ -31,6 +31,7 @@ import {
   InstructionKindSchema,
   InstructionScopeSchema,
 } from "./instruction-draft.js";
+import { ImplementConfigSchema, ImplementStateSchema, TicketContextSchema } from "./implement.js";
 
 export const ErrorCodeSchema = z.enum([
   "not_allowed",
@@ -596,6 +597,8 @@ export const COMMANDS = {
     input: z.object({ id: AgentIdSchema, text: MemoryTextSchema }).strict(),
     output: z.object({ text: z.string() }),
   },
+  "flow:implement.get": { input: None, output: ImplementStateSchema },
+  "flow:implement.save": { input: ImplementConfigSchema, output: ImplementStateSchema },
   "flow:jira.status": { input: None, output: JiraStatusSchema },
   "flow:jira.save": {
     input: z
@@ -616,6 +619,10 @@ export const COMMANDS = {
     input: z.object({ key: IssueKeySchema }).strict(),
     output: None,
   },
+  "flow:jira.ticket": {
+    input: z.object({ key: IssueKeySchema }).strict(),
+    output: TicketContextSchema,
+  },
   "flow:clickup.status": { input: None, output: ClickupStatusSchema },
   "flow:clickup.saveToken": {
     input: z.object({ token: ClickupTokenSchema }).strict(),
@@ -633,6 +640,10 @@ export const COMMANDS = {
   "flow:clickup.open": {
     input: z.object({ id: ClickupTaskIdSchema }).strict(),
     output: None,
+  },
+  "flow:clickup.ticket": {
+    input: z.object({ id: ClickupTaskIdSchema }).strict(),
+    output: TicketContextSchema,
   },
   "flow:github.status": { input: None, output: GithubStatusSchema },
   "flow:github.saveRepoToken": {
@@ -677,6 +688,16 @@ export const COMMANDS = {
       })
       .strict(),
     output: None,
+  },
+  "flow:github.ticket": {
+    input: z
+      .object({
+        repo: RepoFullNameSchema,
+        kind: GithubItemKindSchema,
+        number: z.number().int().min(1).max(999_999_999),
+      })
+      .strict(),
+    output: TicketContextSchema,
   },
   "flow:github.openReview": {
     input: z

@@ -1,14 +1,31 @@
 import { useEffect, useState } from "react";
+import { summaryTicket } from "../../shared/implement.js";
 import type { JiraIssue, JiraStatus } from "../../shared/ipc.js";
 import {
-  implementPrompt,
   issueBrowseUrl,
   jiraReady,
   siteLabel,
   ticketColumn,
   type TicketColumn,
 } from "../../shared/jira.js";
+import type { ImplementInput } from "../implement/types.js";
+import { ImplementSettingsButton } from "../implement/ImplementSettingsButton.js";
+import { useImplementClick } from "../implement/use-implement-click.js";
 import { TicketBoard } from "./TicketBoard.js";
+
+function implementInput(issue: JiraIssue, url: string): ImplementInput {
+  return {
+    summary: summaryTicket({
+      source: "jira",
+      key: issue.key,
+      url,
+      title: issue.summary,
+      type: issue.type,
+      status: issue.status,
+    }),
+    load: () => window.flow.invoke("flow:jira.ticket", { key: issue.key }),
+  };
+}
 
 type Load =
   | { kind: "loading" }
@@ -19,14 +36,17 @@ type JiraTicketsProps = {
   status: JiraStatus | null;
   onBack: () => void;
   onSetup: () => void;
-  onImplement: (text: string) => void;
+  onImplement: (input: ImplementInput) => Promise<string | null>;
+  settingsOpen: boolean;
+  onImplementSettings: () => void;
 };
 
-export function JiraTickets({ status, onBack, onSetup, onImplement }: JiraTicketsProps) {
+export function JiraTickets({ status, onBack, onSetup, onImplement, settingsOpen, onImplementSettings }: JiraTicketsProps) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const { busyId, click } = useImplementClick(onImplement, setNotice);
   const ready = jiraReady(status);
 
   useEffect(() => {
@@ -172,13 +192,13 @@ export function JiraTickets({ status, onBack, onSetup, onImplement }: JiraTicket
               <button
                 type="button"
                 className="btn"
-                disabled={url === null}
-                title={url === null ? "Ticket link is not available" : "Open a new chat for this ticket"}
+                disabled={url === null || busyId !== null}
+                title={url === null ? "Ticket link is not available" : "Fill the Implement prompt with this ticket"}
                 onClick={() => {
-                  if (url !== null) onImplement(implementPrompt(url));
+                  if (url !== null) void click(issue.key, implementInput(issue, url));
                 }}
               >
-                Implement
+                {busyId === issue.key ? "Loading…" : "Implement"}
               </button>
             </li>
           );
@@ -209,6 +229,7 @@ export function JiraTickets({ status, onBack, onSetup, onImplement }: JiraTicket
               Refresh
             </button>
           ) : null}
+          <ImplementSettingsButton open={settingsOpen} onClick={onImplementSettings} />
           <button type="button" className="btn" onClick={onSetup}>
             Setup
           </button>

@@ -27,6 +27,7 @@ import type {
   GithubReposResult,
   GithubStatus,
 } from "../../shared/ipc.js";
+import type { TicketContext } from "../../shared/implement.js";
 import type { SecretBox } from "../store/settings-store.js";
 import { createGithubClient } from "./github-client.js";
 import { GithubError, httpFailure, unreadable } from "./github-error.js";
@@ -36,6 +37,7 @@ import {
   parsePrsResponse,
   parseProjectsResponse,
   parseRepoRows,
+  parseTicketResponse,
   parseUserLogin,
   parseViewerLogin,
 } from "./github-parse.js";
@@ -44,6 +46,8 @@ import {
   PRS_QUERY,
   PROJECTS_QUERY,
   REPOS_URL,
+  TICKET_COMMENTS,
+  TICKET_QUERY,
   TOKEN_PAGES,
   USER_URL,
   VIEWER_QUERY,
@@ -73,6 +77,8 @@ export type GithubService = {
     cursor?: string | undefined;
   }): Promise<GithubItemsResult>;
   open(input: { repo: string; kind: GithubItemKind; number: number }): Promise<void>;
+  /** The full issue or pull request for the Implement prompt. */
+  ticket(input: { repo: string; kind: GithubItemKind; number: number }): Promise<TicketContext>;
   /** Opens pr-reviews/<number>.md in the markdown preview when that file is in the local checkout. */
   openReview(input: { repo: string; number: number }): Promise<void>;
   /** True when pr-reviews/<number>.md is a saved review in the local checkout. Reads the disk only, never GitHub. */
@@ -337,6 +343,29 @@ export function createGithubService(options: GithubOptions): GithubService {
     await browse(url);
   }
 
+  async function ticket(input: { repo: string; kind: GithubItemKind; number: number }): Promise<TicketContext> {
+    if (itemUrl(input.repo, input.kind, input.number) === null) {
+      throw new GithubError("invalid_input", "Unknown pull request or issue.", false);
+    }
+    const data = load();
+    const token = data.repoToken ?? data.projectToken;
+    if (token === null) throw new GithubError("not_ready", "Add a GitHub token in Setup.", false);
+    const scope = data.repoToken !== null ? "repo" : "read:project";
+    const [owner, name] = input.repo.split("/");
+    const answer = await graphql(token, scope, TICKET_QUERY, {
+      owner,
+      name,
+      number: input.number,
+      comments: TICKET_COMMENTS,
+    });
+    const parsed = parseTicketResponse(answer, input.repo, input.number);
+    if (parsed === null) throw unreadable();
+    if (parsed === "missing") {
+      throw new GithubError("not_found", "GitHub could not find that item for this token.", false);
+    }
+    return parsed;
+  }
+
   async function openReview(input: { repo: string; number: number }): Promise<void> {
     if (!isRepoFullName(input.repo) || !load().selectedRepos.includes(input.repo)) {
       throw new GithubError("invalid_input", "Pick that repository in Setup first.", false);
@@ -394,6 +423,7 @@ export function createGithubService(options: GithubOptions): GithubService {
     selectProjects,
     projectItems,
     open,
+    ticket,
     openReview,
     reviewReady,
     openTokenPage,

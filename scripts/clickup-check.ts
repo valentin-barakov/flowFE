@@ -16,7 +16,7 @@ import {
   isFinishedStatusType,
   workspaceLabel,
 } from "../src/shared/clickup.ts";
-import { implementPrompt, ticketColumn } from "../src/shared/jira.ts";
+import { ticketColumn } from "../src/shared/jira.ts";
 import {
   emptySlice,
   initialState,
@@ -169,16 +169,17 @@ test("a task response keeps good open rows and falls back for the last page", ()
   assert.equal(parseTasksResponse("nope"), null);
 });
 
-test("Implement opens New chat with the task link and asks for a folder", () => {
-  const url = clickupTaskUrl("86abc1");
-  assert.ok(url !== null);
-  const text = implementPrompt(url);
-  assert.equal(text, "implement ticket https://app.clickup.com/t/86abc1 @");
+test("Implement opens New chat with the prompt and asks for a folder", () => {
+  const text = "Implement this ticket.\n\nWork in @";
   const opened = reducer(app({ clickupOpen: true }), { type: "implement-ticket", text });
   assert.equal(opened.clickupOpen, false);
   assert.equal(screenOf(opened), "home");
   assert.equal(opened.homeDraft, text);
+  assert.equal(opened.homeNotice, null);
   assert.equal(opened.homePickFolder, true);
+  assert.equal(reducer(opened, { type: "open-home" }).homePickFolder, false);
+  const named = reducer(app({ clickupOpen: true }), { type: "implement-ticket", text: "Work in @api" });
+  assert.equal(named.homePickFolder, false);
 });
 
 test("save with one workspace chooses it and never returns or stores the token in plain text", async () => {

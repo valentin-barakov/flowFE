@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { itemUrl, projectColumn, projectsReady, shortRepoName } from "../../shared/github.js";
+import { summaryTicket } from "../../shared/implement.js";
 import type { GithubItem, GithubStatus } from "../../shared/ipc.js";
-import { implementPrompt, type TicketColumn } from "../../shared/jira.js";
+import type { TicketColumn } from "../../shared/jira.js";
+import type { ImplementInput } from "../implement/types.js";
+import { ImplementSettingsButton } from "../implement/ImplementSettingsButton.js";
+import { useImplementClick } from "../implement/use-implement-click.js";
 import { TicketBoard } from "../jira/TicketBoard.js";
 
 type Load =
@@ -13,7 +17,9 @@ type GitHubProjectsProps = {
   status: GithubStatus | null;
   onBack: () => void;
   onSetup: () => void;
-  onImplement: (text: string) => void;
+  onImplement: (input: ImplementInput) => Promise<string | null>;
+  settingsOpen: boolean;
+  onImplementSettings: () => void;
 };
 
 const KIND_LABEL = { issue: "Issue", pr: "PR", draft: "Draft" } as const;
@@ -28,7 +34,25 @@ function keyOf(item: GithubItem): string {
   return `${item.repo}#${item.number}`;
 }
 
-export function GitHubProjects({ status, onBack, onSetup, onImplement }: GitHubProjectsProps) {
+function implementInput(item: GithubItem): ImplementInput | null {
+  if (item.kind === "draft" || item.repo === null || item.number === null) return null;
+  const { repo, number, kind } = item;
+  const url = itemUrl(repo, kind, number);
+  if (url === null) return null;
+  return {
+    summary: summaryTicket({
+      source: "github",
+      key: `${repo}#${number}`,
+      url,
+      title: item.title,
+      status: item.status,
+      type: kind === "pr" ? "Pull request" : "Issue",
+    }),
+    load: () => window.flow.invoke("flow:github.ticket", { repo, kind, number }),
+  };
+}
+
+export function GitHubProjects({ status, onBack, onSetup, onImplement, settingsOpen, onImplementSettings }: GitHubProjectsProps) {
   const ready = projectsReady(status);
   const projects = status?.projects.selected ?? [];
   const [picked, setPicked] = useState<string | null>(null);
@@ -38,6 +62,7 @@ export function GitHubProjects({ status, onBack, onSetup, onImplement }: GitHubP
   const [attempt, setAttempt] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const { busyId, click } = useImplementClick(onImplement, setNotice);
 
   useEffect(() => {
     if (!ready || activeId === null) return;
@@ -147,6 +172,7 @@ export function GitHubProjects({ status, onBack, onSetup, onImplement }: GitHubP
         onLoadMore={(cursor) => void loadMore(cursor)}
         renderCard={(item) => {
           const url = linkOf(item);
+          const input = implementInput(item);
           return (
             <li key={item.id} className="ticket-card">
               <button
@@ -167,13 +193,13 @@ export function GitHubProjects({ status, onBack, onSetup, onImplement }: GitHubP
               <button
                 type="button"
                 className="btn"
-                disabled={url === null}
-                title={url === null ? "A draft item has no link" : "Open a new chat for this item"}
+                disabled={input === null || busyId !== null}
+                title={input === null ? "A draft item has no link" : "Fill the Implement prompt with this item"}
                 onClick={() => {
-                  if (url !== null) onImplement(implementPrompt(url));
+                  if (input !== null) void click(item.id, input);
                 }}
               >
-                Implement
+                {busyId === item.id ? "Loading…" : "Implement"}
               </button>
             </li>
           );
@@ -222,6 +248,7 @@ export function GitHubProjects({ status, onBack, onSetup, onImplement }: GitHubP
               Refresh
             </button>
           ) : null}
+          <ImplementSettingsButton open={settingsOpen} onClick={onImplementSettings} />
           <button type="button" className="btn" onClick={onSetup}>
             Setup
           </button>

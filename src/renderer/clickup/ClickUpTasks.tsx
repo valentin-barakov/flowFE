@@ -1,8 +1,25 @@
 import { useEffect, useState } from "react";
 import { clickupReady, clickupTaskUrlFor, workspaceLabel } from "../../shared/clickup.js";
+import { summaryTicket } from "../../shared/implement.js";
 import type { ClickupStatus, ClickupTask } from "../../shared/ipc.js";
-import { implementPrompt, ticketColumn, type TicketColumn } from "../../shared/jira.js";
+import { ticketColumn, type TicketColumn } from "../../shared/jira.js";
+import type { ImplementInput } from "../implement/types.js";
+import { ImplementSettingsButton } from "../implement/ImplementSettingsButton.js";
+import { useImplementClick } from "../implement/use-implement-click.js";
 import { TicketBoard } from "../jira/TicketBoard.js";
+
+function implementInput(task: ClickupTask): ImplementInput {
+  return {
+    summary: summaryTicket({
+      source: "clickup",
+      key: task.id,
+      url: clickupTaskUrlFor(task.id),
+      title: task.name,
+      status: task.status,
+    }),
+    load: () => window.flow.invoke("flow:clickup.ticket", { id: task.id }),
+  };
+}
 
 type Load =
   | { kind: "loading" }
@@ -13,14 +30,17 @@ type ClickUpTasksProps = {
   status: ClickupStatus | null;
   onBack: () => void;
   onSetup: () => void;
-  onImplement: (text: string) => void;
+  onImplement: (input: ImplementInput) => Promise<string | null>;
+  settingsOpen: boolean;
+  onImplementSettings: () => void;
 };
 
-export function ClickUpTasks({ status, onBack, onSetup, onImplement }: ClickUpTasksProps) {
+export function ClickUpTasks({ status, onBack, onSetup, onImplement, settingsOpen, onImplementSettings }: ClickUpTasksProps) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const { busyId, click } = useImplementClick(onImplement, setNotice);
   const ready = clickupReady(status);
 
   useEffect(() => {
@@ -137,7 +157,6 @@ export function ClickUpTasks({ status, onBack, onSetup, onImplement }: ClickUpTa
         loadingMore={loadingMore}
         onLoadMore={(page) => void loadMore(page)}
         renderCard={(task) => {
-          const url = clickupTaskUrlFor(task.id);
           return (
             <li key={task.id} className="ticket-card">
               <button
@@ -156,10 +175,11 @@ export function ClickUpTasks({ status, onBack, onSetup, onImplement }: ClickUpTa
               <button
                 type="button"
                 className="btn"
-                title="Open a new chat for this task"
-                onClick={() => onImplement(implementPrompt(url))}
+                disabled={busyId !== null}
+                title="Fill the Implement prompt with this task"
+                onClick={() => void click(task.id, implementInput(task))}
               >
-                Implement
+                {busyId === task.id ? "Loading…" : "Implement"}
               </button>
             </li>
           );
@@ -190,6 +210,7 @@ export function ClickUpTasks({ status, onBack, onSetup, onImplement }: ClickUpTa
               Refresh
             </button>
           ) : null}
+          <ImplementSettingsButton open={settingsOpen} onClick={onImplementSettings} />
           <button type="button" className="btn" onClick={onSetup}>
             Setup
           </button>

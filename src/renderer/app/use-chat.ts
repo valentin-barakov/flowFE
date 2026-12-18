@@ -1,5 +1,6 @@
 // Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
 import type { Dispatch } from "react";
+import { composePrompt } from "../../shared/implement.js";
 import type { InstructionKind } from "../../shared/instruction-draft.js";
 import {
   BUSY_CAP_MESSAGE,
@@ -9,6 +10,7 @@ import {
   type Failure,
 } from "../../shared/ipc.js";
 import { parseMention } from "../../shared/mention.js";
+import type { ImplementInput } from "../implement/types.js";
 import { busyRepoNames, emptySlice, isBusyState, shouldLeaveAfterReset, workspaceRepos, type Action, type AppState } from "../state.js";
 import { bannerFrom } from "./banner.js";
 import type { SessionApi } from "./use-session.js";
@@ -213,6 +215,30 @@ export function useChat(options: {
     return null;
   }
 
+  /** The Implement button. Resolves to an error text, or null when the prompt is in a box. */
+  async function implementTicket(input: ImplementInput): Promise<string | null> {
+    const [saved, fetched] = await Promise.all([window.flow.invoke("flow:implement.get", {}), input.load()]);
+    if (!saved.ok) return saved.error.message;
+    const { config, notices } = saved.value;
+    const notes = [...notices];
+    if (!fetched.ok) {
+      notes.push(`Could not load the full ticket (${fetched.error.message}). The prompt has the title and link only.`);
+    }
+    const note = notes.length === 0 ? null : notes.join(" ");
+    const { text } = composePrompt(config, fetched.ok ? fetched.value : input.summary);
+    if (config.target.kind === "repo") {
+      dispatch({ type: "implement-ticket", text });
+      if (note !== null) dispatch({ type: "home-notice", notice: note });
+      return null;
+    }
+    const started = await window.flow.invoke("flow:customAgents.start", { id: config.target.id });
+    if (!started.ok) return started.error.message;
+    await session.refreshRepos();
+    await session.openChat(started.value.name);
+    dispatch({ type: "implement-draft", repo: started.value.name, draft: text, notice: note });
+    return null;
+  }
+
   async function reopenAgentChat(name: string): Promise<string | null> {
     const reopened = await window.flow.invoke("flow:customAgents.reopenChat", { repo: name });
     if (!reopened.ok) return reopened.error.message;
@@ -300,6 +326,7 @@ export function useChat(options: {
     addWorktree,
     removeWorktree,
     startCustomAgent,
+    implementTicket,
     reopenAgentChat,
     deleteAgentChat,
     closeAgentChat,

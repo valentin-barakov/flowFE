@@ -11,10 +11,12 @@ import {
   CLICKUP_WORKSPACE_ID,
   clickupStatusCategory,
   clickupTaskUrl,
+  clickupTaskUrlFor,
   isFinishedStatusType,
 } from "../../shared/clickup.js";
 import { writeAtomic } from "../store/atomic-write.js";
 import type { ClickupStatus, ClickupTask, ClickupTasksResult, ErrorCode } from "../../shared/ipc.js";
+import { TICKET_LIMITS, type TicketContext } from "../../shared/implement.js";
 import type { SecretBox } from "../store/settings-store.js";
 
 export class ClickupError extends Error {
@@ -86,6 +88,29 @@ const TasksResponseSchema = z.object({
   last_page: z.boolean().nullish(),
 });
 
+const ApiTaskDetailSchema = z.object({
+  id: z.string(),
+  name: z.string().nullish(),
+  markdown_description: z.string().nullish(),
+  text_content: z.string().nullish(),
+  status: z.object({ status: z.string() }).nullish(),
+  priority: z.object({ priority: z.string().nullish() }).nullish(),
+  tags: z.array(z.object({ name: z.string() })).nullish(),
+  assignees: z.array(z.object({ username: z.string().nullish() })).nullish(),
+  subtasks: z.array(z.unknown()).nullish(),
+});
+const ApiSubtaskSchema = z.object({
+  id: z.string(),
+  name: z.string().nullish(),
+  status: z.object({ status: z.string() }).nullish(),
+});
+const CommentsResponseSchema = z.object({ comments: z.array(z.unknown()) });
+const ApiCommentSchema = z.object({
+  comment_text: z.string().nullish(),
+  user: z.object({ username: z.string().nullish() }).nullish(),
+  date: z.string().nullish(),
+});
+
 export type ClickupService = {
   status(): ClickupStatus;
   /** Checks the token with ClickUp, then saves it with the user and the workspaces. A bad token writes nothing. */
@@ -95,6 +120,8 @@ export type ClickupService = {
   selectWorkspace(id: string): ClickupStatus;
   tasks(input: { page?: string | undefined }): Promise<ClickupTasksResult>;
   open(id: string): Promise<void>;
+  /** The full task for the Implement prompt. Comments that cannot be read are left out. */
+  ticket(id: string): Promise<TicketContext>;
 };
 
 export type ClickupOptions = {
@@ -130,6 +157,49 @@ export function parseTasksResponse(
   }
   const lastPage = parsed.data.last_page ?? parsed.data.tasks.length < CLICKUP_PAGE_SIZE;
   return { tasks, lastPage };
+}
+
+/** Reads one task and its comment answer. A comments answer that does not parse gives no comments. */
+export function parseTaskDetail(task: unknown, comments: unknown): TicketContext | null {
+  const parsed = ApiTaskDetailSchema.safeParse(task);
+  if (!parsed.success || !CLICKUP_TASK_ID.test(parsed.data.id)) return null;
+  const row = parsed.data;
+  const list = CommentsResponseSchema.safeParse(comments);
+  const kept = (list.success ? list.data.comments : [])
+    .flatMap((raw) => {
+      const comment = ApiCommentSchema.safeParse(raw);
+      return comment.success ? [comment.data] : [];
+    })
+    .sort((a, b) => (Number(a.date) || 0) - (Number(b.date) || 0))
+    .slice(-TICKET_LIMITS.recentComments)
+    .map((comment) => ({
+      author: clip(comment.user?.username ?? "", TICKET_LIMITS.commentAuthor),
+      at: isoFromMillis(comment.date).slice(0, 10),
+      text: clip(comment.comment_text ?? "", TICKET_LIMITS.comment),
+    }));
+  const subtasks = (row.subtasks ?? []).flatMap((raw) => {
+    const sub = ApiSubtaskSchema.safeParse(raw);
+    if (!sub.success || !CLICKUP_TASK_ID.test(sub.data.id)) return [];
+    return [{
+      key: sub.data.id,
+      title: clip(sub.data.name ?? "", TICKET_LIMITS.subtaskTitle),
+      status: clip(sub.data.status?.status ?? "", TICKET_LIMITS.subtaskStatus),
+    }];
+  });
+  return {
+    source: "clickup",
+    key: row.id,
+    url: clickupTaskUrlFor(row.id),
+    title: clip(row.name ?? "", TICKET_LIMITS.title),
+    type: "Task",
+    status: clip(row.status?.status ?? "", TICKET_LIMITS.status),
+    priority: clip(row.priority?.priority ?? "", TICKET_LIMITS.priority),
+    assignee: clip((row.assignees ?? []).map((user) => user.username ?? "").filter(Boolean).join(", "), TICKET_LIMITS.assignee),
+    labels: (row.tags ?? []).slice(0, TICKET_LIMITS.labels).map((tag) => clip(tag.name, TICKET_LIMITS.label)),
+    description: clip(row.markdown_description || row.text_content || "", TICKET_LIMITS.description),
+    comments: kept,
+    subtasks: subtasks.slice(0, TICKET_LIMITS.subtasks),
+  };
 }
 
 export function createClickupService(options: ClickupOptions): ClickupService {
@@ -319,7 +389,26 @@ export function createClickupService(options: ClickupOptions): ClickupService {
     }
   }
 
-  return { status, saveToken, clear, selectWorkspace, tasks, open };
+  async function ticket(id: string): Promise<TicketContext> {
+    const data = requireWorkspace();
+    if (clickupTaskUrl(id) === null) throw new ClickupError("invalid_input", "Unknown task id.", false);
+    const task = await get(
+      data.token,
+      `/task/${id}?include_markdown_description=true&include_subtasks=true`,
+      "ClickUp could not find that task.",
+    );
+    let comments: unknown = { comments: [] };
+    try {
+      comments = await get(data.token, `/task/${id}/comment`);
+    } catch {
+      // A task whose comments cannot be read still gives a prompt.
+    }
+    const detail = parseTaskDetail(task, comments);
+    if (detail === null) throw unreadable();
+    return detail;
+  }
+
+  return { status, saveToken, clear, selectWorkspace, tasks, open, ticket };
 }
 
 function readTeams(body: unknown): { id: string; name: string }[] | null {

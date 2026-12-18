@@ -64,6 +64,9 @@ export type ChatSlice = {
 
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
 
+/** What the right drawer shows. Add a kind here and one line in DrawerHost to add a drawer. */
+export type DrawerContent = { kind: "implement" };
+
 export type AppState = {
   booted: boolean;
   editing: boolean;
@@ -92,6 +95,8 @@ export type AppState = {
   homeNotice: string | null;
   /** New chat is showing folder buttons for an Implement draft. */
   homePickFolder: boolean;
+  /** The right drawer. Null when closed. It stays open while the user moves between ticket panes. */
+  drawer: DrawerContent | null;
 };
 
 export function emptySlice(): ChatSlice {
@@ -157,6 +162,11 @@ export function paneOpen(state: AppState): boolean {
   );
 }
 
+/** True when the drawer is open and a pane that uses it is on screen. */
+export function drawerShown(state: AppState): boolean {
+  return state.drawer !== null && (state.jiraOpen || state.clickupOpen || state.githubProjectsOpen);
+}
+
 /** Closes one pane. The chat underneath, if any, is no longer unseen. */
 function closePane(state: AppState, key: PaneKey): AppState {
   if (!state[key]) return state;
@@ -167,6 +177,7 @@ function closePane(state: AppState, key: PaneKey): AppState {
     chats: underneath !== null && slice !== undefined ? { ...state.chats, [underneath]: { ...slice, unseen: false } } : state.chats,
   };
   next[key] = false;
+  next.drawer = null;
   return next;
 }
 
@@ -324,6 +335,10 @@ export type Action =
   | { type: "open-home" }
   | { type: "open-repo"; repo: string }
   | { type: "watch-side"; repo: string }
+  | { type: "open-drawer"; content: DrawerContent }
+  | { type: "close-drawer" }
+  /** A custom agent chat opened for Implement: its box gets the prompt, its notice the fall-back text. */
+  | { type: "implement-draft"; repo: string; draft: string; notice: string | null }
   | {
       type: "repo-loaded";
       repo: string;
@@ -383,6 +398,7 @@ export const initialState: AppState = {
   homeDraft: "",
   homeNotice: null,
   homePickFolder: false,
+  drawer: null,
 };
 
 export function reducer(state: AppState, action: Action): AppState {
@@ -445,7 +461,7 @@ export function reducer(state: AppState, action: Action): AppState {
         banner: action.code === "auth" ? bannerFor("auth", action.message, false) : state.banner,
       };
     case "edit-setup":
-      return { ...state, editing: true, instructionsOpen: false };
+      return { ...state, editing: true, instructionsOpen: false, drawer: null };
     case "close-setup":
       return { ...state, editing: false };
     case "open-instructions": {
@@ -457,6 +473,7 @@ export function reducer(state: AppState, action: Action): AppState {
         view: { kind: "repo", repo },
         instructionsOpen: true,
         watchingRepo: null,
+        drawer: null,
       };
     }
     case "close-instructions":
@@ -470,7 +487,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "close-clickup":
       return closePane(state, "clickupOpen");
     case "open-github-prs":
-      return { ...state, ...NO_PANE, githubPrsOpen: true, watchingRepo: null };
+      return { ...state, ...NO_PANE, githubPrsOpen: true, watchingRepo: null, drawer: null };
     case "close-github-prs":
       return closePane(state, "githubPrsOpen");
     case "open-github-projects":
@@ -478,7 +495,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "close-github-projects":
       return closePane(state, "githubProjectsOpen");
     case "open-custom-agents":
-      return { ...state, ...NO_PANE, customAgentsOpen: true, watchingRepo: null };
+      return { ...state, ...NO_PANE, customAgentsOpen: true, watchingRepo: null, drawer: null };
     case "close-custom-agents":
       return closePane(state, "customAgentsOpen");
     case "open-home":
@@ -487,6 +504,7 @@ export function reducer(state: AppState, action: Action): AppState {
         view: { kind: "home" },
         instructionsOpen: false,
         ...NO_PANE,
+        drawer: null,
         homePickFolder: false,
         watchingRepo: null,
       };
@@ -496,9 +514,11 @@ export function reducer(state: AppState, action: Action): AppState {
         view: { kind: "home" },
         instructionsOpen: false,
         ...NO_PANE,
+        drawer: null,
         homeDraft: action.text,
         homeNotice: null,
-        homePickFolder: true,
+        // A prompt that ends with @ asks for a folder. One that already names a folder does not.
+        homePickFolder: /@$/.test(action.text),
         watchingRepo: null,
       };
     case "open-repo": {
@@ -508,6 +528,7 @@ export function reducer(state: AppState, action: Action): AppState {
         view: { kind: "repo", repo: action.repo },
         instructionsOpen: false,
         ...NO_PANE,
+        drawer: null,
         watchingRepo: null,
         chats: { ...state.chats, [action.repo]: { ...current, unseen: false } },
       };
@@ -522,9 +543,16 @@ export function reducer(state: AppState, action: Action): AppState {
         watchingRepo: action.repo,
         instructionsOpen: false,
         ...NO_PANE,
+        drawer: null,
         chats: { ...state.chats, [action.repo]: { ...current, unseen: false } },
       };
     }
+    case "open-drawer":
+      return { ...state, drawer: action.content };
+    case "close-drawer":
+      return { ...state, drawer: null };
+    case "implement-draft":
+      return withSlice(state, action.repo, (slice) => ({ ...slice, draft: action.draft, notice: action.notice }));
     case "repo-loaded":
       return {
         ...state,
