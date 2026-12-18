@@ -22,6 +22,15 @@ import {
   SkillNameSchema,
   SkillPickSchema,
 } from "./custom-agents.js";
+import {
+  BUILDER_ID,
+  INSTRUCTION_BODY_MAX,
+  INSTRUCTION_DESCRIPTION_MAX,
+  INSTRUCTION_GLOBS_MAX,
+  InstructionDraftSchema,
+  InstructionKindSchema,
+  InstructionScopeSchema,
+} from "./instruction-draft.js";
 
 export const ErrorCodeSchema = z.enum([
   "not_allowed",
@@ -191,12 +200,16 @@ export const RuleSummarySchema = z.object({
 });
 export type RuleSummary = z.infer<typeof RuleSummarySchema>;
 
+const BuilderNameSchema = z.string().regex(BUILDER_ID, "Unknown builder");
+/** Omitted means the repo. */
+const ScopeField = InstructionScopeSchema.optional();
+
 export const RuleSchema = z.object({
   name: NameSchema,
-  description: z.string().max(4_000),
+  description: z.string().max(INSTRUCTION_DESCRIPTION_MAX),
   alwaysApply: z.boolean(),
-  globs: z.string().max(1_000),
-  body: z.string().max(200_000),
+  globs: z.string().max(INSTRUCTION_GLOBS_MAX),
+  body: z.string().max(INSTRUCTION_BODY_MAX),
 });
 export type Rule = z.infer<typeof RuleSchema>;
 
@@ -208,8 +221,8 @@ export type SkillSummary = z.infer<typeof SkillSummarySchema>;
 
 export const SkillSchema = z.object({
   name: NameSchema,
-  description: z.string().max(4_000),
-  body: z.string().max(200_000),
+  description: z.string().max(INSTRUCTION_DESCRIPTION_MAX),
+  body: z.string().max(INSTRUCTION_BODY_MAX),
 });
 export type Skill = z.infer<typeof SkillSchema>;
 
@@ -470,20 +483,41 @@ export const COMMANDS = {
     input: z.object({ repo: RepoNameSchema, questionId: z.string().min(1).max(80) }).strict(),
     output: None,
   },
-  "flow:rules.list": { input: z.object({ repo: RepoNameSchema }).strict(), output: z.array(RuleSummarySchema) },
-  "flow:rules.read": { input: z.object({ repo: RepoNameSchema, name: NameSchema }).strict(), output: RuleSchema },
-  "flow:rules.write": {
-    input: RuleSchema.extend({ repo: RepoNameSchema }).strict(),
+  "flow:rules.list": { input: z.object({ repo: RepoNameSchema, scope: ScopeField }).strict(), output: z.array(RuleSummarySchema) },
+  "flow:rules.read": {
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
     output: RuleSchema,
   },
-  "flow:rules.delete": { input: z.object({ repo: RepoNameSchema, name: NameSchema }).strict(), output: None },
-  "flow:skills.list": { input: z.object({ repo: RepoNameSchema }).strict(), output: z.array(SkillSummarySchema) },
-  "flow:skills.read": { input: z.object({ repo: RepoNameSchema, name: NameSchema }).strict(), output: SkillSchema },
-  "flow:skills.write": {
-    input: SkillSchema.extend({ repo: RepoNameSchema }).strict(),
+  "flow:rules.write": {
+    input: RuleSchema.extend({ repo: RepoNameSchema, scope: ScopeField }).strict(),
+    output: RuleSchema,
+  },
+  "flow:rules.delete": {
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
+    output: None,
+  },
+  "flow:skills.list": { input: z.object({ repo: RepoNameSchema, scope: ScopeField }).strict(), output: z.array(SkillSummarySchema) },
+  "flow:skills.read": {
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
     output: SkillSchema,
   },
-  "flow:skills.delete": { input: z.object({ repo: RepoNameSchema, name: NameSchema }).strict(), output: None },
+  "flow:skills.write": {
+    input: SkillSchema.extend({ repo: RepoNameSchema, scope: ScopeField }).strict(),
+    output: SkillSchema,
+  },
+  "flow:skills.delete": {
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
+    output: None,
+  },
+  "flow:builder.start": {
+    input: z.object({ repo: RepoNameSchema, kind: InstructionKindSchema }).strict(),
+    output: z.object({ name: BuilderNameSchema }),
+  },
+  "flow:builder.discard": { input: z.object({ name: BuilderNameSchema }).strict(), output: None },
+  "flow:builder.model": {
+    input: z.object({ name: BuilderNameSchema, model: z.string().min(1).max(200) }).strict(),
+    output: None,
+  },
   "flow:agentsmd.read": { input: z.object({ repo: RepoNameSchema }).strict(), output: z.object({ body: z.string() }) },
   "flow:agentsmd.write": {
     input: z.object({ repo: RepoNameSchema, body: z.string().max(200_000) }).strict(),
@@ -798,6 +832,12 @@ export const EventSchema = z.discriminatedUnion("type", [
     runId: RunId,
     reason: z.enum(["end", "stopped", "error"]),
     message: z.string().min(1).optional(),
+  }),
+  z.object({
+    type: z.literal("builder.draft"),
+    /** The builder chat id (bld_xxxxxxxx). The editor shows the draft in its preview card. */
+    repo: RepoNameSchema,
+    draft: InstructionDraftSchema,
   }),
   z.object({
     type: z.literal("chat.opened"),

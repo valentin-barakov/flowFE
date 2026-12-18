@@ -15,6 +15,7 @@ import path from "node:path";
 import { z } from "zod";
 import { writeAtomic } from "./atomic-write.js";
 import { AGENT_CHAT_ID } from "../../shared/custom-agents.js";
+import { BUILDER_ID } from "../../shared/instruction-draft.js";
 import {
   MessageSchema,
   type AgentMode,
@@ -81,7 +82,7 @@ export type SettingsStore = {
   writeChat(repoPath: string, chat: ChatFile, chatId?: string): void;
   /** True when the chat file is larger than an empty chat and is not only an agentId with no messages. */
   hasChatHistory(repoPath: string, chatId?: string): boolean;
-  /** Deletes the chat file of an agent chat. Does nothing when the file is already gone. Throws for an id that is not an `agc_` id. */
+  /** Deletes the chat file of an agent chat or a builder chat. Does nothing when the file is already gone. Throws for an id that is not an `agc_` or `bld_` id. */
   deleteChat(repoPath: string, chatId: string): void;
 };
 
@@ -186,7 +187,9 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
   }
 
   function chatPath(repoPath: string, chatId?: string): string | null {
-    if (chatId !== undefined && !AGENT_CHAT_ID.test(chatId)) throw new Error("Unknown chat");
+    if (chatId !== undefined && !AGENT_CHAT_ID.test(chatId) && !BUILDER_ID.test(chatId)) {
+      throw new Error("Unknown chat");
+    }
     let resolved: string;
     try {
       resolved = realpathSync(repoPath);

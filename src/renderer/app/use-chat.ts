@@ -1,5 +1,6 @@
 // Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
 import type { Dispatch } from "react";
+import type { InstructionKind } from "../../shared/instruction-draft.js";
 import {
   BUSY_CAP_MESSAGE,
   MAX_BUSY_REPOS,
@@ -124,22 +125,28 @@ export function useChat(options: {
     return stateRef.current.view.kind === "repo" ? stateRef.current.view.repo : null;
   }
 
-  async function answer(questionId: string, answers: Answers): Promise<string | null> {
-    const repo = currentRepo();
-    if (repo === null) return null;
+  async function answerIn(repo: string, questionId: string, answers: Answers): Promise<string | null> {
     const result = await window.flow.invoke("flow:question.answer", { repo, questionId, answers });
     if (!result.ok) return result.error.message;
     dispatch({ type: "question-settled", repo, questionId, answers, skipped: false });
     return null;
   }
 
-  async function skip(questionId: string): Promise<string | null> {
-    const repo = currentRepo();
-    if (repo === null) return null;
+  async function skipIn(repo: string, questionId: string): Promise<string | null> {
     const result = await window.flow.invoke("flow:question.skip", { repo, questionId });
     if (!result.ok) return result.error.message;
     dispatch({ type: "question-settled", repo, questionId, answers: null, skipped: true });
     return null;
+  }
+
+  async function answer(questionId: string, answers: Answers): Promise<string | null> {
+    const repo = currentRepo();
+    return repo === null ? null : answerIn(repo, questionId, answers);
+  }
+
+  async function skip(questionId: string): Promise<string | null> {
+    const repo = currentRepo();
+    return repo === null ? null : skipIn(repo, questionId);
   }
 
   async function resetChat(repo: string): Promise<void> {
@@ -235,13 +242,37 @@ export function useChat(options: {
     }
   }
 
-  async function stop(): Promise<void> {
-    const repo = currentRepo();
-    if (repo === null) return;
+  async function stopRepo(repo: string): Promise<void> {
     setPending(true);
     const result = await window.flow.invoke("flow:chat.stop", { repo });
     setPending(false);
     if (!result.ok) dispatch({ type: "banner", repo, banner: bannerFrom(result.error) });
+  }
+
+  async function stop(): Promise<void> {
+    const repo = currentRepo();
+    if (repo !== null) await stopRepo(repo);
+  }
+
+  /** Opens an AI builder chat for one repo. Resolves to its id, or to an error text. */
+  async function startBuilder(repo: string, kind: InstructionKind): Promise<{ name: string } | { error: string }> {
+    const started = await window.flow.invoke("flow:builder.start", { repo, kind });
+    if (!started.ok) return { error: started.error.message };
+    dispatch({ type: "open-builder", name: started.value.name });
+    return { name: started.value.name };
+  }
+
+  /** Closes a builder chat. The slice goes first, so an event that arrives late finds nothing to update. */
+  async function discardBuilder(name: string): Promise<void> {
+    session.dropRepo(name);
+    dispatch({ type: "drop-chat", repo: name });
+    await window.flow.invoke("flow:builder.discard", { name });
+  }
+
+  /** Sets the model of one builder chat. Resolves to an error text, or null when it was set. */
+  async function setBuilderModel(name: string, model: string): Promise<string | null> {
+    const result = await window.flow.invoke("flow:builder.model", { name, model });
+    return result.ok ? null : result.error.message;
   }
 
   function retryFor(repo: string): void {
@@ -274,6 +305,12 @@ export function useChat(options: {
     closeAgentChat,
     openInCursor,
     stop,
+    answerIn,
+    skipIn,
+    stopRepo,
+    startBuilder,
+    discardBuilder,
+    setBuilderModel,
     retryFor,
     refreshInstructions,
   };

@@ -1,8 +1,12 @@
 // The text Mango sends to the agent. The stored user message stays the user's own words.
 import type { Message } from "../../shared/ipc.js";
 
-export const PROJECT_WINS =
-  "When a project instruction and a user-level instruction conflict, follow the project one. Follow a user skill when the project has no skill for that request.";
+export const PROJECT_FIRST =
+  "When a project instruction and a user-level instruction conflict, follow the project one.";
+
+const PROJECT_SKILL_FALLBACK = "Follow a user skill when the project has no skill for that request.";
+
+export const PROJECT_WINS = `${PROJECT_FIRST} ${PROJECT_SKILL_FALLBACK}`;
 
 export const ASK_USER =
   "When a decision needs the user, call the ask_user_question tool and wait for its result. Do not ask them to type the choice in the chat.";
@@ -42,8 +46,9 @@ export function seedLines(seed: readonly SeedMessage[] | null): string[] {
   return lines;
 }
 
-export function buildPrompt(userText: string, seed: readonly SeedMessage[] | null): string {
+export function buildPrompt(userText: string, seed: readonly SeedMessage[] | null, shared: readonly string[] = []): string {
   const parts = [PROJECT_WINS, ASK_USER, IMPLEMENT_PLAN, PR_REVIEW, SIDE_AGENT];
+  if (shared.length > 0) parts.push(shared.join("\n"));
   parts.push(...seedLines(seed));
   parts.push(userText);
   return parts.join("\n\n");

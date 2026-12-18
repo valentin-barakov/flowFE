@@ -1,0 +1,303 @@
+# Custom tools
+
+Mango adds its own tools on top of the Cursor agent's built-in tools (read, edit, shell, grep, and the rest). Those built-in tools come from `@cursor/sdk`. They are not defined in this repo. The tools in this document are the ones Mango registers itself.
+
+`customTools` in `src/main/chat/custom-tools.ts` returns a map. The SDK exposes that map to the model as an MCP server named `custom-user-tools`. A call needs no approval. `execute` runs in the Electron main process and may wait as long as it needs. The window never sees the SDK, the API key, or a tool callback.
+
+`custom-tools.ts` is the only place a tool is defined. It does not import `@cursor/sdk` and it does not import Electron (D-2). The question state machine is [session-and-questions.md](session-and-questions.md). How a send attaches the map is [ai-service.md](ai-service.md). The decisions are D-4, D-19, D-26, and D-27 in [decisions.md](decisions.md).
+
+## Where the code lives
+
+| File | Role |
+|------|------|
+| `src/main/chat/custom-tools.ts` | The map, each tool's description, JSON Schema, and `execute` |
+| `src/main/chat/agent-service.ts` | Passes the map on create, resume, and send. Runs the reviewer and the architect. Denies built-in tools on a builder chat |
+| `src/main/chat/session-manager.ts` | Decides which callbacks a chat gets. Implements `run_repo`, `ask_agent`, and the draft event |
+| `src/main/chat/prompt.ts` | Lines in front of every repo and worktree message |
+| `src/main/chat/agent-prompt.ts` | Lines in front of every custom-agent message |
+| `src/main/instructions/builder-prompt.ts` | Lines in front of every builder message |
+| `src/main/chat/stream.ts` | Turns an SDK `tool_call` into a `tool` event, or drops it |
+| `src/main/chat/tool-summary.ts` | The one-line detail on a tool row, from the call's arguments |
+| `src/shared/questions.ts` | The question schema, the answer check, and the JSON returned to the model |
+| `src/shared/instruction-draft.ts` | The draft schema `propose_instruction` checks |
+| `src/main/chat/agent-errors.ts` | `Cancelled` and `AgentCallError`, which the tools turn into an error result |
+
+## Which chat gets which tool
+
+`session-manager.ts` builds a `Delegates` object when it opens a chat, and `customTools(ask, runSide, delegates)` reads it. A missing callback means that tool is left off the map. A builder is the early return: when `delegates.propose` is set, the map is only the question tool and `propose_instruction`.
+
+| Tool | Repo chat | Worktree chat | Custom agent chat | Builder chat |
+|------|-----------|---------------|-------------------|--------------|
+| `ask_user_question` | yes | yes | yes | yes |
+| `run_review` | yes | yes | yes | |
+| `run_architect` | yes | yes | yes | |
+| `ask_agent` | yes | yes | yes | |
+| `run_repo` | | | yes | |
+| `propose_instruction` | | | | yes |
+
+```mermaid
+flowchart LR
+    subgraph map ["customTools(ask, runSide, delegates)"]
+        Q[ask_user_question]
+        S[run_review and run_architect]
+        AA[ask_agent]
+        RR[run_repo]
+        P[propose_instruction]
+    end
+    Repo["Repo or worktree"] --> Q
+    Repo --> S
+    Repo --> AA
+    Agent["Custom agent chat"] --> Q
+    Agent --> S
+    Agent --> AA
+    Agent --> RR
+    Builder["Builder chat"] --> Q
+    Builder --> P
+```
+
+The reviewer and the architect are a second agent created inside `runSideAgent`. That create does not set `customTools`, so a side agent cannot call any tool in this document. The reviewer is also on an allowlist (`read`, `grep`, `glob`, `ls`, `shell`), which hides MCP and therefore would hide this map even if it were passed.
+
+A builder chat stays in agent mode. `agentOptions` sets `disallowedTools` to `shell`, `edit`, `delete`, `applyAgentDiff`, `generateImage`, and `task`. `mcp` is not in that list, so `ask_user_question` and `propose_instruction` still run. `settingSources` stays `["project", "user"]`.
+
+`index.ts` also builds an agent service that only lists models. Its `ask` rejects, and it passes no delegates. That service never sends, so its tools never run.
+
+## How the map is attached
+
+Both `agentOptions` (used by `Agent.create` and `Agent.resume`) and `beginSend` (used by `agent.send`) call `customTools` and put the result on `local.customTools`. A per-send map replaces the map stored on the agent for that run. A tool added to only one of those two call sites disappears on the other path. Today both call sites pass the same `ask`, `runSideAgent`, and `delegates`, so they stay in step.
+
+`settingSources: ["project", "user"]` also loads the folder's own hooks, skills, and MCP servers, and the user layer. Those servers are configured outside this app. They are not this map.
+
+`inputSchema` is plain JSON Schema. The SDK does not parse it. `execute` checks `args` itself. A success is a string, and that string is what the model reads next. An expected failure returns `toolError`, which is `{ content: [{ type: "text", text }], isError: true }`.
+
+If a `tools` allowlist is ever set on the chat agent, it must include `"mcp"`. Without that name the SDK hides `custom-user-tools` and every tool in this document disappears.
+
+The SDK sometimes reports a custom call with the tool's own name, and sometimes as an MCP call whose arguments carry `toolName` (or `name` or `tool`) plus an inner `args` bag. `stream.ts` and `tool-summary.ts` match on both shapes. A new special-case label has to do the same. `tool-summary.ts` flattens `{ args: { ... } }` so the inner fields are visible, and the outer fields win.
+
+## What the model is told
+
+The description on the tool is always part of the schema. A line in the prompt is extra, and it is not added for every chat that has the tool. The stored user message stays the user's own words. These lines are prepended in main.
+
+| Chat | Built by | Lines that name a tool |
+|------|----------|------------------------|
+| Repo or worktree | `buildPrompt` in `prompt.ts` | Call `ask_user_question` for a decision. When a skill says to run the architect or the reviewer on `claude-sonnet-5-5-high`, call `run_architect` or `run_review` and wait. Do not launch a Task for that role |
+| Custom agent | `buildAgentPrompt` in `agent-prompt.ts` | Call `ask_user_question`. Call `run_repo` to work in one repo. Call `ask_agent` to ask another custom agent. The architect and reviewer lines are not in this prompt; those two tools are still on the map |
+| Builder | `buildBuilderPrompt` in `builder-prompt.ts` | Ask at most two rounds with `ask_user_question`. Call `propose_instruction` with the whole draft, and call it again with the whole draft when the user wants a change. The prompt says the agent cannot write files |
+
+## `ask_user_question`
+
+Every chat has this tool. The model uses it when a decision needs the user, instead of asking them to type the choice in the chat. Native `askQuestion` does not appear in a headless local run (D-4, Phase 0 on 2026-11-05).
+
+Arguments:
+
+| Field | Rule |
+|-------|------|
+| `title` | Optional. 1 to 200 characters after trim |
+| `questions` | 1 to 8 questions |
+| `questions[].id` | 1 to 80 characters. Unique on the form |
+| `questions[].prompt` | 1 to 2000 characters |
+| `questions[].allow_multiple` | Optional. When true, several options may be chosen |
+| `questions[].options` | 1 to 20 options. Each `id` is unique within the question (1 to 80 characters) and each `label` is 1 to 500 characters |
+
+`parseToolQuestion` in `shared/questions.ts` checks this. The first problem is the error result.
+
+`execute` then calls `ask`, which is `session.ask`. The session does not exist yet when the agent service is constructed, so `session-manager.ts` passes a bridge: the callback starts empty and is filled in after `createRepoSession`. `session.ask` mints a question id, persists the question, moves the chat to `awaitingAnswer`, and returns a promise. `context.toolCallId` is stored with that question. The window sends `question.answer` or `question.skip`. One question is open at a time. A second call gets `a question is already open`. Stop and quit reject the promise with `The question was cancelled.`
+
+The string returned to the model:
+
+- An answer is JSON keyed by question id: `{"<id>":{"selected":["<option id>"],"other"?:string}}`. `other` is the typed text, when the user typed some.
+- A skip is `{"skipped":true}`.
+
+The chat shows a question card. `isQuestionTool` in `stream.ts` drops the tool row, including when the SDK wrapped the call as MCP. The card rules, validation, and recovery are in [session-and-questions.md](session-and-questions.md).
+
+## `run_review` and `run_architect`
+
+Both take one argument, `prompt`, the filled role template. Empty or missing `prompt` returns `Pass prompt: the filled template as one string.`
+
+`execute` calls `runSideAgent` in `agent-service.ts` (D-19). That creates a second local agent on `claude-sonnet-5-5` (`SONNET_MODEL` in `custom-tools.ts`), in agent mode, with the same `cwd` and `settingSources` as the chat. The side agent is not stored in the chat's holder. It is disposed when the call ends. One side agent runs at a time. A second call returns `A Sonnet agent is already running`.
+
+| | Reviewer (`run_review`) | Architect (`run_architect`) |
+|--|-------------------------|-----------------------------|
+| Built-in tools | Allowlist: `read`, `grep`, `glob`, `ls`, `shell` | `disallowedTools` is `task` only, so it can edit and cannot launch a Task |
+| Custom tools | None. The allowlist has no `mcp` | None. The create does not set `customTools` |
+| Can edit | No | Yes |
+| Chat label | `Review on Sonnet 5.5` | `Plan on Sonnet 5.5` |
+
+While the call runs, `delta` and `tool` events go to the window as `side.started`, `side.delta`, `side.tool`, and `side.ended`. The left menu shows a temporary row under that chat. Opening it shows a read-only thread. The thread is discarded when the call ends. It is not a chat and it is not written to the chat file. The tool result is that agent's text, and that is the part the chat keeps.
+
+Stop cancels the side run. The tool then returns `The reviewer was stopped` or `The architect was stopped`. An `AgentCallError` keeps its message. Any other failure is `The reviewer failed` or `The architect failed`. An empty reply is `The agent returned no text`.
+
+## `run_repo`
+
+A custom agent chat has this tool. A repo chat, a worktree chat, and a builder chat do not. The agent works in the workspace folder, and this tool is how it sends work into one repo (D-26).
+
+Arguments: `repo` (the folder name New chat accepts after `@`) and `prompt` (the message that chat receives). Both are required, trimmed, and rejected when empty (`Pass repo and prompt.`).
+
+`runRepoChat` in `session-manager.ts`:
+
+- Rejects a prompt longer than `DELEGATE_PROMPT_MAX` (50 000 characters).
+- Resolves `repo` through `listRepos` of the workspace folder. A worktree id and an `agc_` id are not in that list, so they fail with not found before a send. The tool continues that repo's existing chat. It does not open a second chat for the repo.
+- Remembers which agent chat is waiting on that repo, so a later `ask_agent` can see the chain. A second caller while the first is still waiting is refused.
+- Uses the same send as New chat. The repo agent runs with that repo as its working folder and with the normal chat prompt, not the custom agent's prompt. Its own tools are unchanged, so it can ask a question, and the caller keeps waiting until the question is answered.
+- Waits until that run settles. A finished reply is clipped at 20 000 characters. The clipped form ends with `The repo chat has the rest.` The full reply stays in the repo chat.
+- A stopped run is still a normal tool result: the clipped text, then `The repo chat was stopped.` An empty reply is that sentence alone. An error run throws, and the tool turns that into an error result. The message is clipped at 400 characters.
+
+The call counts toward the cap of 7 busy chats (`MAX_BUSY_REPOS`).
+
+## `ask_agent`
+
+Every chat except a builder has this tool. It asks another custom agent and waits (D-26).
+
+Arguments: `agent` (the name on the Agents screen, compared case-insensitively) and `prompt`. Both are required and trimmed (`Pass agent and prompt.`). The prompt is at most 50 000 characters.
+
+`runAgentChat` in `session-manager.ts`:
+
+- An unknown name returns `No agent is named "..."`, followed by the names that do exist.
+- Opens a new chat of that agent in the workspace folder, the same as pressing Start. It never reuses an existing chat. The message that chat receives starts with `Message from <who>. Your reply goes back to them as the result of their ask_agent call.` `<who>` is the caller's agent label, `a worktree agent`, or `the <repo> repo agent`.
+- Walks the chats that are already waiting on each other (`calledBy`). The chain includes the caller. The call is refused when the target agent is already on that chain (`<name> is already waiting on this call chain.`) and when the chain is already `MAX_CALL_DEPTH` chats long (4, the caller included: `Agents are nested too deep.`).
+- Emits `chat.opened` once the send has been accepted, so the window reloads the left menu. The new row stays after the call. Mango does not close it. The user closes it when they are done.
+- If the send is refused before the run is accepted (the cap, a missing key, a failed send), the new chat record and any session it opened are discarded, and `chat.opened` is emitted again so the row does not stay.
+- Waits until that run settles. A finished reply is clipped at 20 000 characters, with `The agent's chat has the rest.` A stopped run is still a normal tool result: the clipped text, then `The agent was stopped.` An empty reply is that sentence alone. An error run becomes an error result, clipped at 400 characters.
+
+A question inside the new chat uses the same question flow. The caller keeps waiting.
+
+## `propose_instruction`
+
+A builder chat has this tool, and no other chat does (D-27). Create with AI opens a builder (`bld_` plus 8 hex characters). At most four builders are open. The chat file is deleted when the builder closes or the app quits.
+
+The tool shows a draft in the preview next to the chat. It does not write a file. The user reads the preview and clicks Save, which goes through the same `flow:rules.write` and `flow:skills.write` commands as the manual editor. The tool's return string tells the model to ask the user to review the preview, or to say what to change. Calling the tool again replaces the preview. The prompt tells the model to pass the whole draft each time, and not to paste the draft into the chat.
+
+Arguments, checked by `InstructionDraftSchema` in `shared/instruction-draft.ts`:
+
+| Field | Skill | Rule |
+|-------|-------|------|
+| `kind` | `"skill"` | `"rule"` |
+| `name` | `^[a-z0-9][a-z0-9-_]{0,63}$` (1 to 64 characters). The tool description says letters, numbers, and hyphens; the schema also allows `_` | same |
+| `description` | 1 to 4 000 characters | same |
+| `body` | 1 to 200 000 characters, markdown, no front matter | same |
+| `alwaysApply` | ignored | boolean. Omitted means false |
+| `globs` | ignored | string, at most 1 000 characters. Omitted means empty |
+
+A rule cannot set `alwaysApply` true and a non-empty `globs` together. The file the preview names is `.cursor/skills/<name>/SKILL.md` or `.cursor/rules/<name>.mdc`.
+
+A bad draft returns up to three Zod issues, joined, clipped at 400 characters. A good draft calls `propose`, which emits `builder.draft` when that builder is still open, and returns `Draft shown. Ask the user to review the preview and click Save, or tell you what to change.`
+
+The tool row is one line from `proposalLabel`: `Draft skill: <name>`, `Draft rule: <name>`, `Draft skill`, `Draft rule`, or `Draft` when the kind is missing. The match looks at the call name and at a wrapped `toolName`, with hyphens folded to underscores.
+
+## What the chat shows
+
+`emitMessage` in `stream.ts` handles a `tool_call` in this order:
+
+1. `isQuestionTool` drops `ask_user_question`. The question card is the display.
+2. `sideSummary` labels `run_review` and `run_architect`.
+3. `proposalLabel` labels `propose_instruction`.
+4. A plan, a Task, or anything else uses `planSummary`, `taskFields`, or `toolDetail`.
+
+`run_repo` and `ask_agent` have no special label. The row is named from the call, and `toolDetail` looks for a command, a search, or a path. Neither tool's arguments use those keys, so the detail is often empty. Add a branch next to `sideSummary` when a fixed line is needed, or add an argument key to `KEYS` in `tool-summary.ts` when the detail should be one of the arguments. `KEYS` prefers `command` and search fields over paths. The line is clipped at 160 characters, and a path under the chat's `cwd` is shown relative to it.
+
+A name check for these tools lowercases the name, replaces `-` with `_`, and uses `includes`. A new tool whose name contains `run_review`, `ask_user_question`, or `propose_instruction` would take that tool's display. Pick a name that does not.
+
+Tool lines are written to the chat file when the call finishes, with `offset` so the thread can show text, then the row, then text. The question tool has no line. The side agent's thread is not in that file.
+
+## Results and errors
+
+| Outcome | What `execute` returns |
+|---------|------------------------|
+| Success | A string. The model reads it as the tool result |
+| Bad arguments or a handled failure | `toolError(text)`. The text is already clipped at 400 characters on the paths that slice |
+| `Cancelled` thrown out of a side agent | An error result: `The reviewer was stopped` or `The architect was stopped` |
+| A repo or agent run that settled as stopped | A normal string result that ends with `The repo chat was stopped.` or `The agent was stopped.` A thrown `Cancelled` on those tools is an error result with the same sentence |
+| `QuestionRejected` | An error result with that error's message |
+| `AgentCallError` from a side agent | An error result with that error's message |
+
+Run errors that the SDK throws are scrubbed in `stream.ts` (the API key is replaced with `[redacted]`, then clipped at 400 characters). A string returned from `execute` is not scrubbed. Keep secrets, tokens, and the Cursor API key out of tool results, logs, and the prompt.
+
+`delegateTool` is the helper for a tool whose arguments are non-empty strings and whose work is one callback. `run_review`, `run_architect`, `run_repo`, and `ask_agent` use it. `ask_user_question` and `propose_instruction` parse with Zod and do not use it.
+
+## Add a tool
+
+1. Add a function in `src/main/chat/custom-tools.ts` that returns a `CustomTool`, and put it on the object `customTools` returns. The object key is the name the model calls. Existing names are snake_case. There is no second registry.
+
+A tool for every non-builder chat goes on the normal return, next to `ask_user_question`. A tool for a builder goes on the early return as well, or the builder will not see it. A tool that only some chats should have follows `run_repo`: add an optional callback on `Delegates`, and spread it in only when that callback was passed. `session-manager.ts` is where the callback is passed or withheld.
+
+```typescript
+function ticketTool(lookup: (key: string) => Promise<string>): CustomTool {
+  return {
+    description: "Look up one ticket by its key and wait. The result is the ticket summary.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        key: { type: "string", description: "The ticket key, such as CNS-1234." },
+      },
+      required: ["key"],
+    },
+    execute: async (args) => {
+      const key = typeof args.key === "string" ? args.key.trim() : "";
+      if (key === "") return toolError("Pass key: the ticket key.");
+      try {
+        return await lookup(key);
+      } catch (error) {
+        if (error instanceof Cancelled) return toolError("The lookup was stopped");
+        const message = error instanceof Error ? error.message : "The lookup failed";
+        return toolError(message.slice(0, 400));
+      }
+    },
+  };
+}
+```
+
+`execute` may await. `context.toolCallId` is set when the call should be tied to something on screen, as the question tool does. Return a string on success. Return `toolError(...)` for a bad call or a handled failure. Do not put `@cursor/sdk` or Electron imports in this file.
+
+2. Pass the map from both places that already call `customTools`: `agentOptions` and `beginSend` in `agent-service.ts`. Adding the entry inside `customTools` is enough while those two call sites keep passing the same arguments.
+
+3. Tell the model when to call it, when the description is not enough. Add a constant and put it in the prompt for the chats that have the tool:
+
+- Repo and worktree: the `parts` array in `buildPrompt` (`prompt.ts`), next to `ASK_USER` and `SIDE_AGENT`.
+- Custom agent: the lines in `buildAgentPrompt` (`agent-prompt.ts`).
+- Builder: the lines in `buildBuilderPrompt` (`builder-prompt.ts`).
+
+4. Change the chat display only when the default row is wrong.
+
+- A fixed label is a branch in `sideSummary` in `stream.ts`. Match the call name and a wrapped `toolName`, the way `sideSummary` and `proposalLabel` do.
+- A card instead of a row is a skip, the way `isQuestionTool` skips the question tool.
+- A new argument key that should appear on the row goes in `KEYS` in `tool-summary.ts`.
+
+5. Run the checks in the last section.
+
+## Give a tool a dependency
+
+`customTools` takes `ask`, `runSide`, and `delegates`. A tool that needs anything else takes it as another callback. The same arguments are passed at both call sites, `agentOptions` and `beginSend`. Where the value comes from depends on who owns it.
+
+**A service that already exists in main** (Jira, GitHub, the settings store). `index.ts` constructs it and can close `createAgents` over it. `createAgentService` grows a field, and `customTools` receives the function it needs, not the whole service. The tool returns text. It does not receive the renderer. The list-models service in `index.ts` must still construct. Pass a stub for a dependency that service will never call. A new required field on `createAgentService` has to be passed at both call sites in `index.ts`.
+
+**Something that lives on the chat session** (the current run, a promise the window completes). Copy the question bridge in `session-manager.ts`. The agent service is created before the session, so the callback starts as a holder and the session fills it in after `createRepoSession`.
+
+**State inside the agent service** (cancel, the open folder, the side agent). `runSideAgent` is already closed over by the map. A new callback next to it can read that state. It stays in `agent-service.ts` and is passed into `customTools`. The tool file keeps the schema and the `execute` body.
+
+**A tool that only some chats should have.** Add an optional field on `Delegates` and set it in `sessionFor` in `session-manager.ts`. `propose` means "this is a builder", and that path replaces the whole map. `runRepo` and `runAgent` add one tool each.
+
+A tool that should also be available to the reviewer or the architect has to be passed on that agent's `Agent.create` inside `runSideAgent`. Giving it the chat's map would let the side agent call `run_review` and `run_architect` again, so pass only the tools that agent should have. The reviewer's allowlist must include `"mcp"` or the tool never appears.
+
+## Rules
+
+- Register a tool by adding it to the object in `customTools`. Pass that map from both `agentOptions` and `beginSend`.
+- Validate arguments inside `execute`. The SDK does not apply `inputSchema`.
+- Return `toolError` for a bad call or a handled failure. Keep secrets out of the returned string.
+- Keep `@cursor/sdk` inside `agent-service.ts` and `stream.ts`.
+- One pending question at a time, and one side agent at a time. A second call fails with an error result.
+- The side agent's transcript is temporary. The tool's return string is the part the chat keeps.
+- `run_repo` continues one repo's existing chat. `ask_agent` opens a new chat and leaves it open. A call chain is at most four chats, and it cannot loop back to an agent that is already waiting.
+- `propose_instruction` emits `builder.draft`. The user saves. The tool does not write a file.
+- A `tools` allowlist on the chat agent includes `"mcp"`.
+
+## Checks
+
+| Change | Command |
+|--------|---------|
+| Any tool change | `npm run typecheck` |
+| A question schema or answer change | `npm run check:questions` (`scripts/phase3-questions-check.ts`) |
+| Who gets `run_repo` and `ask_agent`, the chain limit, the clipped reply | `npm run check:agents` (`scripts/custom-agents-check.ts`) |
+| The builder map, the draft schema, the draft line | `npm run check:builder` (`scripts/instruction-builder-check.ts`) |
+| A tool row's text | `npm run check:tools` (`scripts/tool-summary-check.ts`) |
+| The order of text, tool rows, and cards | `npm run check:segments` (`scripts/segments-check.ts`) |
+| The temporary reviewer or architect row | `npm run check:sidebar` (`scripts/sidebar-check.ts`) |

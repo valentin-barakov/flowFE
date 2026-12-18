@@ -346,7 +346,10 @@ function variantChoiceId(modelId: string, params: readonly { value: string }[]):
   return choice === modelId ? null : choice;
 }
 
-async function agentOptions(
+/** A builder chat only reads. The list leaves "mcp" out, so its custom tools still work. */
+const BUILDER_DENIED: ToolName[] = ["shell", "edit", "delete", "applyAgentDiff", "generateImage", "task"];
+
+export async function agentOptions(
   input: EnsureInput,
   ask: AskUser,
   selectionFor: (apiKey: string, modelId: string) => Promise<ModelSelection>,
@@ -358,6 +361,7 @@ async function agentOptions(
     apiKey: input.apiKey,
     model: await selectionFor(input.apiKey, input.modelId),
     mode: input.mode,
+    ...(delegates.propose === undefined ? {} : { disallowedTools: BUILDER_DENIED }),
     local: { cwd: input.cwd, settingSources, customTools: customTools(ask, runSide, delegates) },
   };
 }

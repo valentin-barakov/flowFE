@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { InstructionDraft, InstructionScope } from "../../shared/instruction-draft.js";
 import { INSTRUCTION_NAME, type Skill, type SkillSummary } from "../../shared/ipc.js";
+import type { BuilderApi, SaveOutcome } from "./builder-api.js";
+import { BuilderPane } from "./BuilderPane.js";
+import { BodyField, ScopeSwitch, useShadowNames } from "./editor-parts.js";
 import { Confirm } from "./RulesEditor.js";
+import { useBuilderSession } from "./use-builder-session.js";
 
 type Draft = { name: string; description: string; body: string };
 
@@ -8,11 +13,13 @@ const EMPTY: Draft = { name: "", description: "", body: "" };
 
 type SkillsEditorProps = {
   repo: string;
+  builder: BuilderApi;
+  showScope: boolean;
   onChanged: () => Promise<boolean>;
   onDirty: (dirty: boolean) => void;
 };
 
-export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
+export function SkillsEditor({ repo, builder: api, showScope, onChanged, onDirty }: SkillsEditorProps) {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [baseline, setBaseline] = useState(JSON.stringify(EMPTY));
@@ -22,21 +29,24 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [scope, setScope] = useState<InstructionScope>("repo");
   const token = useRef(0);
   const dirty = JSON.stringify(draft) !== baseline;
   const open = creating || selected !== null;
+  const builder = useBuilderSession(api, repo, "skill", scope);
+  const shadowing = useShadowNames(repo, scope, "flow:skills.list", open || builder.proposal !== null);
 
   useEffect(() => {
-    onDirty(dirty);
-  }, [dirty, onDirty]);
+    onDirty(dirty || builder.unsaved);
+  }, [dirty, builder.unsaved, onDirty]);
 
   useEffect(() => {
     const current = ++token.current;
     void loadList(current);
-  }, [repo]);
+  }, [repo, scope]);
 
   async function loadList(current: number): Promise<void> {
-    const listed = await window.flow.invoke("flow:skills.list", { repo });
+    const listed = await window.flow.invoke("flow:skills.list", { repo, scope });
     if (current !== token.current) return;
     if (!listed.ok) {
       setError(listed.error.message);
@@ -55,6 +65,14 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
     setConfirming(false);
   }
 
+  function changeScope(next: InstructionScope): void {
+    if (next === scope) return;
+    if (dirty && !window.confirm("Discard unsaved changes?")) return;
+    token.current += 1;
+    setScope(next);
+    adopt(EMPTY, null, false);
+  }
+
   function startNew(): void {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
     token.current += 1;
@@ -65,7 +83,7 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
     const current = ++token.current;
     setBusy(true);
-    const result = await window.flow.invoke("flow:skills.read", { repo, name });
+    const result = await window.flow.invoke("flow:skills.read", { repo, scope, name });
     setBusy(false);
     if (current !== token.current) return;
     if (!result.ok) {
@@ -89,6 +107,7 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
     setError(null);
     const result = await window.flow.invoke("flow:skills.write", {
       repo,
+      scope,
       name,
       description: draft.description,
       body: draft.body,
@@ -112,7 +131,7 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
     setConfirming(false);
     setBusy(true);
     setError(null);
-    const result = await window.flow.invoke("flow:skills.delete", { repo, name: selected });
+    const result = await window.flow.invoke("flow:skills.delete", { repo, scope, name: selected });
     if (!result.ok) {
       setBusy(false);
       setError(result.error.message);
@@ -127,13 +146,62 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
     setStatus(pending ? "Deleted. It applies to the next message." : "Deleted.");
   }
 
+  /** The builder's Save. The same write the form uses, with the draft's own values. */
+  async function saveProposal(proposal: InstructionDraft): Promise<SaveOutcome> {
+    if (proposal.kind !== "skill") return { ok: false, message: "That draft is a rule." };
+    const result = await window.flow.invoke("flow:skills.write", {
+      repo,
+      scope,
+      name: proposal.name,
+      description: proposal.description,
+      body: proposal.body,
+    });
+    if (!result.ok) return { ok: false, message: result.error.message };
+    builder.markSaved(proposal, scope);
+    const current = ++token.current;
+    await loadList(current);
+    return { ok: true, pending: await onChanged() };
+  }
+
+  async function editManually(proposal: InstructionDraft): Promise<void> {
+    if (proposal.kind !== "skill") return;
+    await builder.end();
+    const next: Draft = { name: proposal.name, description: proposal.description, body: proposal.body };
+    token.current += 1;
+    adopt(next, null, true);
+    setBaseline(JSON.stringify(EMPTY)); // the form starts dirty, so Save is enabled
+  }
+
   const replaces = creating && skills.some((skill) => skill.name === draft.name.trim());
+
+  if (builder.name !== null) {
+    const draftName = builder.proposal?.name;
+    return (
+      <BuilderPane
+        key={builder.name}
+        name={builder.name}
+        kind="skill"
+        api={api}
+        scope={scope}
+        showScope={showScope}
+        onScope={changeScope}
+        replaces={draftName !== undefined && skills.some((skill) => skill.name === draftName)}
+        shadowed={draftName !== undefined && shadowing.includes(draftName)}
+        saved={builder.saved}
+        unsaved={builder.unsaved}
+        onSave={saveProposal}
+        onEditManually={(proposal) => void editManually(proposal)}
+        onClose={() => void builder.end()}
+      />
+    );
+  }
 
   return (
     <>
     <div className="shell">
       <div className="col">
         <h2>Skills</h2>
+        {showScope ? <ScopeSwitch scope={scope} disabled={busy} onScope={changeScope} /> : null}
         <div className="scroll">
           {skills.length === 0 ? <p className="meta list-empty">No skills yet.</p> : null}
           {skills.map((skill) => (
@@ -153,6 +221,10 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
           <button type="button" className="btn" onClick={startNew}>
             New
           </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void builder.begin()}>
+            Create with AI
+          </button>
+          {builder.error ? <p className="error">{builder.error}</p> : null}
         </div>
       </div>
       <div className="col">
@@ -176,8 +248,11 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
               spellCheck={false}
               onChange={(event) => setDraft({ ...draft, name: event.target.value })}
             />
-            <p className="meta">{creating ? "Lowercase letters, numbers, and hyphens." : fileHint(draft.name)}</p>
+            <p className="meta">{creating ? "Lowercase letters, numbers, and hyphens." : fileHint(scope, draft.name)}</p>
             {replaces ? <p className="warn">Saving replaces the existing skill.</p> : null}
+            {scope === "workspace" && shadowing.includes(draft.name.trim()) ? (
+              <p className="warn">This repo has its own skill with that name. It wins in this repo.</p>
+            ) : null}
             <label htmlFor="skill-description">Description</label>
             <input
               id="skill-description"
@@ -185,13 +260,12 @@ export function SkillsEditor({ repo, onChanged, onDirty }: SkillsEditorProps) {
               value={draft.description}
               onChange={(event) => setDraft({ ...draft, description: event.target.value })}
             />
-            <label htmlFor="skill-body">SKILL.md</label>
-            <textarea
+            <BodyField
               id="skill-body"
-              className="editor-body"
-              rows={14}
+              label="SKILL.md"
               value={draft.body}
-              onChange={(event) => setDraft({ ...draft, body: event.target.value })}
+              preview={{ kind: "skill", name: draft.name, description: draft.description, body: draft.body }}
+              onChange={(body) => setDraft({ ...draft, body })}
             />
             {error ? <p className="error">{error}</p> : null}
             {status ? <p className="meta">{status}</p> : null}
@@ -233,6 +307,7 @@ function toDraft(skill: Skill): Draft {
   return { name: skill.name, description: skill.description, body: skill.body };
 }
 
-function fileHint(name: string): string {
-  return name === "" ? ".cursor/skills" : `.cursor/skills/${name}/SKILL.md`;
+function fileHint(scope: InstructionScope, name: string): string {
+  const path = name === "" ? ".cursor/skills" : `.cursor/skills/${name}/SKILL.md`;
+  return scope === "workspace" ? `Workspace folder · ${path}` : path;
 }

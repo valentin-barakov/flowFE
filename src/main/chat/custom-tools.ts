@@ -1,6 +1,8 @@
 // The chat agent's custom tools. The SDK exposes this map as the MCP server custom-user-tools.
 // No @cursor/sdk import. Add a tool by putting another entry in customTools.
+import type { ZodError } from "zod";
 import type { SideRole } from "../../shared/ipc.js";
+import { InstructionDraftSchema, type InstructionDraft } from "../../shared/instruction-draft.js";
 import { parseToolQuestion, QuestionRejected, type AskUser } from "../../shared/questions.js";
 import { AgentCallError, Cancelled } from "./agent-errors.js";
 
@@ -23,8 +25,12 @@ type CustomTool = {
 export type RunSideAgent = (role: SideRole, prompt: string) => Promise<string>;
 export type RunRepo = (repo: string, prompt: string) => Promise<string>;
 export type RunAgent = (agent: string, prompt: string) => Promise<string>;
-/** What a chat may delegate to. A missing member means the chat does not get that tool. */
-export type Delegates = { runRepo?: RunRepo; runAgent?: RunAgent };
+export type Propose = (draft: InstructionDraft) => void;
+/**
+ * What a chat may delegate to. A missing member means the chat does not get that tool.
+ * `propose` makes it a builder chat: it gets only the question tool and `propose_instruction`.
+ */
+export type Delegates = { runRepo?: RunRepo; runAgent?: RunAgent; propose?: Propose };
 
 const ASK_TOOL_DESCRIPTION =
   "Ask the user to choose and wait for their answer. Use this for any decision that needs the user. " +
@@ -119,11 +125,35 @@ const REPO_INPUT_SCHEMA: { [key: string]: Json } = {
   required: ["repo", "prompt"],
 };
 
+const PROPOSE_TOOL_DESCRIPTION =
+  "Show the user a draft skill or rule in the preview next to this chat. Nothing is saved: the user reads the preview and clicks Save, or tells you what to change. " +
+  "Pass kind (skill or rule), name (lowercase letters, numbers, hyphens), description (what it does and when to use it), and body (markdown, no front matter). " +
+  "For a rule also pass alwaysApply (true or false) and globs (a glob pattern, or empty). Never pass alwaysApply true together with globs. " +
+  "Call it again with the whole draft to replace the preview.";
+
+const PROPOSE_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: { type: "string", enum: ["skill", "rule"] },
+    name: { type: "string", description: "Lowercase letters, numbers, and hyphens. At most 64 characters." },
+    description: { type: "string", description: "What it does and when to use it." },
+    body: { type: "string", description: "The markdown body, without front matter." },
+    alwaysApply: { type: "boolean", description: "Rule only. True when the rule applies to every request." },
+    globs: { type: "string", description: "Rule only. A glob such as src/renderer/**/*.tsx. Empty when there is none." },
+  },
+  required: ["kind", "name", "description", "body"],
+};
+
 export function customTools(
   ask: AskUser,
   runSide: RunSideAgent,
   delegates: Delegates = {},
 ): Record<string, CustomTool> {
+  // A builder chat only asks and proposes. It gets no side agent, because the architect can edit files.
+  if (delegates.propose !== undefined) {
+    return { ask_user_question: questionTool(ask), propose_instruction: proposeTool(delegates.propose) };
+  }
   return {
     ask_user_question: questionTool(ask),
     run_review: sideTool("review", runSide),
@@ -131,6 +161,32 @@ export function customTools(
     ...(delegates.runRepo === undefined ? {} : { run_repo: repoTool(delegates.runRepo) }),
     ...(delegates.runAgent === undefined ? {} : { ask_agent: agentTool(delegates.runAgent) }),
   };
+}
+
+function proposeTool(propose: Propose): CustomTool {
+  return {
+    description: PROPOSE_TOOL_DESCRIPTION,
+    inputSchema: PROPOSE_INPUT_SCHEMA,
+    execute: async (args) => {
+      // A skill has no rule fields. A rule that leaves them out means "not always, no globs".
+      const candidate =
+        args.kind === "rule"
+          ? { ...args, alwaysApply: args.alwaysApply === true, globs: typeof args.globs === "string" ? args.globs : "" }
+          : args;
+      const parsed = InstructionDraftSchema.safeParse(candidate);
+      if (!parsed.success) return toolError(issueText(parsed.error));
+      propose(parsed.data);
+      return "Draft shown. Ask the user to review the preview and click Save, or tell you what to change.";
+    },
+  };
+}
+
+function issueText(error: ZodError): string {
+  return error.issues
+    .slice(0, 3)
+    .map((issue) => `${issue.path.join(".") || "draft"}: ${issue.message}`)
+    .join("; ")
+    .slice(0, 400);
 }
 
 function sideTool(role: SideRole, runSide: RunSideAgent): CustomTool {

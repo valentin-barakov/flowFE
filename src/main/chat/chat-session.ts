@@ -9,7 +9,7 @@ import {
   remainingPercent,
   type ContextMeter,
 } from "../../shared/context.js";
-import { busyRepoMessage, type Answers, type ChatStateName, type FlowEvent, type Message, type PendingQuestion } from "../../shared/ipc.js";
+import { busyRepoMessage, type AgentMode, type Answers, type ChatStateName, type FlowEvent, type Message, type PendingQuestion } from "../../shared/ipc.js";
 import { mergeSubagent } from "../../shared/task.js";
 import {
   QUESTION_BUSY,
@@ -74,8 +74,10 @@ type RunRecord = {
 };
 
 export type AgentBinding = {
-  /** The `agc_` id. It names the chat file. */
+  /** The `agc_` or `bld_` id. It names the chat file. */
   chatId: string;
+  /** Forces the agent mode for this chat. Absent means the app's mode. */
+  mode?: AgentMode;
   /** Builds the full prompt. Throws SessionError("not_found") when the agent was deleted. */
   prompt(text: string, seed: readonly SeedMessage[] | null): string;
   /** The agent's own model id, or null for "use the global model". Throws SessionError("not_found") when the agent was deleted. */
@@ -90,6 +92,8 @@ export type RepoSessionOptions = {
   files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
   emit: (event: FlowEvent) => void;
   agent?: AgentBinding;
+  /** Extra prompt lines for a repo chat: the workspace folder's skills and rules. Called on every send. */
+  shared?: () => readonly string[];
 };
 
 /** `FlowEvent` already requires `repo`. Call sites build the rest; the session wrapper sets it. */
@@ -229,13 +233,14 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     const ids = { runId: run.id, userMessageId: userMessage.id, agentMessageId: agentMessage.id };
     try {
       const modelId = await resolveModel(key, current.model);
+      const mode = options.agent?.mode ?? current.mode;
       const ensured = await agents.ensure({
         apiKey: key,
         modelId,
         cwd: repoPath,
         agentId: fresh ? null : prior.agentId,
         fresh,
-        mode: current.mode,
+        mode,
       });
       if (isStale(nextGeneration)) return { ...ids, restored: false };
       if (ensured.agentId !== prior.agentId) {
@@ -244,11 +249,13 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       }
       if (fresh) files.clearDirty(repoPath, seenInstructions);
       const seedMessages = fresh || ensured.restored ? seed : null;
-      const prompt = options.agent ? options.agent.prompt(text, seedMessages) : buildPrompt(text, seedMessages);
+      const prompt = options.agent
+        ? options.agent.prompt(text, seedMessages)
+        : buildPrompt(text, seedMessages, options.shared?.() ?? []);
       await agents.beginSend({
         apiKey: key,
         modelId,
-        mode: current.mode,
+        mode,
         prompt,
         onEvent: (event) => handleStream(nextGeneration, event),
         onSide: (event) => handleSide(nextGeneration, event),

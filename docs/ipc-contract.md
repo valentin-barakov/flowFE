@@ -27,7 +27,7 @@ type ErrorCode =
 - `chat.send` returns once the run has started. That includes opening or resuming the agent, which can take up to 10 seconds. It does not stay open for the whole answer, so Stop still works. The returned ids are the user message and the agent message for this run. The window holds events that arrive before the result, then paints them.
 - The `flow:chat.state` command omits `runId` when no run is active. While a run is active, that command and the events use that run's id. A `chat.state` event uses `runId` `"session"` when nothing is running.
 - The renderer applies every `chat.state` event. It ignores any other event for a run that `chat.done` or `chat.error` already sealed, and any event whose `runId` differs from the run that is currently active.
-- Commands that touch a chat, a question, rules, skills, or `AGENTS.md` take `repo`. `repo` is the repo name, a worktree id `wt_xxxxxxxx`, or an agent chat id `agc_xxxxxxxx`. `.` is the repo name when the workspace folder is the only repo. Main resolves a folder name against the scanned list, a worktree id against `worktrees.json`, and an agent chat id against the chat records, and refuses any other name. An unknown name returns `not_found`. No command returns a repo path or a worktree path.
+- Commands that touch a chat, a question, rules, skills, or `AGENTS.md` take `repo`. `repo` is the repo name, a worktree id `wt_xxxxxxxx`, an agent chat id `agc_xxxxxxxx`, or a builder chat id `bld_xxxxxxxx`. `.` is the repo name when the workspace folder is the only repo. Main resolves a folder name against the scanned list, a worktree id against `worktrees.json`, an agent chat id against the chat records, and a builder chat id against the open builders, and refuses any other name. An unknown name returns `not_found`. No command returns a repo path or a worktree path. Rules and skills commands also take an optional `scope`: omitted or `repo` uses that repo's `.cursor`, and `workspace` uses the `.cursor` of the workspace folder. `user` is rejected. A workspace write marks every repo and worktree dirty. User-level `~/.cursor` stays read-only (D-11).
 - Commands are accepted from the main window. The markdown preview window is a second sender and may call only `flow:markdown.read` and `flow:settings.get`; any other command from it returns `not_allowed` before the input is parsed. The preview window receives no events.
 - No command returns the API key, the `agentId`, the Jira API token, the ClickUp token, a GitHub token, or a path outside the chosen folder. `flow:jira.status` and `flow:jira.save` return the email, the site origin, and `tokenSet`. `flow:clickup.status` and its siblings return the user name, the workspaces, the chosen workspace id, and `tokenSet`. Every `flow:github.*` status carries `tokenSet`, the login, and the picks for each token, never the token.
 - A Jira, ClickUp, or GitHub failure uses the same `ErrorCode` values. The window shows it inside that pane or Setup, not in the Cursor key banner.
@@ -55,14 +55,17 @@ type ErrorCode =
 | `flow:chat.reset` | `{ repo }` | `{}` | Reset chat: drops `agentId` and messages for this repo or worktree. It does not delete a worktree directory |
 | `flow:question.answer` | `{ repo, questionId, answers }` | `{}` | `answers` as below |
 | `flow:question.skip` | `{ repo, questionId }` | `{}` | |
-| `flow:rules.list` | `{ repo }` | `RuleSummary[]` | `{ name, description, alwaysApply }` |
-| `flow:rules.read` | `{ repo, name }` | `Rule` | |
-| `flow:rules.write` | `{ repo, name, description, alwaysApply, globs, body }` | `Rule` | Creates or overwrites. The New button uses this. An identical file does not set `instructionsPending` |
-| `flow:rules.delete` | `{ repo, name }` | `{}` | The UI confirms first |
-| `flow:skills.list` | `{ repo }` | `SkillSummary[]` | `{ name, description }` |
-| `flow:skills.read` | `{ repo, name }` | `Skill` | |
-| `flow:skills.write` | `{ repo, name, description, body }` | `Skill` | Creates or overwrites `.cursor/skills/<name>/SKILL.md` |
-| `flow:skills.delete` | `{ repo, name }` | `{}` | Removes the skill folder. The UI confirms first |
+| `flow:rules.list` | `{ repo, scope? }` | `RuleSummary[]` | `{ name, description, alwaysApply }`. `scope` is `repo` (the default when omitted) or `workspace` |
+| `flow:rules.read` | `{ repo, scope?, name }` | `Rule` | |
+| `flow:rules.write` | `{ repo, scope?, name, description, alwaysApply, globs, body }` | `Rule` | Creates or overwrites. The New button and the builder Save button use this. An identical file does not set `instructionsPending`. `scope: "workspace"` writes the workspace folder's `.cursor` and marks every repo and worktree dirty |
+| `flow:rules.delete` | `{ repo, scope?, name }` | `{}` | The UI confirms first |
+| `flow:skills.list` | `{ repo, scope? }` | `SkillSummary[]` | `{ name, description }`. `scope` is `repo` or `workspace` |
+| `flow:skills.read` | `{ repo, scope?, name }` | `Skill` | |
+| `flow:skills.write` | `{ repo, scope?, name, description, body }` | `Skill` | Creates or overwrites `.cursor/skills/<name>/SKILL.md`. `scope: "workspace"` writes the workspace folder and marks every repo and worktree dirty |
+| `flow:skills.delete` | `{ repo, scope?, name }` | `{}` | Removes the skill folder. The UI confirms first |
+| `flow:builder.start` | `{ repo, kind }` | `{ name }` | `kind` is `skill` or `rule`. `name` is `bld_` plus 8 hex characters. Opens a builder chat for that repo. `invalid_input` when `repo` is already a builder id. `conflict` when four builders are already open |
+| `flow:builder.discard` | `{ name }` | `{}` | `name` is a builder id. Stops that chat and deletes its file. Discarding one that is already gone is fine |
+| `flow:builder.model` | `{ name, model }` | `{}` | `name` is a builder id. `model` is a model id, 1 to 200 characters. The builder uses it from its next message. Main does not check it against the model list: a model that is not listed falls back to the app model when the message is sent. `conflict` while that builder is running. `not_found` when it is closed |
 | `flow:customAgents.list` | none | `{ agents: [{ id, name }] }` | none |
 | `flow:customAgents.read` | `{ id }` | the agent: `{ id, name, prompt, model?, picks }` | `not_found` |
 | `flow:customAgents.save` | `{ id?, name, prompt, model?, picks }` | the saved agent | `invalid_input`, `not_found`, `conflict` (name in use), `io_error` |
@@ -102,7 +105,7 @@ type ErrorCode =
 | `flow:github.selectProjects` | `{ projects }` | status | At most 10 `{ id, title }`. `id` must match `^PVT_[A-Za-z0-9_-]+$`. `not_ready` without the Projects token |
 | `flow:github.projectItems` | `{ projectId, cursor? }` | `{ items: { id, kind, repo, number, title, status }[], nextCursor? }` | Items of a picked project. Closed or merged issues and pull requests, and items whose Status is done, closed, completed, or shipped, are dropped. Drafts are kept (`kind` `draft`, `repo` and `number` null). Main reads up to 4 pages of 50, until 25 items are kept. `cursor` is GitHub's opaque `endCursor`, sent back only to turn the page. `invalid_input` for a project that is not picked. `not_found` when GitHub has no such project for the token |
 | `flow:github.open` | `{ repo, kind, number }` | `{}` | `kind` is `pr` or `issue`. Main opens `https://github.com/<repo>/pull/<n>` or `/issues/<n>` in the system browser. `not_ready` when no GitHub token is saved. The window cannot pass a URL |
-| `flow:github.openReview` | `{ repo, number }` | `{}` | Main opens the checkout's `pr-reviews/<number>.md` with the system app. The file must be a regular file inside the checkout (a symlink that leaves it is refused). `invalid_input` for a repo that is not picked. `not_found` when there is no saved review. The window cannot pass a path |
+| `flow:github.openReview` | `{ repo, number }` | `{}` | Main opens the checkout's `pr-reviews/<number>.md` in the markdown preview. The file must be a regular file inside the checkout (a symlink that leaves it is refused). `invalid_input` for a repo that is not picked. `not_found` when there is no saved review or no workspace checkout. The window cannot pass a path |
 | `flow:github.reviewReady` | `{ repo, number }` | `{ ready, verdict }` | `ready` is true when `pr-reviews/<number>.md` is saved in the checkout, by the same check as `hasReview`. `verdict` is `yes`, `no`, or null from the `## Verdict` line at the start of that file. It reads the disk only and makes no GitHub request, so the card can poll it every 2 seconds while a review runs. `invalid_input` for a repo that is not picked |
 | `flow:github.openTokenPage` | `{ kind }` | `{}` | `kind` is `repos` or `projects`. Main opens a fixed GitHub "new token" URL with the scope (`repo` or `read:project`) and a note filled in. Works before any token is saved. The window cannot pass a URL |
 | `flow:cursor.open` | `{ repo, target }` | `{}` | `target` is `agent` or `editor`. Main resolves `repo` to its real path and launches the installed Cursor app: `--glass` for `agent`, `--classic` for `editor`. `not_ready` when no folder is chosen or the folder is missing. `not_found` when the repo is unknown, when Cursor.app is not in `/Applications` or the home `Applications` folder, or when the process fails to start. The window cannot pass a path. The Mango agent is not stopped |
@@ -112,7 +115,7 @@ type ErrorCode =
 
 `AGENTS.md` is not a rule or a skill. `flow:agentsmd.read` takes `{ repo }` and returns `{ body }`. `flow:agentsmd.write` takes `{ repo, body }` of at most 200 000 characters and returns `{ body }`. An empty body writes an empty file.
 
-A custom agent chat can also call the `run_repo` tool. That tool uses `flow:chat.send` on the named repo. Every chat can call `ask_agent`, which opens a new agent chat and sends into it. Neither is a new command.
+A custom agent chat can also call the `run_repo` tool. That tool uses `flow:chat.send` on the named repo. Every chat except a builder can call `ask_agent`, which opens a new agent chat and sends into it. Neither is a new command. What the tools do is [custom-tools.md](custom-tools.md).
 
 ### Question answers
 
@@ -124,7 +127,7 @@ type Answers = Record<string /* questionId */, { selected: string[] /* optionIds
 
 ## Events
 
-All events arrive on `flow:event` with a `type` discriminator. Every event includes `repo`. Every event except `chat.opened` also includes a `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
+All events arrive on `flow:event` with a `type` discriminator. Every event includes `repo`. Every event except `chat.opened` and `builder.draft` also includes a `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
 
 | `type` | Payload | Meaning |
 |--------|---------|---------|
@@ -141,6 +144,7 @@ All events arrive on `flow:event` with a `type` discriminator. Every event inclu
 | `side.tool` | `{ toolCallId, name, status, summary, offset?, plan?, truncated?, subagent? }` | A tool line on the side thread. Same fields as `chat.tool`. Not saved |
 | `side.ended` | `{ reason: "end" \| "stopped" \| "error", message? }` | The side agent finished. The row leaves. If that thread is on screen, the window shows the parent chat. The transcript is dropped |
 | `chat.opened` | `{ repo }` | `repo` is the id of an agent chat that `ask_agent` just made. The window reloads `flow:repos.list`. It does not change the view |
+| `builder.draft` | `{ draft }` | `repo` is the builder chat id (`bld_xxxxxxxx`). `draft` is the proposed skill (`kind`, `name`, `description`, `body`) or rule (`kind`, `name`, `description`, `alwaysApply`, `globs`, `body`). Nothing is written. The editor shows it in the preview. A draft whose chat is already gone is ignored. This event has no `runId` |
 
 ```typescript
 type Question = {

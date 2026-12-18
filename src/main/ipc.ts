@@ -2,6 +2,7 @@
 import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { ZodError } from "zod";
 import { isAgentChatId } from "../shared/custom-agents.js";
+import { isBuilderId } from "../shared/instruction-draft.js";
 import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, type OutputOf, type Result } from "../shared/ipc.js";
 import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
@@ -10,6 +11,7 @@ import { GithubError, type GithubService } from "./github/github-service.js";
 import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { ClickupError, type ClickupService } from "./clickup/clickup-service.js";
 import { JiraError, type JiraService } from "./jira/jira-service.js";
+import { instructionRoot, markWorkspaceDirty } from "./instructions/instruction-scope.js";
 import type { RulesSkills } from "./instructions/rules-skills-service.js";
 import { FilesError } from "./instructions/rules-skills-service.js";
 import { locateWorkspaceMarkdown, MarkdownError, readRepoMarkdown } from "./markdown/read-repo-markdown.js";
@@ -129,44 +131,66 @@ async function run<C extends CommandChannel>(
       manager.skip(body.repo, body.questionId);
       return {} as OutputOf<C>;
     }
-    case "flow:rules.list":
-      return files.listRules(manager.repoPath((input as InputOf<"flow:rules.list">).repo)) as OutputOf<C>;
+    case "flow:rules.list": {
+      const body = input as InputOf<"flow:rules.list">;
+      return files.listRules(instructionRoot(manager, body.repo, body.scope)) as OutputOf<C>;
+    }
     case "flow:rules.read": {
       const body = input as InputOf<"flow:rules.read">;
-      return files.readRule(manager.repoPath(body.repo), body.name) as OutputOf<C>;
+      return files.readRule(instructionRoot(manager, body.repo, body.scope), body.name) as OutputOf<C>;
     }
     case "flow:rules.write": {
       const body = input as InputOf<"flow:rules.write">;
-      return files.writeRule(manager.repoPath(body.repo), {
+      const saved = files.writeRule(instructionRoot(manager, body.repo, body.scope), {
         name: body.name,
         description: body.description,
         alwaysApply: body.alwaysApply,
         globs: body.globs,
         body: body.body,
-      }) as OutputOf<C>;
+      });
+      markWorkspaceDirty(manager, files, body.scope);
+      return saved as OutputOf<C>;
     }
     case "flow:rules.delete": {
       const body = input as InputOf<"flow:rules.delete">;
-      files.deleteRule(manager.repoPath(body.repo), body.name);
+      files.deleteRule(instructionRoot(manager, body.repo, body.scope), body.name);
+      markWorkspaceDirty(manager, files, body.scope);
       return {} as OutputOf<C>;
     }
-    case "flow:skills.list":
-      return files.listSkills(manager.repoPath((input as InputOf<"flow:skills.list">).repo)) as OutputOf<C>;
+    case "flow:skills.list": {
+      const body = input as InputOf<"flow:skills.list">;
+      return files.listSkills(instructionRoot(manager, body.repo, body.scope)) as OutputOf<C>;
+    }
     case "flow:skills.read": {
       const body = input as InputOf<"flow:skills.read">;
-      return files.readSkill(manager.repoPath(body.repo), body.name) as OutputOf<C>;
+      return files.readSkill(instructionRoot(manager, body.repo, body.scope), body.name) as OutputOf<C>;
     }
     case "flow:skills.write": {
       const body = input as InputOf<"flow:skills.write">;
-      return files.writeSkill(manager.repoPath(body.repo), {
+      const saved = files.writeSkill(instructionRoot(manager, body.repo, body.scope), {
         name: body.name,
         description: body.description,
         body: body.body,
-      }) as OutputOf<C>;
+      });
+      markWorkspaceDirty(manager, files, body.scope);
+      return saved as OutputOf<C>;
     }
     case "flow:skills.delete": {
       const body = input as InputOf<"flow:skills.delete">;
-      files.deleteSkill(manager.repoPath(body.repo), body.name);
+      files.deleteSkill(instructionRoot(manager, body.repo, body.scope), body.name);
+      markWorkspaceDirty(manager, files, body.scope);
+      return {} as OutputOf<C>;
+    }
+    case "flow:builder.start": {
+      const body = input as InputOf<"flow:builder.start">;
+      return manager.startBuilder(body.repo, body.kind) as OutputOf<C>;
+    }
+    case "flow:builder.discard":
+      await manager.discardBuilder((input as InputOf<"flow:builder.discard">).name);
+      return {} as OutputOf<C>;
+    case "flow:builder.model": {
+      const body = input as InputOf<"flow:builder.model">;
+      manager.setBuilderModel(body.name, body.model);
       return {} as OutputOf<C>;
     }
     case "flow:agentsmd.read":
@@ -338,9 +362,12 @@ async function run<C extends CommandChannel>(
   }
 }
 
-/** Agent chat → the workspace root. Any other name → that repo's folder. */
+/** Agent chat or builder chat → the folder it works in. Any other name → that repo's folder. */
 function chatRoot(manager: SessionManager, workspace: ReturnType<SessionManager["workspace"]>, repo: string): string {
-  const root = isAgentChatId(repo) ? manager.repoPath(repo) : workspace.repos.find((entry) => entry.name === repo)?.path;
+  const root =
+    isAgentChatId(repo) || isBuilderId(repo)
+      ? manager.repoPath(repo)
+      : workspace.repos.find((entry) => entry.name === repo)?.path;
   if (root === undefined) throw new SessionError("not_found", "Unknown repo", false);
   return root;
 }

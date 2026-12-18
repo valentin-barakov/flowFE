@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import type { InstructionDraft, InstructionScope } from "../../shared/instruction-draft.js";
 import { INSTRUCTION_NAME, type Rule, type RuleSummary } from "../../shared/ipc.js";
+import type { BuilderApi, SaveOutcome } from "./builder-api.js";
+import { BuilderPane } from "./BuilderPane.js";
+import { BodyField, ScopeSwitch, useShadowNames } from "./editor-parts.js";
+import { useBuilderSession } from "./use-builder-session.js";
 
 type Draft = {
   name: string;
@@ -13,11 +18,13 @@ const EMPTY: Draft = { name: "", description: "", alwaysApply: false, globs: "",
 
 type RulesEditorProps = {
   repo: string;
+  builder: BuilderApi;
+  showScope: boolean;
   onChanged: () => Promise<boolean>;
   onDirty: (dirty: boolean) => void;
 };
 
-export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
+export function RulesEditor({ repo, builder: api, showScope, onChanged, onDirty }: RulesEditorProps) {
   const [rules, setRules] = useState<RuleSummary[]>([]);
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [baseline, setBaseline] = useState(JSON.stringify(EMPTY));
@@ -27,21 +34,24 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [scope, setScope] = useState<InstructionScope>("repo");
   const token = useRef(0);
   const dirty = JSON.stringify(draft) !== baseline;
   const open = creating || selected !== null;
+  const builder = useBuilderSession(api, repo, "rule", scope);
+  const shadowing = useShadowNames(repo, scope, "flow:rules.list", open || builder.proposal !== null);
 
   useEffect(() => {
-    onDirty(dirty);
-  }, [dirty, onDirty]);
+    onDirty(dirty || builder.unsaved);
+  }, [dirty, builder.unsaved, onDirty]);
 
   useEffect(() => {
     const current = ++token.current;
     void loadList(current);
-  }, [repo]);
+  }, [repo, scope]);
 
   async function loadList(current: number): Promise<RuleSummary[] | null> {
-    const listed = await window.flow.invoke("flow:rules.list", { repo });
+    const listed = await window.flow.invoke("flow:rules.list", { repo, scope });
     if (current !== token.current) return null;
     if (!listed.ok) {
       setError(listed.error.message);
@@ -61,6 +71,14 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
     setConfirming(false);
   }
 
+  function changeScope(next: InstructionScope): void {
+    if (next === scope) return;
+    if (dirty && !window.confirm("Discard unsaved changes?")) return;
+    token.current += 1;
+    setScope(next);
+    adopt(EMPTY, null, false);
+  }
+
   function startNew(): void {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
     token.current += 1;
@@ -71,7 +89,7 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
     if (dirty && !window.confirm("Discard unsaved changes?")) return;
     const current = ++token.current;
     setBusy(true);
-    const result = await window.flow.invoke("flow:rules.read", { repo, name });
+    const result = await window.flow.invoke("flow:rules.read", { repo, scope, name });
     setBusy(false);
     if (current !== token.current) return;
     if (!result.ok) {
@@ -95,6 +113,7 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
     setError(null);
     const result = await window.flow.invoke("flow:rules.write", {
       repo,
+      scope,
       name,
       description: draft.description,
       alwaysApply: draft.alwaysApply,
@@ -120,7 +139,7 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
     setConfirming(false);
     setBusy(true);
     setError(null);
-    const result = await window.flow.invoke("flow:rules.delete", { repo, name: selected });
+    const result = await window.flow.invoke("flow:rules.delete", { repo, scope, name: selected });
     if (!result.ok) {
       setBusy(false);
       setError(result.error.message);
@@ -135,13 +154,67 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
     setStatus(pending ? "Deleted. It applies to the next message." : "Deleted.");
   }
 
+  /** The builder's Save. The same write the form uses, with the draft's own values. */
+  async function saveProposal(proposal: InstructionDraft): Promise<SaveOutcome> {
+    if (proposal.kind !== "rule") return { ok: false, message: "That draft is a skill." };
+    const result = await window.flow.invoke("flow:rules.write", {
+      repo,
+      scope,
+      name: proposal.name,
+      description: proposal.description,
+      alwaysApply: proposal.alwaysApply,
+      globs: proposal.globs,
+      body: proposal.body,
+    });
+    if (!result.ok) return { ok: false, message: result.error.message };
+    builder.markSaved(proposal, scope);
+    const current = ++token.current;
+    await loadList(current);
+    return { ok: true, pending: await onChanged() };
+  }
+
+  async function editManually(proposal: InstructionDraft): Promise<void> {
+    if (proposal.kind !== "rule") return;
+    await builder.end();
+    token.current += 1;
+    adopt(
+      { name: proposal.name, description: proposal.description, alwaysApply: proposal.alwaysApply, globs: proposal.globs, body: proposal.body },
+      null,
+      true,
+    );
+    setBaseline(JSON.stringify(EMPTY));
+  }
+
   const replaces = creating && rules.some((rule) => rule.name === draft.name.trim());
+
+  if (builder.name !== null) {
+    const draftName = builder.proposal?.name;
+    return (
+      <BuilderPane
+        key={builder.name}
+        name={builder.name}
+        kind="rule"
+        api={api}
+        scope={scope}
+        showScope={showScope}
+        onScope={changeScope}
+        replaces={draftName !== undefined && rules.some((rule) => rule.name === draftName)}
+        shadowed={draftName !== undefined && shadowing.includes(draftName)}
+        saved={builder.saved}
+        unsaved={builder.unsaved}
+        onSave={saveProposal}
+        onEditManually={(proposal) => void editManually(proposal)}
+        onClose={() => void builder.end()}
+      />
+    );
+  }
 
   return (
     <>
     <div className="shell">
       <div className="col">
         <h2>Rules</h2>
+        {showScope ? <ScopeSwitch scope={scope} disabled={busy} onScope={changeScope} /> : null}
         <div className="scroll">
           {rules.length === 0 ? <p className="meta list-empty">No rules yet.</p> : null}
           {rules.map((rule) => (
@@ -161,6 +234,10 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
           <button type="button" className="btn" onClick={startNew}>
             New
           </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void builder.begin()}>
+            Create with AI
+          </button>
+          {builder.error ? <p className="error">{builder.error}</p> : null}
         </div>
       </div>
       <div className="col">
@@ -184,8 +261,11 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
               spellCheck={false}
               onChange={(event) => setDraft({ ...draft, name: event.target.value })}
             />
-            <p className="meta">{creating ? "Lowercase letters, numbers, and hyphens." : fileHint(draft.name)}</p>
+            <p className="meta">{creating ? "Lowercase letters, numbers, and hyphens." : fileHint(scope, draft.name)}</p>
             {replaces ? <p className="warn">Saving replaces the existing rule.</p> : null}
+            {scope === "workspace" && shadowing.includes(draft.name.trim()) ? (
+              <p className="warn">This repo has its own rule with that name. It wins in this repo.</p>
+            ) : null}
             <label htmlFor="rule-description">Description</label>
             <input
               id="rule-description"
@@ -211,13 +291,19 @@ export function RulesEditor({ repo, onChanged, onDirty }: RulesEditorProps) {
               spellCheck={false}
               onChange={(event) => setDraft({ ...draft, globs: event.target.value })}
             />
-            <label htmlFor="rule-body">Body</label>
-            <textarea
+            <BodyField
               id="rule-body"
-              className="editor-body"
-              rows={14}
+              label="Body"
               value={draft.body}
-              onChange={(event) => setDraft({ ...draft, body: event.target.value })}
+              preview={{
+                kind: "rule",
+                name: draft.name,
+                description: draft.description,
+                alwaysApply: draft.alwaysApply,
+                globs: draft.globs,
+                body: draft.body,
+              }}
+              onChange={(body) => setDraft({ ...draft, body })}
             />
             {error ? <p className="error">{error}</p> : null}
             {status ? <p className="meta">{status}</p> : null}
@@ -265,8 +351,9 @@ function toDraft(rule: Rule): Draft {
   };
 }
 
-function fileHint(name: string): string {
-  return name === "" ? ".cursor/rules" : `.cursor/rules/${name}.mdc`;
+function fileHint(scope: InstructionScope, name: string): string {
+  const path = name === "" ? ".cursor/rules" : `.cursor/rules/${name}.mdc`;
+  return scope === "workspace" ? `Workspace folder · ${path}` : path;
 }
 
 export function Confirm({

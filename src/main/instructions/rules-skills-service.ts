@@ -33,6 +33,8 @@ export type RulesSkills = {
   writeAgents(repoPath: string, body: string): { body: string };
   seenDirty(folder: string): number;
   clearDirty(folder: string, seen: number): void;
+  /** Marks each folder, so its next chat message starts a new agent. A folder that is gone is skipped. */
+  markDirty(folders: readonly string[]): void;
 };
 
 export function createRulesSkills(): RulesSkills {
@@ -59,6 +61,16 @@ export function createRulesSkills(): RulesSkills {
       if (dirty.get(root) === seen) dirty.delete(root);
     } catch {
       // A missing folder cannot match a later real path.
+    }
+  }
+
+  function markDirty(folders: readonly string[]): void {
+    for (const folder of folders) {
+      try {
+        touch(realpathSync(folder));
+      } catch {
+        // A folder that is gone has no chat to refresh.
+      }
     }
   }
 
@@ -212,6 +224,7 @@ export function createRulesSkills(): RulesSkills {
     writeAgents,
     seenDirty,
     clearDirty,
+    markDirty,
   };
 }
 
@@ -460,7 +473,7 @@ export function parseSkill(name: string, text: string): Skill {
   };
 }
 
-function renderRule(rule: Rule): string {
+export function renderRule(rule: Rule): string {
   const lines = ["---", `description: ${yamlString(rule.description)}`];
   if (rule.globs !== "") lines.push(`globs: ${yamlString(rule.globs)}`);
   lines.push(`alwaysApply: ${rule.alwaysApply ? "true" : "false"}`, "---", "");

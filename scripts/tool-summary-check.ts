@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { emitMessage, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
-import { taskActivity, taskFields, toolDetail } from "../src/main/chat/tool-summary.ts";
+import { proposalLabel, taskActivity, taskFields, toolDetail } from "../src/main/chat/tool-summary.ts";
 import { mergeSubagent } from "../src/shared/task.ts";
 
 const cwd = "/w/repo";
@@ -114,4 +114,8 @@ test("a long command is cut at 160 characters", () => {
   const detail = toolDetail({ command: "x".repeat(500) }, cwd);
   assert.equal(detail.length, 160);
   assert.equal(detail.endsWith("…"), true);
+});
+
+test("a propose_instruction call shows as one draft line, not as arguments", () => {
+  assert.equal(proposalLabel("propose_instruction", { kind: "rule", name: "small-components", body: "x".repeat(500) }), "Draft rule: small-components");
 });
