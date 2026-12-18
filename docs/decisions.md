@@ -164,7 +164,7 @@ The default chat stays on the workspace repo folder (D-5). **New worktree** in t
 A ClickUp control shows the tasks assigned to the user that are not done. The user copies a personal API token (`pk_...`; ClickUp avatar, Settings, Apps, API Token) into Setup. Main checks it with `GET https://api.clickup.com/api/v2/user` and `GET /team`, then stores the token, the user id and name, the workspace list, and the chosen workspace in `userData/clickup.bin`, encrypted with `safeStorage`. One workspace is chosen automatically. With several, Setup shows a menu, and the ClickUp button stays hidden until one is chosen. The list is `GET /team/<workspace>/task?assignees[]=<user id>&include_closed=false&subtasks=true&order_by=updated&reverse=true&page=<n>`, 100 per page. Main drops tasks whose status type is `done` or `closed`, and maps status type `open` to the category "To Do" and every other type to "In Progress", so the Jira board code (`ticketColumn`) decides the column and a status with "review" in its name lands in In Review. The `Authorization` header is the bare token, with no `Bearer`. A task opens through `flow:clickup.open`, which builds `https://app.clickup.com/t/<id>` in main from an id that matches `^[A-Za-z0-9]{3,40}$`. The pane reuses `TicketBoard` and its styles. The token is sent only to `https://api.clickup.com`. No dependency is added.
 **Reason:** Valentin, 2026-12-16. He chose a personal token (no workspace field), a separate ClickUp button and pane beside Jira, and the Jira board reused as it is.
 **Rejected:** OAuth (a client secret cannot be kept in a desktop app, and it needs a callback); one merged Jira and ClickUp list (a separate pane was chosen); loading ClickUp in the window (the window loads no remote URL); a generic "open any URL" command; giving the agent ClickUp tools (out of scope); caching tasks on disk; more than one saved workspace.
-**Accepted trade-off:** a personal token is not scoped and stays valid until it is regenerated in ClickUp. Implement gives the agent a ClickUp link only, so the agent reads the task only if it has its own ClickUp access.
+**Accepted trade-off:** a personal token is not scoped and stays valid until it is regenerated in ClickUp. Implement used to give the agent a ClickUp link only; D-29 fills the prompt with the full task instead.
 **Still open:** the live list needs a real token. It is a manual check (`npm run spike:clickup` prints the real shapes), not part of `npm run check:clickup`.
 
 ### D-26: Custom workspace agents (accepted)
@@ -202,6 +202,13 @@ console.table: A. child repo sees the workspace skill = false; B0. control sees 
 - Rules and skills commands take an optional `scope`: `repo` (default) or `workspace`. Workspace is the `.cursor` of the chosen workspace folder. User-level `~/.cursor` stays read-only (D-11). A workspace write marks every repo and worktree dirty. A repo file with the same name wins over the workspace one.
 - Custom agents are told to use only the skills they were given.
 - Spike results (2026-12-17): workspace `.cursor` loaded from a child repo: no. `settingSources: []` hides skills and keeps custom tools: no. Step 22 was built, so a repo prompt lists the workspace folder's skills and rules. Step 21 was skipped.
+
+### D-29: The Implement button fills a template with the full ticket (accepted)
+
+One global config picks the target (a repo agent, or one custom agent), an optional skill, and a prompt template with ticket placeholders. Clicking Implement fetches the full ticket in main, fills the template, and puts the result in a text box. Nothing is sent automatically. A repo-agent target opens New chat. A custom-agent target starts that agent's chat and puts the prompt in its box. If the full ticket cannot be loaded, the prompt is built from the title and link already on the card, and a short notice says so.
+**Reason:** the agent should not need its own Jira, ClickUp, or GitHub access. This also closes the Implement trade-off in D-24.
+**Rejected:** a per-source config; storing the config in `settings.json`; fetching the ticket in the window with the token.
+**Accepted trade-off:** ADF is flattened to markdown for the common nodes. Unsaved settings edits are lost when the user leaves the ticket panes. Implement counts as leaving.
 
 ## Open questions
 

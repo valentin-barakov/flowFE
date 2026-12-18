@@ -20,6 +20,8 @@ import type {
   JiraStatus,
 } from "../../shared/ipc.js";
 import type { SecretBox } from "../store/settings-store.js";
+import { TICKET_LIMITS, type TicketContext } from "../../shared/implement.js";
+import { adfToMarkdown } from "./adf.js";
 
 export class JiraError extends Error {
   readonly code: ErrorCode;
@@ -78,6 +80,8 @@ export type JiraService = {
   clear(): JiraStatus;
   issues(input: { pageToken?: string | undefined }): Promise<JiraIssuesResult>;
   open(key: string): Promise<void>;
+  /** The full ticket for the Implement prompt: description, recent comments, and subtasks. */
+  ticket(key: string): Promise<TicketContext>;
 };
 
 export type JiraOptions = {
@@ -113,6 +117,82 @@ export function parseSearchResponse(
     issues,
     nextPageToken:
       next === undefined || next === null || next === "" ? null : next,
+  };
+}
+
+const DETAIL_FIELDS = ["summary", "status", "issuetype", "priority", "labels", "assignee", "description", "comment", "subtasks"];
+const NameSchema = z.object({ name: z.string() });
+const PersonSchema = z.object({ displayName: z.string().nullish() });
+
+const IssueDetailSchema = z.object({
+  key: z.string(),
+  fields: z.object({
+    summary: z.string().nullish(),
+    status: NameSchema.nullish(),
+    issuetype: NameSchema.nullish(),
+    priority: NameSchema.nullish(),
+    labels: z.array(z.string()).nullish(),
+    assignee: PersonSchema.nullish(),
+    description: z.unknown(),
+    comment: z.object({ comments: z.array(z.unknown()).nullish() }).nullish(),
+    subtasks: z.array(z.unknown()).nullish(),
+  }),
+});
+const ApiCommentSchema = z.object({
+  author: PersonSchema.nullish(),
+  created: z.string().nullish(),
+  body: z.unknown(),
+});
+const ApiSubtaskSchema = z.object({
+  key: z.string(),
+  fields: z.object({ summary: z.string().nullish(), status: NameSchema.nullish() }),
+});
+
+/** Jira sends ADF in v3. A plain string is kept as it is. */
+function richText(value: unknown): string {
+  return typeof value === "string" ? value : adfToMarkdown(value);
+}
+
+/** Reads one issue. Null when the shape is wrong or the key is odd. */
+export function parseIssueDetail(body: unknown, url: string): TicketContext | null {
+  const parsed = IssueDetailSchema.safeParse(body);
+  if (!parsed.success || !ISSUE_KEY.test(parsed.data.key)) return null;
+  const fields = parsed.data.fields;
+  const comments = (fields.comment?.comments ?? [])
+    .flatMap((raw) => {
+      const row = ApiCommentSchema.safeParse(raw);
+      return row.success ? [row.data] : [];
+    })
+    .slice(-TICKET_LIMITS.recentComments)
+    .map((row) => ({
+      author: clip(row.author?.displayName ?? "", TICKET_LIMITS.commentAuthor),
+      at: clip((row.created ?? "").slice(0, 10), TICKET_LIMITS.commentAt),
+      text: clip(richText(row.body), TICKET_LIMITS.comment),
+    }));
+  const subtasks = (fields.subtasks ?? []).flatMap((raw) => {
+    const row = ApiSubtaskSchema.safeParse(raw);
+    if (!row.success) return [];
+    return [
+      {
+        key: clip(row.data.key, TICKET_LIMITS.subtaskKey),
+        title: clip(row.data.fields.summary ?? "", TICKET_LIMITS.subtaskTitle),
+        status: clip(row.data.fields.status?.name ?? "", TICKET_LIMITS.subtaskStatus),
+      },
+    ];
+  });
+  return {
+    source: "jira",
+    key: parsed.data.key,
+    url,
+    title: clip(fields.summary ?? "", TICKET_LIMITS.title),
+    type: clip(fields.issuetype?.name ?? "", TICKET_LIMITS.type),
+    status: clip(fields.status?.name ?? "", TICKET_LIMITS.status),
+    priority: clip(fields.priority?.name ?? "", TICKET_LIMITS.priority),
+    assignee: clip(fields.assignee?.displayName ?? "", TICKET_LIMITS.assignee),
+    labels: (fields.labels ?? []).slice(0, TICKET_LIMITS.labels).map((label) => clip(label, TICKET_LIMITS.label)),
+    description: clip(richText(fields.description), TICKET_LIMITS.description),
+    comments,
+    subtasks: subtasks.slice(0, TICKET_LIMITS.subtasks),
   };
 }
 
@@ -287,7 +367,21 @@ export function createJiraService(options: JiraOptions): JiraService {
     }
   }
 
-  return { status, saveAccount, clear, issues, open };
+  async function ticket(key: string): Promise<TicketContext> {
+    const data = requireAccount();
+    const url = issueBrowseUrl(data.site, key);
+    if (url === null) throw new JiraError("invalid_input", "Unknown issue key.", false);
+    const response = await send(`${data.site}/rest/api/3/issue/${key}?fields=${DETAIL_FIELDS.join(",")}`, {
+      method: "GET",
+      headers: { Authorization: basicAuth(data.email, data.token), Accept: "application/json" },
+    });
+    if (!response.ok) throw httpFailure(response.status);
+    const detail = parseIssueDetail(await readJson(response), url);
+    if (detail === null) throw unreadable();
+    return detail;
+  }
+
+  return { status, saveAccount, clear, issues, open, ticket };
 }
 
 function basicAuth(email: string, token: string): string {

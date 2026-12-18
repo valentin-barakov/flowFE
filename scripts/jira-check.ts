@@ -22,7 +22,6 @@ import {
 import {
   ASSIGNED_JQL,
   ISSUE_KEY,
-  implementPrompt,
   issueBrowseUrl,
   jiraReady,
   jiraSiteOrigin,
@@ -212,9 +211,8 @@ test("a search response keeps good rows and the next-page token", () => {
   assert.equal(parseSearchResponse("nope"), null);
 });
 
-test("Implement opens New chat with the ticket prompt and asks for a folder", () => {
-  const text = implementPrompt("https://acme.atlassian.net/browse/ABC-1");
-  assert.equal(text, "implement ticket https://acme.atlassian.net/browse/ABC-1 @");
+test("Implement opens New chat with the prompt and asks for a folder", () => {
+  const text = "Implement this ticket.\n\nWork in @";
   const opened = reducer(app({ jiraOpen: true }), { type: "implement-ticket", text });
   assert.equal(opened.jiraOpen, false);
   assert.equal(screenOf(opened), "home");
@@ -222,6 +220,8 @@ test("Implement opens New chat with the ticket prompt and asks for a folder", ()
   assert.equal(opened.homeNotice, null);
   assert.equal(opened.homePickFolder, true);
   assert.equal(reducer(opened, { type: "open-home" }).homePickFolder, false);
+  const named = reducer(app({ jiraOpen: true }), { type: "implement-ticket", text: "Work in @api" });
+  assert.equal(named.homePickFolder, false);
 });
 
 test("tickets land in To Do, In Progress, or In Review", () => {

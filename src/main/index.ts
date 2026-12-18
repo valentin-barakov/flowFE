@@ -18,6 +18,7 @@ import { buildInstructionIndex } from "./instructions/instruction-index.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
 import { createSessionManager } from "./chat/session-manager.js";
 import { createCustomAgentStore } from "./store/agent-store.js";
+import { createImplementStore } from "./store/implement-store.js";
 import { createSettingsStore } from "./store/settings-store.js";
 import { createWorktreeStore } from "./store/worktree-store.js";
 import { createMainWindow, createPreviewWindow, loadPreview, previewQuery } from "./window.js";
@@ -132,6 +133,7 @@ function start(): void {
   const customAgents = createCustomAgentStore({
     userDataDir: app.getPath("userData"),
   });
+  const implement = createImplementStore({ userDataDir: app.getPath("userData") });
   const manager = createSessionManager({
     store,
     worktrees,
@@ -142,7 +144,7 @@ function start(): void {
     customAgents,
     index: (root) => buildInstructionIndex(files, root),
   });
-  registerIpc(host, manager, files, jira, clickup, github, customAgents);
+  registerIpc(host, manager, files, jira, clickup, github, customAgents, implement);
   attach(createMainWindow(distDir));
   app.on("activate", () => {
     if (host.window === null) attach(createMainWindow(distDir));

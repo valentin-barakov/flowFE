@@ -1,5 +1,6 @@
 // The only GitHub requests Mango sends, and the two token pages it may open. Main process only.
 import { GITHUB_API_ORIGIN, type GithubTokenKind } from "../../shared/github.js";
+import { TICKET_LIMITS } from "../../shared/implement.js";
 
 export const REQUEST_TIMEOUT_MS = 20_000;
 export const GRAPHQL_URL = `${GITHUB_API_ORIGIN}/graphql`;
@@ -53,6 +54,28 @@ export const ITEMS_QUERY = `query($id: ID!, $first: Int!, $after: String) {
             ... on DraftIssue { title }
           }
         }
+      }
+    }
+  }
+}`;
+
+export const TICKET_COMMENTS = TICKET_LIMITS.recentComments;
+
+export const TICKET_QUERY = `query($owner: String!, $name: String!, $number: Int!, $comments: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue {
+        title body state
+        labels(first: 20) { nodes { name } }
+        assignees(first: 5) { nodes { login } }
+        comments(last: $comments) { nodes { author { login } body createdAt } }
+      }
+      ... on PullRequest {
+        title body state
+        labels(first: 20) { nodes { name } }
+        assignees(first: 5) { nodes { login } }
+        comments(last: $comments) { nodes { author { login } body createdAt } }
       }
     }
   }

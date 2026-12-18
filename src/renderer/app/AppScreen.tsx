@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type Dispatch } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch } from "react";
 import type { GithubProjectRef } from "../../shared/ipc.js";
 import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
@@ -7,6 +7,7 @@ import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } fr
 import { NewChat } from "../chat/NewChat.js";
 import { SideThread } from "../chat/SideThread.js";
 import { ClickUpTasks } from "../clickup/ClickUpTasks.js";
+import { DrawerHost } from "../drawer/DrawerHost.js";
 import { GitHubPrs } from "../github/GitHubPrs.js";
 import { GitHubProjects } from "../github/GitHubProjects.js";
 import type { BuilderApi } from "../instructions/builder-api.js";
@@ -16,7 +17,7 @@ import type { ClickUpSetupProps } from "../setup/ClickUpSetup.js";
 import type { GitHubSetupProps } from "../setup/GitHubSetup.js";
 import type { JiraSetupProps } from "../setup/JiraSetup.js";
 import { Setup } from "../setup/Setup.js";
-import { anyBusy, emptySlice, reviewPhase, rulesRepo, screenOf, sidebarRows, sidebarVisible, workspaceRepos, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
+import { anyBusy, drawerShown, emptySlice, reviewPhase, rulesRepo, screenOf, sidebarRows, sidebarVisible, workspaceRepos, type Action, type AppState, type Banner, type PaneKey } from "../state.js";
 import { ChatPane, InstructionsPane } from "./RepoPanes.js";
 import type { ChatApi } from "./use-chat.js";
 import type { SessionApi } from "./use-session.js";
@@ -117,12 +118,36 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
     onSelectProjects: (projects: GithubProjectRef[]) =>
       setup.githubUpdate(() => window.flow.invoke("flow:github.selectProjects", { projects })),
   };
+  const dirtyRef = useRef(false);
+  const setDirty = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty;
+  }, []);
+
+  function closeDrawer(): void {
+    if (dirtyRef.current && !window.confirm("Discard your unsaved changes?")) return;
+    dispatch({ type: "close-drawer" });
+  }
+
+  function toggleImplementSettings(): void {
+    if (state.drawer?.kind === "implement") closeDrawer();
+    else dispatch({ type: "open-drawer", content: { kind: "implement" } });
+  }
+
+  const implementPane = {
+    onImplement: chat.implementTicket,
+    settingsOpen: state.drawer?.kind === "implement",
+    onImplementSettings: toggleImplementSettings,
+  };
+  const drawerNode =
+    state.drawer !== null && drawerShown(state) ? (
+      <DrawerHost drawer={state.drawer} onClose={closeDrawer} onDirty={setDirty} />
+    ) : null;
   const jiraPane = (
     <JiraTickets
       status={setup.jira}
       onBack={() => dispatch({ type: "close-jira" })}
       onSetup={() => dispatch({ type: "edit-setup" })}
-      onImplement={(text) => dispatch({ type: "implement-ticket", text })}
+      {...implementPane}
     />
   );
   const clickupPane = (
@@ -130,7 +155,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       status={setup.clickup}
       onBack={() => dispatch({ type: "close-clickup" })}
       onSetup={() => dispatch({ type: "edit-setup" })}
-      onImplement={(text) => dispatch({ type: "implement-ticket", text })}
+      {...implementPane}
     />
   );
   const githubPrsPane = (
@@ -149,7 +174,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       status={setup.github}
       onBack={() => dispatch({ type: "close-github-projects" })}
       onSetup={() => dispatch({ type: "edit-setup" })}
-      onImplement={(text) => dispatch({ type: "implement-ticket", text })}
+      {...implementPane}
     />
   );
   const customAgentsPane = (
@@ -314,9 +339,13 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
                 : sideThread !== null
                   ? sideThread
                   : chatPane}
+          {drawerNode}
         </div>
       ) : sidePane !== null ? (
-        sidePane
+        <div className="shell">
+          {sidePane}
+          {drawerNode}
+        </div>
       ) : screen === "instructions" && instructionsPane !== null ? (
         instructionsPane
       ) : chatPane !== null ? (

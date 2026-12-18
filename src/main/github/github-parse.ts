@@ -1,6 +1,7 @@
 // Turns a GitHub JSON answer into the shapes the window sees. A bad row is skipped. A bad page is null.
 import { z } from "zod";
-import { ciState, isDoneStatus, isRepoFullName, PROJECT_ID, reviewState } from "../../shared/github.js";
+import { ciState, isDoneStatus, isRepoFullName, itemUrl, PROJECT_ID, reviewState } from "../../shared/github.js";
+import { TICKET_LIMITS, type TicketContext } from "../../shared/implement.js";
 import type { GithubItem, GithubPr, GithubPrsResult, GithubProjectRef, GithubRepo } from "../../shared/ipc.js";
 
 const UserSchema = z.object({ login: z.string().min(1).max(100) });
@@ -212,6 +213,55 @@ function toItem(raw: unknown): GithubItem | null {
     number,
     title,
     status,
+  };
+}
+
+const CommentNodeSchema = z.object({
+  author: z.object({ login: z.string() }).nullish(),
+  body: z.string().nullish(),
+  createdAt: z.string().nullish(),
+});
+const TicketNodeSchema = z.object({
+  __typename: z.string(),
+  title: z.string().nullish(),
+  body: z.string().nullish(),
+  state: z.string().nullish(),
+  labels: z.object({ nodes: z.array(z.object({ name: z.string() }).nullish()).nullish() }).nullish(),
+  assignees: z.object({ nodes: z.array(z.object({ login: z.string() }).nullish()).nullish() }).nullish(),
+  comments: z.object({ nodes: z.array(CommentNodeSchema.nullish()).nullish() }).nullish(),
+});
+const TicketDataSchema = z.object({
+  repository: z.object({ issueOrPullRequest: TicketNodeSchema.nullable() }).nullable(),
+});
+
+export function parseTicketResponse(data: unknown, repo: string, number: number): TicketContext | "missing" | null {
+  const parsed = TicketDataSchema.safeParse(data);
+  if (!parsed.success) return null;
+  const node = parsed.data.repository?.issueOrPullRequest;
+  if (node === null || node === undefined) return "missing";
+  const kind = node.__typename === "PullRequest" ? "pr" : "issue";
+  const url = itemUrl(repo, kind, number);
+  if (url === null) return null;
+  return {
+    source: "github",
+    key: `${repo}#${number}`,
+    url,
+    title: clip(node.title ?? "", TICKET_LIMITS.title),
+    type: kind === "pr" ? "Pull request" : "Issue",
+    status: clip(node.state ?? "", TICKET_LIMITS.status),
+    priority: "",
+    assignee: clip((node.assignees?.nodes ?? []).flatMap((a) => (a ? [a.login] : [])).join(", "), TICKET_LIMITS.assignee),
+    labels: (node.labels?.nodes ?? []).flatMap((l) => (l ? [clip(l.name, TICKET_LIMITS.label)] : [])).slice(0, TICKET_LIMITS.labels),
+    description: clip(node.body ?? "", TICKET_LIMITS.description),
+    comments: (node.comments?.nodes ?? [])
+      .flatMap((c) => (c ? [c] : []))
+      .slice(-TICKET_LIMITS.recentComments)
+      .map((c) => ({
+        author: clip(c.author?.login ?? "", TICKET_LIMITS.commentAuthor),
+        at: (c.createdAt ?? "").slice(0, 10),
+        text: clip(c.body ?? "", TICKET_LIMITS.comment),
+      })),
+    subtasks: [],
   };
 }
 

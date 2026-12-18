@@ -43,11 +43,6 @@ export function issueBrowseUrl(site: string, key: string): string | null {
   return origin === null ? null : `${origin}/browse/${key}`;
 }
 
-/** New chat draft for the Implement button. The trailing @ is where the folder name goes. */
-export function implementPrompt(url: string): string {
-  return `implement ticket ${url} @`;
-}
-
 /** True when Setup has an email, a site, and a saved token. The pane loads tickets only then. */
 export function jiraReady(
   status: {
