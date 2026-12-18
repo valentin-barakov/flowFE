@@ -4,6 +4,7 @@ import { composePrompt } from "../../shared/implement.js";
 import type { InstructionKind } from "../../shared/instruction-draft.js";
 import {
   BUSY_CAP_MESSAGE,
+  GROUP_MAX_REPOS,
   MAX_BUSY_REPOS,
   busyRepoMessage,
   type Answers,
@@ -89,16 +90,33 @@ export function useChat(options: {
       const names = workspaceRepos(stateRef.current.repos).map((row) => row.name);
       const parsed = parseMention(text, names);
       if (!parsed.ok) {
-        dispatch({ type: "home-notice", notice: parsed.reason === "many" ? "One repo per message." : "Pick a repo with @." });
+        dispatch({ type: "home-notice", notice: "Pick a repo with @." });
         return;
       }
       if (parsed.text === "") {
-        dispatch({ type: "home-notice", notice: "Write a message after the repo name." });
+        dispatch({ type: "home-notice", notice: "Write a message after the repo names." });
         return;
       }
       const running = busyRepoNames(stateRef.current);
-      const blocked = busyRepoMessage(parsed.repo);
-      if (running.includes(parsed.repo)) {
+      if (parsed.repos.length > 1) {
+        if (parsed.repos.length > GROUP_MAX_REPOS) {
+          dispatch({ type: "home-notice", notice: `Pick at most ${GROUP_MAX_REPOS} repos.` });
+          return;
+        }
+        if (running.length >= MAX_BUSY_REPOS) {
+          dispatch({ type: "home-notice", notice: BUSY_CAP_MESSAGE });
+          return;
+        }
+        dispatch({ type: "open-group-prompt", prompt: { repos: parsed.repos, text: parsed.text } });
+        return;
+      }
+      const repo = parsed.repos[0];
+      if (repo === undefined) {
+        dispatch({ type: "home-notice", notice: "Pick a repo with @." });
+        return;
+      }
+      const blocked = busyRepoMessage(repo);
+      if (running.includes(repo)) {
         dispatch({ type: "home-notice", notice: blocked });
         return;
       }
@@ -106,18 +124,18 @@ export function useChat(options: {
         dispatch({ type: "home-notice", notice: BUSY_CAP_MESSAGE });
         return;
       }
-      const slice = stateRef.current.chats[parsed.repo];
+      const slice = stateRef.current.chats[repo];
       if (slice?.loaded !== true) {
-        const loaded = await session.loadRepo(parsed.repo);
+        const loaded = await session.loadRepo(repo);
         if (loaded !== null && isBusyState(loaded)) {
           dispatch({ type: "home-notice", notice: blocked });
           return;
         }
       }
       dispatch({ type: "home-draft", draft: "" });
-      dispatch({ type: "open-repo", repo: parsed.repo });
+      dispatch({ type: "open-repo", repo });
       handedOff = true;
-      await sendRepo(parsed.repo, parsed.text);
+      await sendRepo(repo, parsed.text);
     } finally {
       if (!handedOff) setPending(false);
     }
@@ -178,6 +196,22 @@ export function useChat(options: {
     if (!result.ok) return result.error.message;
     await session.refreshRepos();
     await session.openChat(result.value.name);
+    return null;
+  }
+
+  /** The group dialog's Create. Resolves to an error text, or null when the group exists (a failed send then shows in its chat). */
+  async function startGroup(repos: string[], branch: string, text: string): Promise<string | null> {
+    const result = await window.flow.invoke("flow:worktree.addGroup", { repos, branch });
+    if (!result.ok) return result.error.message;
+    dispatch({ type: "close-group-prompt" });
+    dispatch({ type: "home-draft", draft: "" });
+    try {
+      await session.refreshRepos();
+      await session.openChat(result.value.name);
+    } catch (error) {
+      return error instanceof Error && error.message.trim() !== "" ? error.message : "The group chat could not be opened.";
+    }
+    await sendRepo(result.value.name, text);
     return null;
   }
 
@@ -324,6 +358,7 @@ export function useChat(options: {
     resetChat,
     loadWorktreeBranches,
     addWorktree,
+    startGroup,
     removeWorktree,
     startCustomAgent,
     implementTicket,

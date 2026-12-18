@@ -429,3 +429,34 @@ test("Rules from New chat skips agent chats and does nothing when no repo is lef
   assert.equal(next.instructionsOpen, false);
   assert.deepEqual(next.view, { kind: "home" });
 });
+
+test("a group row stays pinned, pins no parent, and is flagged as a group", () => {
+  const group: RepoListItem = {
+    name: "wt_abcd1234",
+    label: "api + web · feature/x",
+    worktree: true,
+    parent: null,
+    members: ["api", "web"],
+    state: "ready",
+    pendingQuestion: false,
+    hasHistory: false,
+  };
+  const state = app([repo("api", false), repo("web", false), group], { kind: "repo", repo: "wt_abcd1234" });
+  assert.deepEqual(
+    sidebarRows(state).map((row) => [row.name, row.group]),
+    [["wt_abcd1234", true]],
+  );
+  assert.equal(sidebarVisible(state), true);
+});
+
+test("the group prompt closes when a repo it names leaves the list", () => {
+  const open = reducer(initialState, {
+    type: "open-group-prompt",
+    prompt: { repos: ["api", "web"], text: "fix it" },
+  });
+  assert.deepEqual(open.groupPrompt, { repos: ["api", "web"], text: "fix it" });
+  const kept = reducer(open, { type: "repos", repos: [repo("api", false), repo("web", false)] });
+  assert.notEqual(kept.groupPrompt, null);
+  const dropped = reducer(open, { type: "repos", repos: [repo("api", false)] });
+  assert.equal(dropped.groupPrompt, null);
+});

@@ -158,6 +158,7 @@ The default chat stays on the workspace repo folder (D-5). **New worktree** in t
 **Reason:** Valentin, 2026-11-14. Several branches of one repo should be able to run at once, and the current folder stays the default until he asks.
 **Rejected:** a worktree for every new chat; a second chat on the same folder; deleting the branch on Remove; `--force` on a dirty tree; installing dependencies in the worktree; pointing Pull request Review at a worktree chat.
 **Accepted trade-off:** each worktree is a full checkout without `node_modules`. The agent can install there. A worktree whose parent repo is not in the current workspace is left on disk and is not listed.
+**See also:** D-30. A message can name several repos and start one chat on a group of worktrees.
 
 ### D-24: ClickUp tasks are read with a personal API token, in main (accepted)
 
@@ -209,6 +210,13 @@ One global config picks the target (a repo agent, or one custom agent), an optio
 **Reason:** the agent should not need its own Jira, ClickUp, or GitHub access. This also closes the Implement trade-off in D-24.
 **Rejected:** a per-source config; storing the config in `settings.json`; fetching the ticket in the window with the token.
 **Accepted trade-off:** ADF is flattened to markdown for the common nodes. Unsaved settings edits are lost when the user leaves the ticket panes. Implement counts as leaving.
+
+### D-30: One chat can span several repos through a group of worktrees (accepted)
+
+A New chat message that names two or more repos (`@a @b text`) opens a dialog for one branch name. Main checks every repo first (git repo, `origin`, default branch, branch name free). It then fetches `origin/<default>` in each repo and runs `git worktree add --no-track -b <branch>` from it, into `userData/worktrees/<id>/<repoName>/`. If any step fails, the copies and branches this call created are removed. The chat's working directory is the group folder, which is not a git repo, and each copy is passed to the agent as an extra workspace folder (`local.dirs`), so each repo's rules and skills still load. The window sees one row with an id `wt_` plus 8 hex characters, `worktree: true`, `parent: null`, and `members`. It never sees a path. Remove checks every copy for uncommitted changes and removes nothing if any has them. The new branches stay. A group counts as one chat toward the 7-agent cap.
+**Reason:** Valentin, 2026-12-19. One task often changes an API and its client together, and the agent needs both on one branch, up to date, without touching the main checkouts.
+**Rejected:** branching from the local default branch after a `git pull` in the user's checkout; adding a repo to an existing group; picking an existing branch or a base branch; a worktree on a group; `--force` on a dirty copy; deleting the branches on Remove.
+**Accepted trade-off:** creating a group needs the network and an `origin` in every repo, and fails closed. A group whose folder or one copy is deleted outside the app is dropped, and the other copies stay on disk.
 
 ## Open questions
 

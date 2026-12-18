@@ -1,21 +1,31 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, rmdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { PAST_CHATS_MAX, isAgentChatId, type AgentChatSummary } from "../../shared/custom-agents.js";
 import { isBuilderId, type InstructionDraft, type InstructionKind } from "../../shared/instruction-draft.js";
 import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../../shared/questions.js";
-import { BUSY_CAP_MESSAGE, DELEGATE_PROMPT_MAX, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
+import { BUSY_CAP_MESSAGE, DELEGATE_PROMPT_MAX, GROUP_MIN_REPOS, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
 import { buildAgentPrompt } from "./agent-prompt.js";
 import { createRepoSession, SessionError, type AgentBinding, type RepoSession, type RunSettlement } from "./chat-session.js";
 import type { Delegates } from "./custom-tools.js";
-import { WorktreeError, createCheckout, deleteCheckout, listLocalBranches } from "../git/worktrees.js";
+import { groupLines, type GroupLayout } from "./prompt.js";
+import {
+  WorktreeError,
+  createCheckout,
+  createFromDefault,
+  deleteBranch,
+  deleteCheckout,
+  hasChanges,
+  listLocalBranches,
+  preflightFromDefault,
+} from "../git/worktrees.js";
 import { buildBuilderPrompt } from "../instructions/builder-prompt.js";
 import { sharedLines, type InstructionIndex } from "../instructions/instruction-index.js";
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
 import { AgentStoreError, type AgentChatRecord, type CustomAgentStore } from "../store/agent-store.js";
 import type { RepoRecord, SettingsStore } from "../store/settings-store.js";
-import type { WorktreeRecord, WorktreeStore } from "../store/worktree-store.js";
+import type { WorktreeMember, WorktreeRecord, WorktreeStore } from "../store/worktree-store.js";
 
 /** Agent chats and builder chats never report dirty rules: the marker is per workspace root and is shared with the default chat. */
 const NO_DIRTY: Pick<RulesSkills, "seenDirty" | "clearDirty"> = {
@@ -40,6 +50,8 @@ export type SessionManager = {
   reset(repo: string): Promise<void>;
   branches(repo: string): Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] }>;
   addWorktree(repo: string, branch: string, create: boolean): Promise<{ name: string; label: string }>;
+  /** Creates one worktree per repo on a new branch cut from each repo's fetched default branch. Fails with nothing left behind. */
+  addWorktreeGroup(repos: string[], branch: string): Promise<{ name: string; label: string }>;
   removeWorktree(repo: string): Promise<void>;
   startAgent(agentId: string): { name: string; label: string };
   /** Sends into one repo's existing chat and resolves with that agent's reply. Custom agent chats call this through run_repo. */
@@ -76,6 +88,16 @@ export type SessionManager = {
 /** A builder chat is not a repo. It works for one repo folder and lives until the editor closes it. */
 type BuilderRecord = { repoPath: string; root: string; kind: InstructionKind; /** null means the app model. */ model: string | null };
 
+/** A worktree record that covers several repos. */
+type GroupRecord = WorktreeRecord & { members: WorktreeMember[] };
+
+/** What `resolve` returns: the repo record, plus the layout when the chat is a group. */
+type Resolved = RepoRecord & { group?: GroupLayout };
+
+function isGroup(record: WorktreeRecord): record is GroupRecord {
+  return record.members !== undefined;
+}
+
 /** At most this many builder chats are open at once. */
 const MAX_BUILDERS = 4;
 
@@ -94,6 +116,8 @@ export function createSessionManager(options: {
   const { store, files, emit, worktrees } = options;
   const sessions = new Map<string, RepoSession>();
   const builders = new Map<string, BuilderRecord>();
+  /** Worktree ids whose Remove is in flight, so a second click cannot run beside the first. */
+  const removing = new Set<string>();
   /** Callee -> the caller that is waiting on it, for as long as that call lasts. */
   const calledBy = new Map<string, string>();
   let shuttingDown = false;
@@ -375,7 +399,54 @@ export function createSessionManager(options: {
     };
   }
 
-  function resolve(name: string): RepoRecord {
+  function scannedParent(scanned: readonly RepoRecord[], name: string, repoPath: string): RepoRecord | undefined {
+    return scanned.find((repo) => repo.name === name && repo.path === repoPath);
+  }
+
+  /** Every member's parent repo, or undefined when one of them is not in the current workspace. */
+  function groupParents(record: GroupRecord, scanned: readonly RepoRecord[]): RepoRecord[] | undefined {
+    const parents: RepoRecord[] = [];
+    for (const member of record.members) {
+      const parent = scannedParent(scanned, member.parentName, member.parentPath);
+      if (parent === undefined) return undefined;
+      parents.push(parent);
+    }
+    return parents;
+  }
+
+  /** Drops the live session of a chat. The caller has already decided the chat may stop. */
+  async function disposeSession(name: string): Promise<void> {
+    const session = sessions.get(name);
+    sessions.delete(name);
+    if (session === undefined) return;
+    releaseCaller(name);
+    await session.dispose();
+  }
+
+  function groupFoldersExist(record: GroupRecord): boolean {
+    return isDirectory(record.path) && record.members.every((member) => isDirectory(member.path));
+  }
+
+  function groupLabel(parents: readonly RepoRecord[], branch: string): string {
+    const text = `${parents.map(repoLabel).join(" + ")} · ${branch}`;
+    return text.length <= 300 ? text : `${text.slice(0, 299)}…`;
+  }
+
+  function layoutOf(record: GroupRecord): GroupLayout {
+    return {
+      folder: record.path,
+      branch: record.branch,
+      members: record.members.map((member) => ({ name: member.parentName, dir: member.path, base: member.base })),
+    };
+  }
+
+  /** `asSession`, with the repo in front so the dialog says which one failed. */
+  function forRepo(label: string, error: unknown): SessionError {
+    const failure = asSession(error);
+    return new SessionError(failure.code, `${label}: ${failure.message}`, false);
+  }
+
+  function resolve(name: string): Resolved {
     if (isBuilderId(name)) return { name, path: builderRecord(name).repoPath };
     if (isAgentChatId(name)) return { name, path: agentChatPath(name) };
     const scanned = store.listRepos(chosenFolder()).find((repo) => repo.name === name);
@@ -383,7 +454,16 @@ export function createSessionManager(options: {
     if (!isWorktreeId(name)) throw new SessionError("not_found", "Unknown repo", false);
     const record = worktrees.get(name);
     if (record === null) throw new SessionError("not_found", "Unknown repo", false);
-    const parent = store.listRepos(chosenFolder()).find((repo) => repo.name === record.parentName && repo.path === record.parentPath);
+    const workspace = store.listRepos(chosenFolder());
+    if (isGroup(record)) {
+      if (groupParents(record, workspace) === undefined) throw new SessionError("not_found", "Unknown repo", false);
+      if (!groupFoldersExist(record)) {
+        worktrees.remove(name);
+        throw new SessionError("not_found", "That worktree is missing.", false);
+      }
+      return { name: record.id, path: record.path, group: layoutOf(record) };
+    }
+    const parent = scannedParent(workspace, record.parentName, record.parentPath);
     if (parent === undefined) throw new SessionError("not_found", "Unknown repo", false);
     if (!isDirectory(record.path)) {
       worktrees.remove(name);
@@ -396,6 +476,9 @@ export function createSessionManager(options: {
     if (!isWorktreeId(name)) return workspaceRepo(name);
     const record = worktrees.get(name);
     if (record === null) throw new SessionError("not_found", "Unknown repo", false);
+    if (isGroup(record)) {
+      throw new SessionError("invalid_input", "This chat covers several repos. Open one repo chat to use its branches.", false);
+    }
     return workspaceRepo(record.parentName);
   }
 
@@ -472,14 +555,18 @@ export function createSessionManager(options: {
       if (ask === null) return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
       return ask(request);
     }, delegates);
+    const group = repo.group;
     const session = createRepoSession({
       repoName: repo.name,
       repoPath: repo.path,
+      ...(group === undefined ? {} : { dirs: group.members.map((member) => member.dir) }),
       store,
       agents,
       files: agent === undefined ? files : NO_DIRTY,
       emit,
-      ...(agent === undefined ? { shared: () => sharedBlock(repo.path) } : { agent }),
+      ...(agent === undefined
+        ? { shared: () => [...(group === undefined ? [] : groupLines(group)), ...sharedBlock(repo.path)] }
+        : { agent }),
     });
     bridge.ask = (request) => session.ask(request);
     sessions.set(repo.name, session);
@@ -559,7 +646,28 @@ export function createSessionManager(options: {
     const many = scanned.length > 1;
     const rows = scanned.map((repo) => rowFor(repo, current.setupComplete));
     for (const record of worktrees.list()) {
-      const parent = scanned.find((repo) => repo.name === record.parentName && repo.path === record.parentPath);
+      if (isGroup(record)) {
+        const parents = groupParents(record, scanned);
+        if (parents === undefined) continue;
+        if (!groupFoldersExist(record)) {
+          worktrees.remove(record.id);
+          continue;
+        }
+        const session = sessions.get(record.id);
+        const live = session && session.path() === record.path ? session.state() : null;
+        rows.push({
+          name: record.id,
+          label: groupLabel(parents, record.branch),
+          worktree: true,
+          parent: null,
+          members: record.members.map((member) => member.parentName),
+          state: live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
+          pendingQuestion: live?.pendingQuestion !== undefined,
+          hasHistory: store.hasChatHistory(record.path),
+        });
+        continue;
+      }
+      const parent = scannedParent(scanned, record.parentName, record.parentPath);
       if (parent === undefined) continue;
       if (!isDirectory(record.path)) {
         worktrees.remove(record.id);
@@ -691,29 +799,194 @@ export function createSessionManager(options: {
     return { name: id, label: worktreeLabel(parent, branch, scanned.length > 1) };
   }
 
+  async function addWorktreeGroup(names: string[], branch: string): Promise<{ name: string; label: string }> {
+    if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
+    if (names.length < GROUP_MIN_REPOS || new Set(names).size !== names.length) {
+      throw new SessionError("invalid_input", "Pick two or more different repos.", false);
+    }
+    const scanned = store.listRepos(chosenFolder());
+    const parents = names.map((name) => {
+      const found = scanned.find((repo) => repo.name === name);
+      if (found === undefined || found.name === ".") throw new SessionError("not_found", "Unknown repo", false);
+      return found;
+    });
+    const first = parents[0];
+    if (first === undefined) throw new SessionError("invalid_input", "Pick two or more different repos.", false);
+
+    // Nothing is created until every repo passes.
+    const plans = await Promise.all(
+      parents.map(async (parent) => {
+        try {
+          return { parent, ...(await preflightFromDefault({ repoPath: parent.path, branch })) };
+        } catch (error) {
+          throw forRepo(repoLabel(parent), error);
+        }
+      }),
+    );
+
+    const id = freshId();
+    const groupDir = path.join(worktrees.dir(), id);
+    try {
+      mkdirSync(groupDir, { recursive: true });
+    } catch (error) {
+      throw asSession(error);
+    }
+
+    const made: { parent: RepoRecord; dest: string }[] = [];
+    const outcomes = await Promise.allSettled(
+      plans.map(async (plan) => {
+        const dest = path.join(groupDir, plan.parent.name);
+        await createFromDefault({ repoPath: plan.parent.path, branch, base: plan.base, dest });
+        made.push({ parent: plan.parent, dest });
+      }),
+    );
+    const bad = outcomes.findIndex((outcome) => outcome.status === "rejected");
+    if (bad !== -1) {
+      const plan = plans[bad];
+      const outcome = outcomes[bad];
+      if (plan !== undefined && outcome !== undefined && outcome.status === "rejected") {
+        await undoGroup(made, branch, groupDir);
+        throw forRepo(repoLabel(plan.parent), outcome.reason);
+      }
+    }
+
+    let real: string;
+    try {
+      real = realpathSync(groupDir);
+    } catch (error) {
+      await undoGroup(made, branch, groupDir);
+      throw asSession(error);
+    }
+    const record: WorktreeRecord = {
+      id,
+      parentName: first.name,
+      parentPath: first.path,
+      branch,
+      path: real,
+      members: plans.map((plan) => ({
+        parentName: plan.parent.name,
+        parentPath: plan.parent.path,
+        base: plan.base,
+        path: path.join(real, plan.parent.name),
+      })),
+    };
+    try {
+      worktrees.add(record);
+    } catch (error) {
+      await undoGroup(made, branch, groupDir);
+      throw asSession(error);
+    }
+    return { name: id, label: groupLabel(parents, branch) };
+  }
+
+  /** Removes the copies this call made, then their branches, then the group folder if it is empty. Best effort. */
+  async function undoGroup(
+    made: readonly { parent: RepoRecord; dest: string }[],
+    branch: string,
+    groupDir: string,
+  ): Promise<void> {
+    for (const item of made) {
+      await deleteCheckout(item.parent.path, item.dest).catch(() => undefined);
+      // Only a branch this call created: `made` lists nothing else.
+      await deleteBranch(item.parent.path, branch).catch(() => undefined);
+    }
+    try {
+      rmdirSync(groupDir);
+    } catch {
+      // Not empty or already gone. Never delete recursively.
+    }
+  }
+
   async function removeWorktree(name: string): Promise<void> {
     if (!isWorktreeId(name)) throw new SessionError("not_found", "That chat is not a worktree.", false);
     const record = worktrees.get(name);
     if (record === null) throw new SessionError("not_found", "Unknown repo", false);
-    const parent = store.listRepos(chosenFolder()).find((repo) => repo.name === record.parentName && repo.path === record.parentPath);
-    if (parent === undefined) throw new SessionError("not_found", "Unknown repo", false);
-    const session = sessions.get(name);
+    if (removing.has(name)) throw new SessionError("conflict", "Wait for the current message to finish", false);
+    removing.add(name);
+    try {
+      if (isGroup(record)) {
+        await removeGroup(record);
+        return;
+      }
+      const parent = scannedParent(store.listRepos(chosenFolder()), record.parentName, record.parentPath);
+      if (parent === undefined) throw new SessionError("not_found", "Unknown repo", false);
+      const session = sessions.get(name);
+      if (session?.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
+      await disposeSession(name);
+      try {
+        await deleteCheckout(parent.path, record.path);
+      } catch (error) {
+        throw asSession(error);
+      }
+      worktrees.remove(name);
+      try {
+        store.writeChat(record.path, EMPTY_CHAT);
+      } catch {
+        // The checkout is gone. A leftover chat file is unused because the id is gone.
+      }
+    } finally {
+      removing.delete(name);
+    }
+  }
+
+  async function removeGroup(record: GroupRecord): Promise<void> {
+    const scanned = store.listRepos(chosenFolder());
+    const parents = groupParents(record, scanned);
+    if (parents === undefined) throw new SessionError("not_found", "Unknown repo", false);
+    const session = sessions.get(record.id);
     if (session?.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
-    if (session !== undefined) {
-      sessions.delete(name);
-      releaseCaller(name);
-      await session.dispose();
+
+    // Look at every copy first, so a refused remove changes nothing.
+    const dirty: string[] = [];
+    for (const member of record.members) {
+      if (!isDirectory(member.path)) continue;
+      try {
+        if (await hasChanges(member.path)) dirty.push(member.parentName);
+      } catch (error) {
+        throw forRepo(member.parentName, error);
+      }
+    }
+    if (dirty.length > 0) {
+      const verb = dirty.length === 1 ? "has" : "have";
+      throw new SessionError(
+        "conflict",
+        `${dirty.join(", ")} ${verb} uncommitted changes. Commit or discard them, then remove the group.`,
+        false,
+      );
+    }
+
+    // A send during the dirty scan must not be disposed and have its checkouts deleted under it.
+    if (sessions.get(record.id)?.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
+    await disposeSession(record.id);
+
+    const copies = record.members.map((member, index) => {
+      const parent = parents[index];
+      if (parent === undefined) throw new SessionError("not_found", "Unknown repo", false);
+      return { member, parent };
+    });
+    let remaining = [...record.members];
+    for (const [index, { member, parent }] of copies.entries()) {
+      if (isDirectory(member.path)) {
+        try {
+          await deleteCheckout(parent.path, member.path);
+        } catch (error) {
+          // Git failed part way. Keep the copies that are still there, so the next Remove can finish.
+          if (remaining.length < record.members.length) worktrees.replace({ ...record, members: remaining });
+          throw forRepo(member.parentName, error);
+        }
+      }
+      remaining = record.members.slice(index + 1);
     }
     try {
-      await deleteCheckout(parent.path, record.path);
-    } catch (error) {
-      throw asSession(error);
-    }
-    worktrees.remove(name);
-    try {
-      store.writeChat(record.path, { agentId: null, messages: [], contextTokens: null });
+      rmdirSync(record.path);
     } catch {
-      // The checkout is gone. A leftover chat file is unused because the id is gone.
+      // A file left in the group folder keeps it. Never delete recursively.
+    }
+    worktrees.remove(record.id);
+    try {
+      store.writeChat(record.path, EMPTY_CHAT);
+    } catch {
+      // The checkouts are gone. A leftover chat file is unused because the id is gone.
     }
   }
 
@@ -885,6 +1158,7 @@ export function createSessionManager(options: {
     reset,
     branches,
     addWorktree,
+    addWorktreeGroup,
     removeWorktree,
     startAgent,
     startBuilder,

@@ -87,6 +87,8 @@ export type AgentBinding = {
 export type RepoSessionOptions = {
   repoName: string;
   repoPath: string;
+  /** Extra workspace folders, for a group chat. `repoPath` stays the working directory. */
+  dirs?: readonly string[];
   store: SettingsStore;
   agents: AgentService;
   files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
@@ -238,6 +240,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
         apiKey: key,
         modelId,
         cwd: repoPath,
+        ...(options.dirs === undefined ? {} : { dirs: options.dirs }),
         agentId: fresh ? null : prior.agentId,
         fresh,
         mode,

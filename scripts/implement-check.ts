@@ -222,7 +222,7 @@ test("ticket @mentions are hidden, and the template repo mention stays", () => {
   assert.ok(text.endsWith("Work in @web"));
   const parsed = parseMention(text, ["api", "web"]);
   assert.equal(parsed.ok, true);
-  if (parsed.ok) assert.equal(parsed.repo, "web");
+  if (parsed.ok) assert.deepEqual(parsed.repos, ["web"]);
 });
 
 test("a very long ticket is clipped under the limit with a marker, and the template end stays", () => {

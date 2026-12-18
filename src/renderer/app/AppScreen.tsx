@@ -84,6 +84,13 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       pickFolder={state.homePickFolder}
       onDraft={(draft) => dispatch({ type: "home-draft", draft })}
       onSend={() => void chat.sendHome()}
+      group={state.groupPrompt}
+      onGroupCreate={(branch) =>
+        state.groupPrompt === null
+          ? Promise.resolve(null)
+          : chat.startGroup(state.groupPrompt.repos, branch, state.groupPrompt.text)
+      }
+      onGroupCancel={() => dispatch({ type: "close-group-prompt" })}
     />
   );
   const jiraSetup: JiraSetupProps = {

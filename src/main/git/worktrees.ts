@@ -2,10 +2,12 @@
 import { spawn } from "node:child_process";
 
 const GIT_TIMEOUT_MS = 30_000;
+const FETCH_TIMEOUT_MS = 120_000;
 const OUTPUT_CAP = 16_000;
 
 export type GitResult = { code: number; stdout: string; stderr: string };
-export type GitRunner = (args: string[], cwd: string) => Promise<GitResult>;
+export type GitOptions = { timeoutMs?: number };
+export type GitRunner = (args: string[], cwd: string, options?: GitOptions) => Promise<GitResult>;
 
 export class WorktreeError extends Error {
   readonly code: "not_ready" | "not_found" | "conflict" | "io_error" | "invalid_input";
@@ -22,9 +24,13 @@ export type BranchRow = { name: string; checkedOut: boolean };
 export type BranchList = { head: string | null; branches: BranchRow[] };
 export type PorcelainWorktree = { path: string; branch: string | null };
 
-export function spawnGit(args: string[], cwd: string): Promise<GitResult> {
+export function spawnGit(args: string[], cwd: string, options: GitOptions = {}): Promise<GitResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("git", args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+    });
     const out = child.stdout;
     const err = child.stderr;
     if (out === null || err === null) {
@@ -34,7 +40,7 @@ export function spawnGit(args: string[], cwd: string): Promise<GitResult> {
     }
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill(), GIT_TIMEOUT_MS);
+    const timer = setTimeout(() => child.kill(), options.timeoutMs ?? GIT_TIMEOUT_MS);
     out.setEncoding("utf8");
     err.setEncoding("utf8");
     out.on("data", (chunk: string) => {
@@ -131,6 +137,81 @@ export async function deleteCheckout(repoPath: string, dest: string, run: GitRun
   throw new WorktreeError("io_error", "The worktree could not be removed.");
 }
 
+/** The branch `origin/HEAD` points at, else `main`, else `master`. Reads local refs only. */
+export async function defaultBranch(repoPath: string, run: GitRunner = spawnGit): Promise<string> {
+  const head = await run(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repoPath);
+  const prefix = "origin/";
+  const named = head.stdout.trim();
+  if (head.code === 0 && named.startsWith(prefix) && named.length > prefix.length) return named.slice(prefix.length);
+  for (const candidate of ["main", "master"]) {
+    const found = await run(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${candidate}`], repoPath);
+    if (found.code === 0) return candidate;
+  }
+  throw new WorktreeError("not_found", "No default branch was found on origin.");
+}
+
+/** Everything that can be checked before anything is created. Returns the base branch to cut from. */
+export async function preflightFromDefault(input: {
+  repoPath: string;
+  branch: string;
+  run?: GitRunner;
+}): Promise<{ base: string }> {
+  const run = input.run ?? spawnGit;
+  await assertGitRepo(input.repoPath, run);
+  // Not `--branch`: that form also accepts `@{-1}`, which names another branch.
+  const format = await run(["check-ref-format", `refs/heads/${input.branch}`], input.repoPath);
+  if (format.code !== 0) throw new WorktreeError("invalid_input", "That branch name is not valid.");
+  const origin = await run(["remote", "get-url", "origin"], input.repoPath);
+  if (origin.code !== 0) throw new WorktreeError("not_ready", "There is no origin remote.");
+  const base = await defaultBranch(input.repoPath, run);
+  const taken = await run(["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}`], input.repoPath);
+  if (taken.code === 0) throw new WorktreeError("conflict", "That branch already exists.");
+  return { base };
+}
+
+/** Fetches `origin/<base>`, then adds a worktree on a new branch that starts there and does not track it. */
+export async function createFromDefault(input: {
+  repoPath: string;
+  branch: string;
+  base: string;
+  dest: string;
+  run?: GitRunner;
+}): Promise<void> {
+  const run = input.run ?? spawnGit;
+  const remoteRef = `refs/remotes/origin/${input.base}`;
+  const fetched = await run(
+    ["fetch", "origin", `+refs/heads/${input.base}:${remoteRef}`],
+    input.repoPath,
+    { timeoutMs: FETCH_TIMEOUT_MS },
+  );
+  if (fetched.code !== 0) throw new WorktreeError("io_error", "Could not fetch origin. Check the connection and try again.");
+  // Snapshot the branch now: a name that appeared after preflight is not ours to delete.
+  const present = await run(["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}`], input.repoPath);
+  const added = await run(
+    ["worktree", "add", "--no-track", "-b", input.branch, input.dest, remoteRef],
+    input.repoPath,
+  );
+  if (added.code === 0) return;
+  // Git can leave the new branch behind. A branch that already existed is not ours to delete.
+  if (present.code !== 0) {
+    await deleteBranch(input.repoPath, input.branch, run).catch(() => undefined);
+  }
+  throw addFailure(added.stderr, "That branch already exists.");
+}
+
+/** Used only to roll back a branch this flow just created. */
+export async function deleteBranch(repoPath: string, branch: string, run: GitRunner = spawnGit): Promise<void> {
+  const removed = await run(["branch", "-D", branch], repoPath);
+  if (removed.code !== 0) throw new WorktreeError("io_error", "The branch could not be deleted.");
+}
+
+/** True when the checkout has modified or untracked files, the same test `git worktree remove` applies. */
+export async function hasChanges(dest: string, run: GitRunner = spawnGit): Promise<boolean> {
+  const status = await run(["status", "--porcelain"], dest);
+  if (status.code !== 0) throw new WorktreeError("io_error", "The worktree status could not be read.");
+  return status.stdout.trim() !== "";
+}
+
 async function assertGitRepo(repoPath: string, run: GitRunner): Promise<void> {
   let result: GitResult;
   try {
@@ -144,12 +225,12 @@ async function assertGitRepo(repoPath: string, run: GitRunner): Promise<void> {
   }
 }
 
-function addFailure(stderr: string): WorktreeError {
+function addFailure(stderr: string, exists = "That branch already exists. Pick it from the list."): WorktreeError {
   if (stderr.includes("already checked out") || stderr.includes("already used by worktree")) {
     return new WorktreeError("conflict", "That branch is already checked out.");
   }
   if (stderr.includes("already exists")) {
-    return new WorktreeError("conflict", "That branch already exists. Pick it from the list.");
+    return new WorktreeError("conflict", exists);
   }
   return new WorktreeError("io_error", "The worktree could not be created.");
 }

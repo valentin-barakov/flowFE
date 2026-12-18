@@ -46,6 +46,22 @@ export function seedLines(seed: readonly SeedMessage[] | null): string[] {
   return lines;
 }
 
+export type GroupLayout = {
+  /** The chat's working directory. It holds one folder per repo and is not a git repo. */
+  folder: string;
+  branch: string;
+  members: { name: string; dir: string; base: string }[];
+};
+
+/** For a group chat: where each repo is, which branch it is on, and where git works. */
+export function groupLines(group: GroupLayout): string[] {
+  return [
+    `This chat works in ${group.members.length} repos at once. Each is a separate git worktree on the new branch "${group.branch}". The working directory ${group.folder} is not a git repo, so run git commands inside a repo folder. Each repo has its own history and its own commits.`,
+    ...group.members.map((member) => `- ${member.name}: ${member.dir} (cut from origin/${member.base})`),
+    "",
+  ];
+}
+
 export function buildPrompt(userText: string, seed: readonly SeedMessage[] | null, shared: readonly string[] = []): string {
   const parts = [PROJECT_WINS, ASK_USER, IMPLEMENT_PLAN, PR_REVIEW, SIDE_AGENT];
   if (shared.length > 0) parts.push(shared.join("\n"));

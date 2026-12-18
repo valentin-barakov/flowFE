@@ -79,7 +79,7 @@ The description on the tool is always part of the schema. A line in the prompt i
 
 | Chat | Built by | Lines that name a tool |
 |------|----------|------------------------|
-| Repo or worktree | `buildPrompt` in `prompt.ts` | Call `ask_user_question` for a decision. When a skill says to run the architect or the reviewer on `claude-sonnet-5-5-high`, call `run_architect` or `run_review` and wait. Do not launch a Task for that role |
+| Repo or worktree | `buildPrompt` in `prompt.ts` | Call `ask_user_question` for a decision. When a skill says to run the architect or the reviewer on `claude-sonnet-5-5-high`, call `run_architect` or `run_review` and wait. Do not launch a Task for that role. A group chat also gets `groupLines` (`prompt.ts`): the folder of each repo, the branch, and its base branch, and a note that the working directory is not a git repo. |
 | Custom agent | `buildAgentPrompt` in `agent-prompt.ts` | Call `ask_user_question`. Call `run_repo` to work in one repo. Call `ask_agent` to ask another custom agent. The architect and reviewer lines are not in this prompt; those two tools are still on the map |
 | Builder | `buildBuilderPrompt` in `builder-prompt.ts` | Ask at most two rounds with `ask_user_question`. Call `propose_instruction` with the whole draft, and call it again with the whole draft when the user wants a change. The prompt says the agent cannot write files |
 

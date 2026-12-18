@@ -64,6 +64,9 @@ export type ChatSlice = {
 
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
 
+/** The New chat message that named several repos, waiting for a branch name. */
+export type GroupPrompt = { repos: string[]; text: string };
+
 /** What the right drawer shows. Add a kind here and one line in DrawerHost to add a drawer. */
 export type DrawerContent = { kind: "implement" };
 
@@ -93,6 +96,7 @@ export type AppState = {
   watchingRepo: string | null;
   homeDraft: string;
   homeNotice: string | null;
+  groupPrompt: GroupPrompt | null;
   /** New chat is showing folder buttons for an Implement draft. */
   homePickFolder: boolean;
   /** The right drawer. Null when closed. It stays open while the user moves between ticket panes. */
@@ -195,6 +199,8 @@ export type SidebarRow = {
   name: string;
   label: string;
   worktree: boolean;
+  /** True for a worktree chat that covers several repos. */
+  group: boolean;
   /** True for a chat of a custom agent. Those rows stay in the menu with no history, like a worktree. */
   agent: boolean;
   status: "idle" | "running" | "waiting" | "error";
@@ -233,6 +239,7 @@ export function sidebarRows(state: AppState): SidebarRow[] {
       name: row.name,
       label: row.label,
       worktree: row.worktree,
+      group: row.members !== undefined,
       agent: row.agent === true,
       status,
       unseen: slice?.unseen === true,
@@ -351,6 +358,8 @@ export type Action =
     }
   | { type: "home-draft"; draft: string }
   | { type: "home-notice"; notice: string | null }
+  | { type: "open-group-prompt"; prompt: GroupPrompt }
+  | { type: "close-group-prompt" }
   /** Leave Jira for New chat, with the ticket prompt already in the box. */
   | { type: "implement-ticket"; text: string }
   | { type: "draft"; repo: string; draft: string }
@@ -397,6 +406,7 @@ export const initialState: AppState = {
   watchingRepo: null,
   homeDraft: "",
   homeNotice: null,
+  groupPrompt: null,
   homePickFolder: false,
   drawer: null,
 };
@@ -584,12 +594,18 @@ export function reducer(state: AppState, action: Action): AppState {
       const names = new Set(action.repos.map((row) => row.name));
       const sides = Object.fromEntries(Object.entries(state.sides).filter(([name]) => names.has(name)));
       const watchingRepo = state.watchingRepo !== null && names.has(state.watchingRepo) ? state.watchingRepo : null;
-      return { ...state, repos: mergeListedRepos(state, action.repos), sides, watchingRepo };
+      const groupPrompt =
+        state.groupPrompt !== null && state.groupPrompt.repos.every((name) => names.has(name)) ? state.groupPrompt : null;
+      return { ...state, repos: mergeListedRepos(state, action.repos), sides, watchingRepo, groupPrompt };
     }
     case "home-draft":
       return { ...state, homeDraft: action.draft };
     case "home-notice":
       return { ...state, homeNotice: action.notice };
+    case "open-group-prompt":
+      return { ...state, groupPrompt: action.prompt, homeNotice: null };
+    case "close-group-prompt":
+      return { ...state, groupPrompt: null };
     case "draft":
       return withSlice(state, action.repo, (slice) => ({ ...slice, draft: action.draft }));
     case "sending": {

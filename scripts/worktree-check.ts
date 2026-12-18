@@ -2,16 +2,23 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/worktree-check.ts
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { agentOptions, sameDirs } from "../src/main/chat/agent-service.ts";
+import { groupLines } from "../src/main/chat/prompt.ts";
 import {
   WorktreeError,
   createCheckout,
+  createFromDefault,
+  defaultBranch,
+  deleteBranch,
   deleteCheckout,
+  hasChanges,
   listLocalBranches,
   parsePorcelain,
+  preflightFromDefault,
 } from "../src/main/git/worktrees.ts";
 import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
 import { SessionError } from "../src/main/chat/chat-session.ts";
@@ -185,4 +192,341 @@ test("the session manager opens a worktree and refuses a dirty remove", async ()
     () => manager.addWorktree(".", "no-such", false),
     (error: unknown) => error instanceof SessionError && error.code === "not_found",
   );
+});
+
+/** A repo with a bare origin and one pushed commit on main. */
+function seed(base: string, name: string): { origin: string; repo: string } {
+  const origin = path.join(base, `${name}-origin.git`);
+  const repo = path.join(base, name);
+  execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "pipe" });
+  mkdirSync(repo);
+  git(repo, ["init", "-b", "main"]);
+  git(repo, ["config", "user.email", "worktree-check@example.com"]);
+  git(repo, ["config", "user.name", "Worktree Check"]);
+  git(repo, ["remote", "add", "origin", origin]);
+  writeFileSync(path.join(repo, "readme.txt"), "one\n");
+  git(repo, ["add", "readme.txt"]);
+  git(repo, ["commit", "-m", "init"]);
+  git(repo, ["push", "-u", "origin", "main"]);
+  return { origin, repo };
+}
+
+function sha(cwd: string, ref = "HEAD"): string {
+  return execFileSync("git", ["rev-parse", ref], { cwd, encoding: "utf8" }).trim();
+}
+
+/** Pushes one more commit to origin from a second clone. Returns the new tip. */
+function advanceOrigin(origin: string, scratch: string): string {
+  execFileSync("git", ["clone", origin, scratch], { stdio: "pipe" });
+  git(scratch, ["config", "user.email", "worktree-check@example.com"]);
+  git(scratch, ["config", "user.name", "Worktree Check"]);
+  writeFileSync(path.join(scratch, "later.txt"), "later\n");
+  git(scratch, ["add", "later.txt"]);
+  git(scratch, ["commit", "-m", "later"]);
+  git(scratch, ["push", "origin", "main"]);
+  return sha(scratch);
+}
+
+function codeIs(code: string, text?: string) {
+  return (error: unknown) =>
+    error instanceof WorktreeError && error.code === code && (text === undefined || error.message.includes(text));
+}
+
+test("a branch is cut from the fetched default branch, not the stale local one", async () => {
+  const api = seed(root, "api");
+  assert.equal(await defaultBranch(api.repo), "main"); // no origin/HEAD yet: the main fallback
+  git(api.repo, ["remote", "set-head", "origin", "main"]);
+  assert.equal(await defaultBranch(api.repo), "main"); // origin/HEAD
+  assert.deepEqual(await preflightFromDefault({ repoPath: api.repo, branch: "feature/x" }), { base: "main" });
+
+  const tip = advanceOrigin(api.origin, path.join(root, "api-scratch"));
+  const dest = path.join(root, "api-feature");
+  await createFromDefault({ repoPath: api.repo, branch: "feature/x", base: "main", dest });
+  assert.equal(sha(dest), tip);
+  assert.notEqual(sha(api.repo), tip); // the user's main checkout did not move
+  assert.throws(() => git(api.repo, ["rev-parse", "--abbrev-ref", "feature/x@{upstream}"])); // --no-track
+
+  await assert.rejects(() => preflightFromDefault({ repoPath: api.repo, branch: "feature/x" }), codeIs("conflict"));
+  await assert.rejects(() => preflightFromDefault({ repoPath: api.repo, branch: "bad..name" }), codeIs("invalid_input"));
+  await assert.rejects(() => preflightFromDefault({ repoPath: api.repo, branch: "@{-1}" }), codeIs("invalid_input"));
+
+  writeFileSync(path.join(dest, "extra.txt"), "dirty\n");
+  assert.equal(await hasChanges(dest), true);
+  unlinkSync(path.join(dest, "extra.txt"));
+  assert.equal(await hasChanges(dest), false);
+  await deleteCheckout(api.repo, dest);
+  await deleteBranch(api.repo, "feature/x");
+  const left = await listLocalBranches(api.repo);
+  assert.equal(left.branches.some((row) => row.name === "feature/x"), false);
+});
+
+test("createFromDefault leaves a branch that already existed", async () => {
+  const kept = seed(root, "kept");
+  git(kept.repo, ["branch", "taken"]);
+  await assert.rejects(
+    () => createFromDefault({ repoPath: kept.repo, branch: "taken", base: "main", dest: path.join(root, "kept-taken") }),
+    (error: unknown) => error instanceof WorktreeError && error.code === "conflict" && error.message === "That branch already exists.",
+  );
+  const branches = await listLocalBranches(kept.repo);
+  assert.equal(branches.branches.some((row) => row.name === "taken"), true);
+});
+
+test("a repo with no origin, and a fetch that fails, are named and create nothing", async () => {
+  const bare = path.join(root, "no-origin");
+  mkdirSync(bare);
+  git(bare, ["init", "-b", "main"]);
+  await assert.rejects(() => preflightFromDefault({ repoPath: bare, branch: "x" }), codeIs("not_ready", "origin"));
+
+  const web = seed(root, "web");
+  git(web.repo, ["remote", "set-url", "origin", path.join(root, "gone.git")]);
+  await assert.rejects(
+    () => createFromDefault({ repoPath: web.repo, branch: "feature/y", base: "main", dest: path.join(root, "web-y") }),
+    codeIs("io_error", "fetch"),
+  );
+  const branches = await listLocalBranches(web.repo);
+  assert.equal(branches.branches.some((row) => row.name === "feature/y"), false);
+});
+
+function makeManager(data: string, folder: string) {
+  const store = createSettingsStore({
+    userDataDir: data,
+    secrets: {
+      isEncryptionAvailable: () => true,
+      encryptString: (plain) => Buffer.from(plain),
+      decryptString: (encrypted) => encrypted.toString(),
+    },
+  });
+  store.save({ folder, model: "composer" });
+  store.setKey("test-key");
+  const worktrees = createWorktreeStore({ userDataDir: data });
+  const ensured: { cwd: string; dirs?: readonly string[] }[] = [];
+  const prompts: string[] = [];
+  const manager = createSessionManager({
+    store,
+    worktrees,
+    files: { seenDirty: () => 0, clearDirty: () => undefined },
+    emit: () => undefined,
+    listModels: async () => [],
+    createAgents: () => ({
+      prepare() {},
+      listModels: async () => [],
+      ensure: async (input) => {
+        ensured.push(input.dirs === undefined ? { cwd: input.cwd } : { cwd: input.cwd, dirs: input.dirs });
+        return { agentId: "agent-1", restored: false };
+      },
+      beginSend: async (input) => {
+        prompts.push(input.prompt);
+        input.onEvent({ type: "delta", text: "ok" });
+        input.onEvent({ type: "done", stopReason: "end" });
+      },
+      cancel: async () => undefined,
+      dispose: async () => undefined,
+    }),
+  });
+  return { manager, worktrees, ensured, prompts };
+}
+
+test("a group is created, rolled back on a failed fetch, and removed only when every copy is clean", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    const api = seed(ws, "api");
+    const web = seed(ws, "web");
+    const tip = advanceOrigin(api.origin, path.join(data, "api-scratch"));
+    const { manager, worktrees } = makeManager(data, ws);
+
+    const made = await manager.addWorktreeGroup(["api", "web"], "feature/x");
+    assert.equal(isWorktreeId(made.name), true);
+    assert.equal(made.label, "api + web · feature/x");
+    const row = manager.repos().find((item) => item.name === made.name);
+    assert.equal(row?.worktree, true);
+    assert.equal(row?.parent, null);
+    assert.deepEqual(row?.members, ["api", "web"]);
+    const group = manager.repoPath(made.name);
+    assert.equal(sha(path.join(group, "api")), tip); // cut from the fetched origin tip
+    assert.equal(sha(path.join(group, "web")), sha(web.repo, "origin/main"));
+
+    await assert.rejects(
+      () => manager.branches(made.name),
+      (error: unknown) => error instanceof SessionError && error.code === "invalid_input",
+    );
+
+    // A fetch that fails in one repo leaves nothing behind in the other.
+    git(web.repo, ["remote", "set-url", "origin", path.join(data, "gone.git")]);
+    await assert.rejects(
+      () => manager.addWorktreeGroup(["api", "web"], "feature/y"),
+      (error: unknown) => error instanceof SessionError && error.message.startsWith("web:"),
+    );
+    const apiBranches = await listLocalBranches(api.repo);
+    assert.equal(apiBranches.branches.some((item) => item.name === "feature/y"), false);
+    assert.equal(worktrees.list().length, 1);
+    assert.equal(readdirSync(worktrees.dir()).length, 1);
+    git(web.repo, ["remote", "set-url", "origin", web.origin]);
+
+    // One dirty copy refuses the whole remove and removes nothing.
+    writeFileSync(path.join(group, "web", "extra.txt"), "dirty\n");
+    await assert.rejects(
+      () => manager.removeWorktree(made.name),
+      (error: unknown) =>
+        error instanceof SessionError && error.code === "conflict" && error.message.startsWith("web has uncommitted"),
+    );
+    assert.equal(existsSync(path.join(group, "api")), true);
+    assert.equal(existsSync(path.join(group, "web")), true);
+    assert.equal(manager.repos().some((item) => item.name === made.name), true);
+
+    unlinkSync(path.join(group, "web", "extra.txt"));
+    await manager.removeWorktree(made.name);
+    assert.equal(existsSync(group), false);
+    assert.equal(manager.repos().some((item) => item.worktree), false);
+    assert.equal((await listLocalBranches(api.repo)).branches.some((item) => item.name === "feature/x"), true);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a group of one repo, a duplicate, or an unknown repo is refused before git runs", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-bad-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    seed(ws, "web");
+    const { manager } = makeManager(data, ws);
+    await assert.rejects(() => manager.addWorktreeGroup(["api"], "x"), (e: unknown) => e instanceof SessionError && e.code === "invalid_input");
+    await assert.rejects(() => manager.addWorktreeGroup(["api", "api"], "x"), (e: unknown) => e instanceof SessionError && e.code === "invalid_input");
+    await assert.rejects(() => manager.addWorktreeGroup(["api", "nope"], "x"), (e: unknown) => e instanceof SessionError && e.code === "not_found");
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("group folders reach the agent options, and only when there are some", async () => {
+  const input = { apiKey: "k", modelId: "m", cwd: "/g", agentId: null, fresh: false, mode: "agent" as const };
+  const select = async (_key: string, id: string) => ({ id });
+  const ask = async () => "{}";
+  const side = async () => "";
+  const plain = await agentOptions(input, ask, select, side, {});
+  assert.equal(plain.local?.dirs, undefined);
+  const group = await agentOptions({ ...input, dirs: ["/g/api", "/g/web"] }, ask, select, side, {});
+  assert.deepEqual(group.local?.dirs, ["/g/api", "/g/web"]);
+  assert.equal(group.local?.cwd, "/g");
+  assert.equal(sameDirs(["/a"], ["/a"]), true);
+  assert.equal(sameDirs(["/a"], ["/a", "/b"]), false);
+  assert.equal(sameDirs([], []), true);
+});
+
+test("the group prompt names every folder, the branch, and the base", () => {
+  const lines = groupLines({
+    folder: "/g",
+    branch: "feature/x",
+    members: [
+      { name: "api", dir: "/g/api", base: "main" },
+      { name: "web", dir: "/g/web", base: "develop" },
+    ],
+  }).join("\n");
+  assert.match(lines, /2 repos/);
+  assert.match(lines, /"feature\/x"/);
+  assert.match(lines, /api: \/g\/api \(cut from origin\/main\)/);
+  assert.match(lines, /web: \/g\/web \(cut from origin\/develop\)/);
+  assert.match(lines, /not a git repo/);
+});
+
+test("a group send uses the group folder as cwd and the member folders as dirs", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-send-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    seed(ws, "web");
+    const { manager, ensured, prompts } = makeManager(data, ws);
+    const made = await manager.addWorktreeGroup(["api", "web"], "feature/x");
+    const group = manager.repoPath(made.name);
+    await manager.send(made.name, "list both repos");
+    assert.equal(ensured.length, 1);
+    assert.equal(ensured[0]?.cwd, group);
+    assert.deepEqual(ensured[0]?.dirs, [path.join(group, "api"), path.join(group, "web")]);
+    assert.match(prompts[0] ?? "", /not a git repo/);
+    assert.match(prompts[0] ?? "", /api: /);
+    assert.match(prompts[0] ?? "", /web: /);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a missing member folder drops the group record", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-gone-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    seed(ws, "web");
+    const { manager, worktrees } = makeManager(data, ws);
+    const made = await manager.addWorktreeGroup(["api", "web"], "feature/x");
+    const group = manager.repoPath(made.name);
+    rmSync(path.join(group, "web"), { recursive: true, force: true });
+    assert.throws(
+      () => manager.repoPath(made.name),
+      (error: unknown) => error instanceof SessionError && error.code === "not_found",
+    );
+    assert.equal(worktrees.get(made.name), null);
+    assert.equal(manager.repos().some((item) => item.name === made.name), false);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a failed second remove keeps the remaining member on the record", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-partial-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    const web = seed(ws, "web");
+    const { manager, worktrees } = makeManager(data, ws);
+    const made = await manager.addWorktreeGroup(["api", "web"], "feature/x");
+    const group = manager.repoPath(made.name);
+    const webCopy = worktrees.get(made.name)?.members?.find((member) => member.parentName === "web")?.path;
+    assert.equal(typeof webCopy, "string");
+    git(web.repo, ["worktree", "lock", webCopy ?? ""]);
+    await assert.rejects(
+      () => manager.removeWorktree(made.name),
+      (error: unknown) => error instanceof SessionError && error.message.startsWith("web:"),
+    );
+    const left = worktrees.get(made.name);
+    assert.equal(left?.members?.length, 1);
+    assert.equal(left?.members?.[0]?.parentName, "web");
+    assert.equal(existsSync(path.join(group, "api")), false);
+    assert.equal(existsSync(path.join(group, "web")), true);
+    git(web.repo, ["worktree", "unlock", webCopy ?? ""]);
+    await manager.removeWorktree(made.name);
+    assert.equal(worktrees.get(made.name), null);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a group record keeps its members and replace rewrites it", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mango-wt-members-"));
+  try {
+    const store = createWorktreeStore({ userDataDir: dir });
+    const record = {
+      id: "wt_abcd1234",
+      parentName: "api",
+      parentPath: "/ws/api",
+      branch: "feature/x",
+      path: path.join(store.dir(), "wt_abcd1234"),
+      members: [
+        { parentName: "api", parentPath: "/ws/api", base: "main", path: "/g/api" },
+        { parentName: "web", parentPath: "/ws/web", base: "main", path: "/g/web" },
+      ],
+    };
+    store.add(record);
+    assert.equal(store.get("wt_abcd1234")?.members?.length, 2);
+    store.replace({ ...record, members: record.members.slice(0, 1) });
+    assert.equal(store.get("wt_abcd1234")?.members?.length, 1);
+    assert.throws(() => store.replace({ ...record, id: "wt_00000000" }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

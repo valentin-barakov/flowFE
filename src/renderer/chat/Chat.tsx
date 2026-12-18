@@ -55,6 +55,8 @@ type ChatProps = {
   /** Null when the left menu has the button, or the Projects token is not saved. */
   onGithubProjects: (() => void) | null;
   agentChat: boolean;
+  /** True for a worktree chat that covers several repos. */
+  groupChat: boolean;
   onCustomAgents: () => void;
   onOpenAgent: () => void;
   /** Null when the left menu already has the folder button. */
@@ -114,7 +116,7 @@ export function Chat(props: ChatProps) {
             ))}
           </select>
           <ThemeSwitch theme={props.theme} onTheme={props.onTheme} />
-          {props.agentChat ? null : (
+          {props.agentChat || props.groupChat ? null : (
             <button
               type="button"
               className="btn"

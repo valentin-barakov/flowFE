@@ -37,10 +37,13 @@ export function WorktreeDialog({ onClose, load, onAdd }: WorktreeDialogProps) {
     if (trimmed === "" || busy) return;
     setBusy(true);
     setError(null);
-    const message = await onAdd(trimmed, create);
-    setBusy(false);
-    if (message === null) onClose();
-    else setError(message);
+    try {
+      const message = await onAdd(trimmed, create);
+      if (message === null) onClose();
+      else setError(message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   const start = head === null ? "the current commit" : head;

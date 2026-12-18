@@ -25,6 +25,8 @@ type EnsureInput = {
   apiKey: string;
   modelId: string;
   cwd: string;
+  /** Extra workspace folders for a group chat. `cwd` is their parent. Absent for every other chat. */
+  dirs?: readonly string[];
   agentId: string | null;
   /** Skip the in-memory agent and Agent.resume so the next create reads the project files again. */
   fresh: boolean;
@@ -50,9 +52,13 @@ export type AgentService = {
 };
 
 export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentService {
-  let holder: { agent: { agentId: string; send: SendFn; [Symbol.asyncDispose](): Promise<void> }; cwd: string } | null = null;
+  let holder: {
+    agent: { agentId: string; send: SendFn; [Symbol.asyncDispose](): Promise<void> };
+    cwd: string;
+    dirs: readonly string[];
+  } | null = null;
   let activeRun: Run | null = null;
-  let sideContext: { apiKey: string; cwd: string; onSide: ((event: SideUpdate) => void) | null } | null = null;
+  let sideContext: { apiKey: string; cwd: string; dirs: readonly string[]; onSide: ((event: SideUpdate) => void) | null } | null = null;
   let sideAgent: { [Symbol.asyncDispose](): Promise<void> } | null = null;
   let sideRun: Run | null = null;
   let cancelRequested = false;
@@ -92,8 +98,9 @@ export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentSe
 
   async function ensure(input: EnsureInput): Promise<{ agentId: string; restored: boolean }> {
     const seen = epoch;
-    sideContext = { apiKey: input.apiKey, cwd: input.cwd, onSide: null };
-    if (!input.fresh && holder && holder.cwd === input.cwd) {
+    const dirs = input.dirs ?? [];
+    sideContext = { apiKey: input.apiKey, cwd: input.cwd, dirs, onSide: null };
+    if (!input.fresh && holder && holder.cwd === input.cwd && sameDirs(holder.dirs, dirs)) {
       return { agentId: holder.agent.agentId, restored: false };
     }
     if (holder) await disposeHolder();
@@ -107,7 +114,7 @@ export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentSe
           await agent[Symbol.asyncDispose]().catch(() => undefined);
           throw new Cancelled();
         }
-        holder = { agent, cwd: input.cwd };
+        holder = { agent, cwd: input.cwd, dirs };
         return { agentId: agent.agentId, restored: false };
       } catch (error) {
         if (error instanceof Cancelled) throw error;
@@ -126,7 +133,7 @@ export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentSe
       await agent[Symbol.asyncDispose]().catch(() => undefined);
       throw new Cancelled();
     }
-    holder = { agent, cwd: input.cwd };
+    holder = { agent, cwd: input.cwd, dirs };
     return { agentId: agent.agentId, restored: !input.fresh && input.agentId !== null };
   }
 
@@ -137,7 +144,7 @@ export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentSe
     if (cancelRequested) throw new Cancelled();
     const activities = new Map<string, string>();
     const finished = new Set<string>();
-    sideContext = { apiKey: input.apiKey, cwd: current.cwd, onSide: input.onSide };
+    sideContext = { apiKey: input.apiKey, cwd: current.cwd, dirs: current.dirs, onSide: input.onSide };
     let run: Run;
     try {
       run = await current.agent.send(input.prompt, {
@@ -214,7 +221,7 @@ export function createAgentService(hooks: { ask: AskUser } & Delegates): AgentSe
         apiKey: ctx.apiKey,
         model: await selectionFor(ctx.apiKey, SONNET_MODEL),
         mode: "agent",
-        local: { cwd: ctx.cwd, settingSources: ["project", "user"] },
+        local: { cwd: ctx.cwd, ...dirsOption(ctx.dirs), settingSources: ["project", "user"] },
         ...(role === "review" ? { tools: REVIEW_TOOLS } : { disallowedTools: NO_TASK }),
       });
     } catch (error) {
@@ -362,8 +369,16 @@ export async function agentOptions(
     model: await selectionFor(input.apiKey, input.modelId),
     mode: input.mode,
     ...(delegates.propose === undefined ? {} : { disallowedTools: BUILDER_DENIED }),
-    local: { cwd: input.cwd, settingSources, customTools: customTools(ask, runSide, delegates) },
+    local: { cwd: input.cwd, ...dirsOption(input.dirs), settingSources, customTools: customTools(ask, runSide, delegates) },
   };
+}
+
+export function sameDirs(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((dir, index) => dir === b[index]);
+}
+
+function dirsOption(dirs: readonly string[] | undefined): { dirs?: string[] } {
+  return dirs === undefined || dirs.length === 0 ? {} : { dirs: [...dirs] };
 }
 
 async function resumeWithTimeout(agentId: string, options: AgentOptions, ms: number) {

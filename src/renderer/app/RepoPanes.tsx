@@ -111,6 +111,7 @@ export function ChatPane({
       onGithubPrs={hasSidebar || !prsReady(github) ? null : () => dispatch({ type: "open-github-prs" })}
       onGithubProjects={hasSidebar || !projectsReady(github) ? null : () => dispatch({ type: "open-github-projects" })}
       agentChat={isAgentChatId(repoName)}
+      groupChat={state.repos.find((item) => item.name === repoName)?.members !== undefined}
       onCustomAgents={() => dispatch({ type: "open-custom-agents" })}
       onOpenAgent={() => void openInCursor(repoName, "agent")}
       onOpenFolder={hasSidebar ? null : () => void openInCursor(repoName, "editor")}

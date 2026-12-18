@@ -1,3 +1,5 @@
+import type { GroupPrompt } from "../state.js";
+import { GroupWorktreeDialog } from "./GroupWorktreeDialog.js";
 import { MentionComposer } from "./MentionComposer.js";
 
 type NewChatProps = {
@@ -8,6 +10,9 @@ type NewChatProps = {
   pickFolder: boolean;
   onDraft: (draft: string) => void;
   onSend: () => void;
+  group: GroupPrompt | null;
+  onGroupCreate: (branch: string) => Promise<string | null>;
+  onGroupCancel: () => void;
 };
 
 export function NewChat({
@@ -18,6 +23,9 @@ export function NewChat({
   pickFolder,
   onDraft,
   onSend,
+  group,
+  onGroupCreate,
+  onGroupCancel,
 }: NewChatProps) {
   return (
     <section className="home">
@@ -26,7 +34,7 @@ export function NewChat({
         <p className="lead">
           {pickFolder
             ? "Type the folder name after @, pick it from the list, then Send."
-            : "Type @ and a repo name. The agent runs in that repo."}
+            : "Type @ and a repo name. Add more @repos to work in several at once."}
         </p>
       </div>
       {notice ? <p className="notice">{notice}</p> : null}
@@ -54,6 +62,9 @@ export function NewChat({
           Send
         </button>
       </form>
+      {group !== null ? (
+        <GroupWorktreeDialog repos={group.repos} onClose={onGroupCancel} onCreate={onGroupCreate} />
+      ) : null}
     </section>
   );
 }

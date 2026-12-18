@@ -109,6 +109,10 @@ async function run<C extends CommandChannel>(
       const body = input as InputOf<"flow:worktree.add">;
       return manager.addWorktree(body.repo, body.branch, body.create) as Promise<OutputOf<C>>;
     }
+    case "flow:worktree.addGroup": {
+      const body = input as InputOf<"flow:worktree.addGroup">;
+      return manager.addWorktreeGroup(body.repos, body.branch) as Promise<OutputOf<C>>;
+    }
     case "flow:worktree.remove":
       await manager.removeWorktree((input as InputOf<"flow:worktree.remove">).repo);
       return {} as OutputOf<C>;

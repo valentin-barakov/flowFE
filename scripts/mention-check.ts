@@ -9,7 +9,7 @@ const repos = ["api", "web"];
 test("an exact mention is removed and the rest is the prompt", () => {
   assert.deepEqual(parseMention("@api add a ping route", repos), {
     ok: true,
-    repo: "api",
+    repos: ["api"],
     text: "add a ping route",
   });
 });
@@ -17,7 +17,7 @@ test("an exact mention is removed and the rest is the prompt", () => {
 test("a mention in the middle of a sentence matches", () => {
   assert.deepEqual(parseMention("please @web check the logs", repos), {
     ok: true,
-    repo: "web",
+    repos: ["web"],
     text: "please check the logs",
   });
 });
@@ -28,16 +28,22 @@ test("no mention, a prefix, and the wrong case do not match", () => {
   assert.deepEqual(parseMention("@API hello", repos), { ok: false, reason: "none" });
 });
 
-test("two different repos are refused", () => {
-  assert.deepEqual(parseMention("@api and @web", repos), { ok: false, reason: "many" });
+test("two different repos are both targets and both mentions are removed", () => {
+  assert.deepEqual(parseMention("@api @web fix the build", repos), {
+    ok: true,
+    repos: ["api", "web"],
+    text: "fix the build",
+  });
+  assert.deepEqual(parseMention("@api and @web", repos), { ok: true, repos: ["api", "web"], text: "and" });
+  assert.deepEqual(parseMention("compare @web with @api now", repos), {
+    ok: true,
+    repos: ["web", "api"],
+    text: "compare with now",
+  });
 });
 
-test("the same repo named twice is one target", () => {
-  const parsed = parseMention("@api then @api again", repos);
-  assert.equal(parsed.ok, true);
-  if (!parsed.ok) return;
-  assert.equal(parsed.repo, "api");
-  assert.equal(parsed.text, "then @api again");
+test("the same repo named twice is one target and both mentions are removed", () => {
+  assert.deepEqual(parseMention("@api then @api again", repos), { ok: true, repos: ["api"], text: "then again" });
 });
 
 test("an email address is not a mention", () => {
@@ -66,7 +72,11 @@ test("an indented multi-line body keeps its indentation", () => {
   const body = "fix this:\n    if (x) {\n\treturn;\n    }";
   assert.deepEqual(parseMention(`@api ${body}`, repos), {
     ok: true,
-    repo: "api",
+    repos: ["api"],
     text: body,
   });
+});
+
+test("the open query works after a finished mention", () => {
+  assert.deepEqual(mentionQuery("@api @we", 8), { start: 5, query: "we" });
 });

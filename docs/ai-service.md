@@ -46,6 +46,8 @@ sequenceDiagram
 
 Repo and worktree chats get the workspace folder's skills and rules, listed by name and file, when the workspace folder is not itself the repo. Agent chats and builder chats do not.
 
+A group chat runs with `local.cwd` set to the group folder and `local.dirs` set to each repo copy, so each repo's `.cursor` rules and skills load. The open agent is reused only while `cwd` and `dirs` both match. The architect and reviewer side agents get the same `dirs`.
+
 A per-send `customTools` replaces the map stored on the agent for that run. Both `agentOptions` and `beginSend` pass a new map, so a tool added to only one of them disappears on the other path.
 
 The map is built by calling `customTools(ask, runSideAgent)` in both places. `agentOptions` puts it on `local.customTools` for `Agent.create` and `Agent.resume`. `beginSend` puts it on `local.customTools` for `agent.send`.

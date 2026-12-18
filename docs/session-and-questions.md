@@ -34,6 +34,8 @@ A command sent in the wrong state returns `not_ready` or `conflict`. Changing th
 
 **New worktree** does not change the state machine. It adds another repo id whose cwd is a git worktree. That id uses the same states, the same 7-agent cap, and the same Reset chat. Reset clears messages and leaves the checkout. Remove on a worktree row is `flow:worktree.remove`: it deletes the checkout only when git reports no uncommitted changes, and it does not delete the branch. A dirty worktree stays, with `conflict`.
 
+A message on New chat that names two or more repos opens a branch dialog instead of sending. **Create** makes one worktree per repo on that branch (D-30) and opens one chat on the group folder. That chat has the same states, the same 7-agent cap, and the same Reset chat as any other. Remove on its row is `flow:worktree.remove`: it checks every copy first and removes nothing when any has uncommitted changes. The header has no New worktree button on a group chat.
+
 ## Several repos
 
 Each repo runs the state machine above on its own. `flow:chat.send` for a repo that is not busy starts that repo's agent with `cwd` set to the repo path. A second send in that repo returns `conflict`. A send that would make an 8th repo busy returns `conflict` with "Seven agents are already running. Stop one before starting another." Events include `repo`, and the window applies them to that repo's transcript even when another chat is on screen. `flow:repos.list` returns each repo's name, state, whether a question is open, and whether its chat file has messages. The sidebar shows repos that are running, waiting, or that have history, an unseen reply, or an error banner, and the open chat. Remove clears that repo's chat and drops the row unless a banner remains.

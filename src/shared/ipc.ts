@@ -93,6 +93,10 @@ export function isWorktreeId(name: string): boolean {
   return WORKTREE_ID.test(name);
 }
 
+/** A group chat covers this many repos, at least and at most. */
+export const GROUP_MIN_REPOS = 2;
+export const GROUP_MAX_REPOS = 8;
+
 const BranchNameSchema = z
   .string()
   .trim()
@@ -109,10 +113,12 @@ export const RepoListItemSchema = z.object({
   name: RepoNameSchema,
   /** What the left menu and the chat header show. */
   label: z.string().min(1).max(300),
-  /** True when this row is a git worktree chat, not a workspace folder. */
+  /** True when this row is a git worktree chat, not a workspace folder. A group chat is a worktree row too. */
   worktree: z.boolean(),
-  /** Workspace repo name this worktree was cut from. Null for a workspace repo. */
+  /** Workspace repo name this worktree was cut from. Null for a workspace repo and for a group chat. */
   parent: z.string().min(1).max(255).nullable(),
+  /** Present only on a group chat: the repos it covers, in the order they were mentioned. */
+  members: z.array(RepoNameSchema).min(1).max(GROUP_MAX_REPOS).optional(),
   /** True for a chat of a custom agent. Absent means false. */
   agent: z.boolean().optional(),
   /** The model saved on the chat's custom agent. Absent for other chats, and when the agent uses the app model. */
@@ -446,6 +452,19 @@ export const COMMANDS = {
   },
   "flow:worktree.add": {
     input: z.object({ repo: RepoNameSchema, branch: BranchNameSchema, create: z.boolean() }).strict(),
+    output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
+  },
+  "flow:worktree.addGroup": {
+    input: z
+      .object({
+        repos: z
+          .array(RepoNameSchema)
+          .min(GROUP_MIN_REPOS)
+          .max(GROUP_MAX_REPOS)
+          .refine((names) => new Set(names).size === names.length && !names.includes("."), "Pick each repo once"),
+        branch: BranchNameSchema,
+      })
+      .strict(),
     output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
   },
   "flow:worktree.remove": {

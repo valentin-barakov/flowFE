@@ -184,9 +184,11 @@ export function RepoSidebar({
             <p>
               {confirming.agent
                 ? `This takes ${confirming.label} off the list. The conversation is kept: open Agents and pick the agent to find it under Past chats.`
-                : confirming.worktree
-                  ? `This deletes the checkout for ${confirming.label} when it has no uncommitted changes. The branch stays. A checkout with uncommitted changes is kept.`
-                  : `This clears the conversation for ${confirming.label} and takes it off the list. The next message starts a new agent.`}
+                : confirming.group
+                  ? `This deletes the checkout of every repo in ${confirming.label} when none of them has uncommitted changes. If one does, nothing is deleted. The branches stay.`
+                  : confirming.worktree
+                    ? `This deletes the checkout for ${confirming.label} when it has no uncommitted changes. The branch stays. A checkout with uncommitted changes is kept.`
+                    : `This clears the conversation for ${confirming.label} and takes it off the list. The next message starts a new agent.`}
             </p>
             <div className="actions">
               <button type="button" className="btn" onClick={() => setConfirmName(null)}>

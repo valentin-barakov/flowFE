@@ -6,8 +6,8 @@ const OPEN_QUERY = /(^|\s)@([^\s@]*)$/;
 export type MentionHit = { name: string; start: number; end: number };
 
 export type ParsedMention =
-  | { ok: true; repo: string; text: string }
-  | { ok: false; reason: "none" | "many" };
+  | { ok: true; repos: string[]; text: string }
+  | { ok: false; reason: "none" };
 
 export function findMentions(text: string): MentionHit[] {
   const hits: MentionHit[] = [];
@@ -28,21 +28,23 @@ export function parseMention(text: string, repos: readonly string[]): ParsedMent
   const matched = findMentions(text).filter((hit) => known.has(hit.name));
   const names = [...new Set(matched.map((hit) => hit.name))];
   if (names.length === 0) return { ok: false, reason: "none" };
-  if (names.length > 1) return { ok: false, reason: "many" };
-  const repo = names[0];
-  const hit = matched[0];
-  if (repo === undefined || hit === undefined) return { ok: false, reason: "none" };
-  return { ok: true, repo, text: textWithoutMention(text, hit) };
+  return { ok: true, repos: names, text: textWithoutMentions(text, matched) };
 }
 
-function textWithoutMention(text: string, hit: MentionHit): string {
+function textWithoutMentions(text: string, hits: readonly MentionHit[]): string {
+  let rest = text;
+  // Last hit first, so the start and end of the earlier hits still point at the right characters.
+  for (const hit of [...hits].reverse()) rest = withoutHit(rest, hit);
+  return rest.trim();
+}
+
+function withoutHit(text: string, hit: MentionHit): string {
   const before = text.slice(0, hit.start);
   const after = text.slice(hit.end);
   const left = before.at(-1);
   const right = after[0];
   const bothSpaceOrTab = (left === " " || left === "\t") && (right === " " || right === "\t");
-  const joined = bothSpaceOrTab ? `${before.slice(0, -1)}${after}` : `${before}${after}`;
-  return joined.trim();
+  return bothSpaceOrTab ? `${before.slice(0, -1)}${after}` : `${before}${after}`;
 }
 
 export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {

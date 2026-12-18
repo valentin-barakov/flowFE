@@ -108,7 +108,7 @@ A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It 
 | GitHub repos token, Projects token, logins, picked repos and projects | `github-store` | `userData/github.bin`, encrypted with `safeStorage`, mode `0600` | "Token is set" for each, the logins, and the picks. Never a token |
 | Settings (folder, model, mode, theme) | `settings-store` | `userData/settings.json` | Yes. `mode` is `agent` (the default when the field is missing) or `plan`. Theme is `system` (the default), `light`, or `dark` |
 | Chat messages and `agentId` | `settings-store` | `userData/chats/<repoId>.json` | Messages, yes; `agentId`, no |
-| Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkout in `userData/worktrees/<id>/` | The id, the label, and `worktree`. Never the path |
+| Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkouts in `userData/worktrees/<id>/`. A group record has `members`, and its folder holds one checkout per repo | The id, the label, `worktree`, and `members` (repo names). Never the path |
 | Agent definitions | `agent-store` | `userData/custom-agents.json` | Name, prompt, optional model, and picks, through commands |
 | Agent chat records | `agent-store` | `userData/custom-agent-chats.json` (one record per chat, with `archived` for closed chats) | The id, the label, and whether the chat is closed. Never the folder |
 | Private skills | `agent-store` | `userData/agent-skills/<agentId>/<skill>/SKILL.md` | Name, description, and body, through commands |
@@ -119,7 +119,7 @@ A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It 
 
 `userData` is Electron's path for this app, `~/Library/Application Support/Mango`. On the first launch, if that directory is missing and `~/Library/Application Support/flowfe` exists, main renames the old directory to `Mango`. Clearing the key renames `secrets.bin` aside (`secrets.bin.<time>.cleared`) instead of deleting it in place. A settings or chat file that does not parse is renamed aside (`*.corrupt`) and the empty value is used.
 
-`repoId` is a hash of the checkout's real path. The default chat uses the workspace repo path. A worktree chat uses the worktree path, so it has its own file. The workspace folder is `settings.folder`. Changing it disposes every session and switches to the new workspace's chats. It does not delete worktrees or chat files.
+`repoId` is a hash of the checkout's real path. The default chat uses the workspace repo path. A worktree chat uses the worktree path, so it has its own file. The workspace folder is `settings.folder`. Changing it disposes every session and switches to the new workspace's chats. It does not delete worktrees or chat files. A group chat uses the group folder's real path, so it has its own chat file, and the repo copies inside it are passed to the agent as extra workspace folders.
 
 ## Patterns used
 
