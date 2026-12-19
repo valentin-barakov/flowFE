@@ -11,6 +11,7 @@ The delivery plan is [.cursor/plans/cursor_agent_mac_app_1b2c39e4.plan.md](../.c
 | [session-and-questions.md](session-and-questions.md) | The chat state machine, the question flow, restart and recovery |
 | [ai-service.md](ai-service.md) | How a send runs, how the local agent is created, and how a custom agent chat is prompted |
 | [custom-tools.md](custom-tools.md) | The tools Mango adds, which chat gets each one, what they return, and how to add a tool |
+| [worktrees.md](worktrees.md) | How single and group worktrees are created, resolved, and removed, the rules that never change, error codes, tests, and manual cleanup |
 | [project-graph.md](project-graph.md) | One diagram of every folder under `src` and which folder imports which |
 | [dependency-graph.md](dependency-graph.md) | Who imports whom, the edges that already point both ways, and when the graph has become a tangle |
 | [decisions.md](decisions.md) | Design decisions with reasons and rejected alternatives, including D-26 for custom workspace agents and D-27 for the AI builder, plus open questions and the Phase 0 spike checklist |
