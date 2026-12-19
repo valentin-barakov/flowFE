@@ -901,7 +901,7 @@ export function createSessionManager(options: {
     if (!isWorktreeId(name)) throw new SessionError("not_found", "That chat is not a worktree.", false);
     const record = worktrees.get(name);
     if (record === null) throw new SessionError("not_found", "Unknown repo", false);
-    if (removing.has(name)) throw new SessionError("conflict", "Wait for the current message to finish", false);
+    if (removing.has(name)) throw new SessionError("conflict", "That worktree is already being removed.", false);
     removing.add(name);
     try {
       if (isGroup(record)) {

@@ -203,14 +203,19 @@ export function useChat(options: {
   async function startGroup(repos: string[], branch: string, text: string): Promise<string | null> {
     const result = await window.flow.invoke("flow:worktree.addGroup", { repos, branch });
     if (!result.ok) return result.error.message;
-    dispatch({ type: "close-group-prompt" });
-    dispatch({ type: "home-draft", draft: "" });
     try {
       await session.refreshRepos();
       await session.openChat(result.value.name);
     } catch (error) {
-      return error instanceof Error && error.message.trim() !== "" ? error.message : "The group chat could not be opened.";
+      const detail =
+        error instanceof Error && error.message.trim() !== "" ? error.message : "The group chat could not be opened.";
+      const message = `Group created, but it could not be opened: ${detail}`;
+      dispatch({ type: "close-group-prompt" });
+      dispatch({ type: "home-notice", notice: message });
+      return message;
     }
+    dispatch({ type: "close-group-prompt" });
+    dispatch({ type: "home-draft", draft: "" });
     await sendRepo(result.value.name, text);
     return null;
   }

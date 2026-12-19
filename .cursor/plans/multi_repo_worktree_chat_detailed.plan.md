@@ -718,6 +718,8 @@ export type RepoSessionOptions = {
 
 Review fix: group Remove re-checks `isBusy()` after the dirty scan and refuses a second concurrent Remove. The first create failure is found with `findIndex`. Member parents are zipped with the record, and a partial remove keeps `members.slice(index + 1)`. Parent lookup, session dispose, and `EMPTY_CHAT` are shared helpers.
 
+Review fix: a second concurrent Remove, refused because that id is already in the removing set, now says "That worktree is already being removed."
+
 **File**: `src/main/chat/session-manager.ts`
 
 **Changes**:
@@ -1294,7 +1296,7 @@ type NewChatProps = {
 
 `sendHome` uses `parsed.repos`: one repo keeps the existing path, two or more open the dialog. `startGroup` calls `flow:worktree.addGroup`, then opens the chat and sends the text. `AppScreen` passes the prompt and its handlers to `NewChat`.
 
-Review fix: `startGroup` returns an error text if `refreshRepos` or `openChat` throws.
+Review fix: on success, `startGroup` closes the dialog and clears the draft. If `addGroup` succeeds but `refreshRepos` or `openChat` throws, it prefixes the error with `Group created, but it could not be opened:`, closes the dialog, and shows that text on New chat so Create is not offered again.
 
 **File**: `src/renderer/app/use-chat.ts`
 
@@ -1874,7 +1876,8 @@ See **Documentation Update** below. Apply those edits last.
 - [x] `npm run check:worktree` passes: default branch, stale local `main`, no upstream, rollback, dirty remove, record `members`, `agentOptions` with and without `dirs`, prompt lines
 - [x] `npm run check:sidebar` passes: group row, no parent pin, prompt reset
 - [x] `npm run check:repos`, `npm run check:builder`, `npm run check:github`, `npm run check:jira`, and `npm run check:context` pass (they build session managers, rows, and agent options that must not change)
-- [ ] Manual first: with the two-repo workspace, send `@a @b ...` and confirm in the first reply that the agent can list and read files from both repos, and that each repo's rules and skills load. This proves the SDK `local.dirs` behavior with a working folder that is not a git repo (see Open Questions). Review pass: Electron started, but Screen Recording is off, so the first reply could not be read. These manual items still need a person. The `groupLines` fallback was not added.
+- [ ] Manual first: with the two-repo workspace, send `@a @b ...` and confirm in the first reply that the agent can list and read files from both repos, and that each repo's rules and skills load. This proves the SDK `local.dirs` behavior with a working folder that is not a git repo (see Open Questions).
+  Not run: Screen Recording off in agent sessions; needs a person.
 - [ ] Manual: `@a` alone still sends to that repo with no dialog
 - [ ] Manual: an offline Create shows `<repo>: Could not fetch origin...`, leaves no `wt_` folder under `userData/worktrees`, and leaves no new branch in either repo
 - [ ] Manual: after Create, `git -C <repo> branch --list` shows the new branch in each repo, the branch starts at `origin/<default>`, and `git -C <repo> status` in the user's own checkout is unchanged
