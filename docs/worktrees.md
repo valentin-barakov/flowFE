@@ -12,14 +12,14 @@ Mango has two kinds. Both are a **worktree chat**: one left-menu row, one id, on
 
 | | Single worktree | Group worktree |
 |---|---|---|
-| Started from | **New worktree** button in the chat header | A New chat message that names two or more repos (`@api @web fix login`) |
+| Started from | **New worktree** button in the chat header | A New chat message that names two or more repos (`@api @web fix login`), or a custom agent's `run_group` call |
 | Repos | One | 2 to 8 (`GROUP_MIN_REPOS`, `GROUP_MAX_REPOS`) |
 | Branch | An existing local branch, or a new one cut from the main checkout's `HEAD` | One new branch, cut from each repo's freshly fetched default branch |
 | Needs network | No | Yes, one `git fetch` per repo, and an `origin` remote in each |
 | Folder | `userData/worktrees/<id>/` is the checkout | `userData/worktrees/<id>/` is a plain folder, with one checkout per repo inside it: `<id>/<repoName>/` |
 | Agent `cwd` | The checkout | The group folder (not a git repo) |
 | Row shape | `worktree: true`, `parent: "<repo>"` | `worktree: true`, `parent: null`, `members: [...]` |
-| Record | `worktrees.json` row without `members` | `worktrees.json` row with `members` |
+| Record | `worktrees.json` row without `members` | `worktrees.json` row with `members`. A group `run_group` made may also carry `fromAgent: true` |
 
 Both kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` in `src/shared/ipc.ts`).
 
@@ -197,6 +197,7 @@ Other places that treat worktrees specially:
 - `sidebarRows` keeps a worktree row pinned. `SidebarRow.group` tells the sidebar to use the group confirm text.
 - A group chat hides **New worktree**. `flow:worktree.branches` and `flow:worktree.add` refuse a group id with `invalid_input`.
 - `run_repo` resolves names through the workspace list only, so a worktree id fails with `not_found`.
+- A custom agent can start a group with `run_group` and remove it with `remove_group`. Only a group whose record has `fromAgent: true` can be removed this way. That mark survives a restart. The remove is the same as the Remove button.
 - A workspace-level rules or skills write marks every repo and worktree dirty (`markWorkspaceDirty`), so the next message starts a new agent.
 - Reset chat clears messages and leaves the checkout.
 
@@ -254,7 +255,7 @@ Why check every copy first: removing one by one would leave a half-removed group
 
 | Code | Meaning in this area |
 |---|---|
-| `invalid_input` | Bad branch name, fewer than two or duplicate repos, or a group id used where a single repo is needed |
+| `invalid_input` | Bad branch name, fewer than two or duplicate repos, more than 8 repos, or a group id used where a single repo is needed |
 | `not_found` | Unknown repo or id, missing branch (`create: false`), no default branch on origin, or a missing folder |
 | `not_ready` | Not a git repo, git not installed, no `origin`, or the app is closing |
 | `conflict` | Branch already exists or is checked out, chat is busy, a remove is already running, or uncommitted changes |
@@ -287,6 +288,7 @@ Why check every copy first: removing one by one would leave a half-removed group
 - Group create, rollback when one repo's fetch fails, a dirty copy refusing the whole remove, a clean remove that leaves the branches.
 - A group of one repo, a duplicate, or an unknown repo.
 - The group's `cwd` and `dirs` reaching the agent, `groupLines`, a missing member folder dropping the record, and a partial remove keeping one member.
+- `runGroupChat`, `removeGroupChat`, and `clearRepoChat`: the run, the result, `chat.opened` and `chat.removed`, a failed fetch that leaves nothing, a reused branch, a dirty copy, a group the user made, a restart that still allows remove and clear, and the 8-repo limit.
 
 `npm run check:mentions` covers several mentions in one message. `npm run check:sidebar` covers the group row and the dialog state. The window flow (dialog, row, Remove) and the `local.dirs` check are manual.
 

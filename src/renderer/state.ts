@@ -786,8 +786,12 @@ export function toItems(messages: readonly Message[], openQuestionId: string | n
 
 type SideEvent = Extract<FlowEvent, { type: "side.started" | "side.delta" | "side.tool" | "side.ended" }>;
 type OpenedEvent = Extract<FlowEvent, { type: "chat.opened" }>;
+type RemovedEvent = Extract<FlowEvent, { type: "chat.removed" }>;
 type DraftEvent = Extract<FlowEvent, { type: "builder.draft" }>;
-type ChatStreamEvent = Exclude<FlowEvent, SideEvent | OpenedEvent | DraftEvent>;
+type ChatStreamEvent = Exclude<
+  FlowEvent,
+  SideEvent | OpenedEvent | RemovedEvent | DraftEvent
+>;
 
 function toolItem(event: Extract<FlowEvent, { type: "chat.tool" | "side.tool" }>): Extract<Item, { role: "tool" }> {
   return {
@@ -881,7 +885,8 @@ function applyEvent(state: ChatSlice, event: ChatStreamEvent): ChatSlice {
 }
 
 function routeEvent(state: AppState, event: FlowEvent): AppState {
-  if (event.type === "chat.opened") return state; // use-session reloads the list, see Step 10
+  // use-session reloads the list and handles a removed chat.
+  if (event.type === "chat.opened" || event.type === "chat.removed") return state;
   if (event.type === "builder.draft") {
     // The builder may have been closed while the tool ran. Then there is no slice to update.
     if (state.chats[event.repo] === undefined) return state;

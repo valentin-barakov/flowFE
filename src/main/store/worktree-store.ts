@@ -22,6 +22,8 @@ const RecordSchema = z.object({
   path: z.string().min(1),
   /** Present for a group chat. `path` is then the group folder. */
   members: z.array(MemberSchema).min(1).max(8).optional(),
+  /** True when `run_group` made this group. `remove_group` removes only these. */
+  fromAgent: z.literal(true).optional(),
 });
 
 export type WorktreeRecord = z.infer<typeof RecordSchema>;

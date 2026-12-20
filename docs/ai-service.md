@@ -97,4 +97,4 @@ Each agent has a notes file, `agent-memory/<agentId>.md` in the app data folder.
 
 A closed chat is not a different kind of chat. It is a chat record with `archived: true`. Opening it clears the flag, and the next message resumes the same chat file the way a restart does.
 
-A custom agent chat also has `run_repo`. Every chat except a builder has `ask_agent`. What those calls do is [custom-tools.md](custom-tools.md).
+A custom agent chat also has `run_repo`, `run_group`, `remove_group`, and `clear_repo_chat`. `run_group` starts a group worktree on a new branch, sends a task into it, and waits; the other two remove that group or erase a repo chat the agent used. Every chat except a builder has `ask_agent`. What those calls do is [custom-tools.md](custom-tools.md).

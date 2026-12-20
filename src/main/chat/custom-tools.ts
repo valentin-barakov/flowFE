@@ -24,13 +24,27 @@ type CustomTool = {
 
 export type RunSideAgent = (role: SideRole, prompt: string) => Promise<string>;
 export type RunRepo = (repo: string, prompt: string) => Promise<string>;
+export type RunGroup = (
+  repos: string[],
+  branch: string,
+  prompt: string,
+) => Promise<string>;
+export type RemoveGroup = (group: string) => Promise<string>;
+export type ClearRepoChat = (repo: string) => Promise<string>;
 export type RunAgent = (agent: string, prompt: string) => Promise<string>;
 export type Propose = (draft: InstructionDraft) => void;
 /**
  * What a chat may delegate to. A missing member means the chat does not get that tool.
  * `propose` makes it a builder chat: it gets only the question tool and `propose_instruction`.
  */
-export type Delegates = { runRepo?: RunRepo; runAgent?: RunAgent; propose?: Propose };
+export type Delegates = {
+  runRepo?: RunRepo;
+  runGroup?: RunGroup;
+  removeGroup?: RemoveGroup;
+  clearRepo?: ClearRepoChat;
+  runAgent?: RunAgent;
+  propose?: Propose;
+};
 
 const ASK_TOOL_DESCRIPTION =
   "Ask the user to choose and wait for their answer. Use this for any decision that needs the user. " +
@@ -125,6 +139,72 @@ const REPO_INPUT_SCHEMA: { [key: string]: Json } = {
   required: ["repo", "prompt"],
 };
 
+const GROUP_TOOL_DESCRIPTION =
+  "Start one chat on several repos at once and wait until its agent finishes. " +
+  "Mango makes a git worktree of each repo on a new branch, cut from that repo's latest default branch, so the user's own checkouts are not touched. " +
+  "Pass repos: two to eight folder names of repos in this workspace, the same names New chat accepts after @. " +
+  "Pass branch: a new branch name that none of those repos has yet. Pick a unique, descriptive name, and do not reuse a name from an earlier call. " +
+  "Pass prompt: the whole task. The group agent does not see this conversation, so put everything it needs in the message. " +
+  "The result starts with the group id, such as wt_1a2b3c4d, then the group agent's reply. Each call makes a new group. It stays in the left menu until it is removed.";
+
+const GROUP_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    repos: {
+      type: "array",
+      items: { type: "string" },
+      description: "Folder names of two to eight repos, such as api and web.",
+    },
+    branch: {
+      type: "string",
+      description: "The new branch name, such as feature/login.",
+    },
+    prompt: {
+      type: "string",
+      description: "The whole task for the group agent.",
+    },
+  },
+  required: ["repos", "branch", "prompt"],
+};
+
+const REMOVE_GROUP_TOOL_DESCRIPTION =
+  "Remove a group chat that run_group made: its worktree copies and its row. " +
+  "Pass group: the group id from the run_group result, such as wt_1a2b3c4d. " +
+  "It is refused while the group agent is running and while any repo copy has uncommitted changes, and then nothing is removed. " +
+  "The branches and their commits stay in each repo, and the repos themselves are untouched. " +
+  "Remove a group only when the user or your instructions say to clean up. Otherwise leave it for the user to review.";
+
+const REMOVE_GROUP_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    group: {
+      type: "string",
+      description: "The group id from the run_group result.",
+    },
+  },
+  required: ["group"],
+};
+
+const CLEAR_REPO_TOOL_DESCRIPTION =
+  "Erase one repo chat's whole conversation and take its row off the left menu, so the next run_repo starts fresh. " +
+  "Pass repo: the folder name of a repo that an agent chat sent work to with run_repo. " +
+  "This deletes every message in that chat, including messages the user wrote. The repo, its files, and its branches are not touched. " +
+  "It is refused while that chat is running. Use it only when the user or your instructions say to.";
+
+const CLEAR_REPO_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    repo: {
+      type: "string",
+      description: "Folder name of the repo, such as api.",
+    },
+  },
+  required: ["repo"],
+};
+
 const PROPOSE_TOOL_DESCRIPTION =
   "Show the user a draft skill or rule in the preview next to this chat. Nothing is saved: the user reads the preview and clicks Save, or tells you what to change. " +
   "Pass kind (skill or rule), name (lowercase letters, numbers, hyphens), description (what it does and when to use it), and body (markdown, no front matter). " +
@@ -159,6 +239,9 @@ export function customTools(
     run_review: sideTool("review", runSide),
     run_architect: sideTool("architect", runSide),
     ...(delegates.runRepo === undefined ? {} : { run_repo: repoTool(delegates.runRepo) }),
+    ...(delegates.runGroup === undefined ? {} : { run_group: groupTool(delegates.runGroup) }),
+    ...(delegates.removeGroup === undefined ? {} : { remove_group: removeGroupTool(delegates.removeGroup) }),
+    ...(delegates.clearRepo === undefined ? {} : { clear_repo_chat: clearRepoTool(delegates.clearRepo) }),
     ...(delegates.runAgent === undefined ? {} : { ask_agent: agentTool(delegates.runAgent) }),
   };
 }
@@ -250,6 +333,72 @@ function repoTool(runRepo: RunRepo): CustomTool {
     missing: "Pass repo and prompt.",
     run: ({ repo = "", prompt = "" }) => runRepo(repo, prompt),
     fail: (error) => toolFailure(error, "The repo chat was stopped", "The repo chat failed"),
+  });
+}
+
+function groupTool(runGroup: RunGroup): CustomTool {
+  return {
+    description: GROUP_TOOL_DESCRIPTION,
+    inputSchema: GROUP_INPUT_SCHEMA,
+    execute: async (args) => {
+      // The SDK does not apply inputSchema, so every field is checked here.
+      const repos = Array.isArray(args.repos)
+        ? args.repos.map((item) =>
+            typeof item === "string" ? item.trim() : "",
+          )
+        : [];
+      const branch = typeof args.branch === "string" ? args.branch.trim() : "";
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      if (
+        repos.length === 0 ||
+        repos.some((repo) => repo === "") ||
+        branch === "" ||
+        prompt === ""
+      ) {
+        return toolError("Pass repos (the folder names), branch, and prompt.");
+      }
+      try {
+        return await runGroup(repos, branch, prompt);
+      } catch (error) {
+        return toolFailure(
+          error,
+          "The group chat was stopped",
+          "The group chat failed",
+        );
+      }
+    },
+  };
+}
+
+function removeGroupTool(removeGroup: RemoveGroup): CustomTool {
+  return delegateTool({
+    description: REMOVE_GROUP_TOOL_DESCRIPTION,
+    schema: REMOVE_GROUP_INPUT_SCHEMA,
+    keys: ["group"],
+    missing: "Pass group: the group id from the run_group result.",
+    run: ({ group = "" }) => removeGroup(group),
+    fail: (error) =>
+      toolFailure(
+        error,
+        "The remove was stopped",
+        "The group could not be removed",
+      ),
+  });
+}
+
+function clearRepoTool(clearRepo: ClearRepoChat): CustomTool {
+  return delegateTool({
+    description: CLEAR_REPO_TOOL_DESCRIPTION,
+    schema: CLEAR_REPO_INPUT_SCHEMA,
+    keys: ["repo"],
+    missing: "Pass repo: the folder name of the repo.",
+    run: ({ repo = "" }) => clearRepo(repo),
+    fail: (error) =>
+      toolFailure(
+        error,
+        "The clear was stopped",
+        "The repo chat could not be cleared",
+      ),
   });
 }
 

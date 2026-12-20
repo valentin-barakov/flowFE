@@ -62,7 +62,7 @@ export type AgentMode = z.infer<typeof AgentModeSchema>;
 
 export const PLAN_TEXT_MAX = 200_000;
 
-/** Shared by `flow:chat.send` and by `run_repo` / `ask_agent`. */
+/** Shared by `flow:chat.send` and by `run_repo` / `run_group` / `ask_agent`. */
 export const DELEGATE_PROMPT_MAX = 50_000;
 
 export const ChatStateSchema = z.enum(["needsSetup", "ready", "streaming", "stopping", "awaitingAnswer"]);
@@ -97,7 +97,7 @@ export function isWorktreeId(name: string): boolean {
 export const GROUP_MIN_REPOS = 2;
 export const GROUP_MAX_REPOS = 8;
 
-const BranchNameSchema = z
+export const BranchNameSchema = z
   .string()
   .trim()
   .min(1)
@@ -881,7 +881,12 @@ export const EventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("chat.opened"),
-    /** The id of the new agent chat (agc_xxxxxxxx). It is now in flow:repos.list. The window reloads the list. */
+    /** The id of a new chat: an agent chat (agc_xxxxxxxx) from ask_agent, or a group (wt_xxxxxxxx) from run_group. It is now in flow:repos.list. The window reloads the list. */
+    repo: RepoNameSchema,
+  }),
+  z.object({
+    type: z.literal("chat.removed"),
+    /** A group (wt_xxxxxxxx) that remove_group removed, or a repo whose chat clear_repo_chat erased. The window reloads the list, empties that chat, and leaves it if it was open. */
     repo: RepoNameSchema,
   }),
 ]);

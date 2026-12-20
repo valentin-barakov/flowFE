@@ -4,7 +4,7 @@ import path from "node:path";
 import { PAST_CHATS_MAX, isAgentChatId, type AgentChatSummary } from "../../shared/custom-agents.js";
 import { isBuilderId, type InstructionDraft, type InstructionKind } from "../../shared/instruction-draft.js";
 import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../../shared/questions.js";
-import { BUSY_CAP_MESSAGE, DELEGATE_PROMPT_MAX, GROUP_MIN_REPOS, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
+import { BUSY_CAP_MESSAGE, BranchNameSchema, DELEGATE_PROMPT_MAX, GROUP_MAX_REPOS, GROUP_MIN_REPOS, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
 import { buildAgentPrompt } from "./agent-prompt.js";
 import { createRepoSession, SessionError, type AgentBinding, type RepoSession, type RunSettlement } from "./chat-session.js";
@@ -25,6 +25,10 @@ import { sharedLines, type InstructionIndex } from "../instructions/instruction-
 import type { RulesSkills } from "../instructions/rules-skills-service.js";
 import { AgentStoreError, type AgentChatRecord, type CustomAgentStore } from "../store/agent-store.js";
 import type { RepoRecord, SettingsStore } from "../store/settings-store.js";
+import {
+  createMemoryAgentRepoStore,
+  type AgentRepoStore,
+} from "../store/agent-repo-store.js";
 import type { WorktreeMember, WorktreeRecord, WorktreeStore } from "../store/worktree-store.js";
 
 /** Agent chats and builder chats never report dirty rules: the marker is per workspace root and is shared with the default chat. */
@@ -58,6 +62,12 @@ export type SessionManager = {
   runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string>;
   /** Opens a new chat of a custom agent, sends into it, waits, and resolves with its reply. Every chat calls this through ask_agent. The new chat stays open. */
   runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string>;
+  /** Makes a group worktree on a new branch, sends the task into its chat, waits, and resolves with its id and reply. Custom agent chats call this through run_group. The group stays open. */
+  runGroupChat(callerName: string, repos: string[], branch: string, prompt: string): Promise<string>;
+  /** Removes a group that run_group made. Refused while it runs and while any copy is dirty. The branches stay. */
+  removeGroupChat(group: string): Promise<string>;
+  /** Erases the conversation of a repo chat that run_repo reached from an agent chat. Refused while it runs. */
+  clearRepoChat(repo: string): Promise<string>;
   /** Opens a builder chat for one repo. It has no row and is gone when it is discarded or the app closes. */
   startBuilder(repo: string, kind: InstructionKind): { name: string };
   /** Stops a builder chat and deletes its file. Closing one that is already gone is fine. */
@@ -104,6 +114,7 @@ const MAX_BUILDERS = 4;
 export function createSessionManager(options: {
   store: SettingsStore;
   worktrees: WorktreeStore;
+  agentRepos?: AgentRepoStore;
   files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
   emit: (event: FlowEvent) => void;
   listModels(apiKey: string): Promise<{ id: string; label: string }[]>;
@@ -114,6 +125,7 @@ export function createSessionManager(options: {
   index?: (root: string) => InstructionIndex;
 }): SessionManager {
   const { store, files, emit, worktrees } = options;
+  const agentRepos = options.agentRepos ?? createMemoryAgentRepoStore();
   const sessions = new Map<string, RepoSession>();
   const builders = new Map<string, BuilderRecord>();
   /** Worktree ids whose Remove is in flight, so a second click cannot run beside the first. */
@@ -547,7 +559,14 @@ export function createSessionManager(options: {
       ? { propose: (draft) => publishDraft(name, draft) }
       : {
           runAgent: (agentName, prompt) => runAgentChat(name, agentName, prompt),
-          ...(isAgentChatId(name) ? { runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name) } : {}),
+          ...(isAgentChatId(name)
+            ? {
+                runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name),
+                runGroup: (repos, branch, prompt) => runGroupChat(name, repos, branch, prompt),
+                removeGroup: (group) => removeGroupChat(group),
+                clearRepo: (repoName) => clearRepoChat(repoName),
+              }
+            : {}),
         };
     const bridge: { ask: AskUser | null } = { ask: null };
     const agents = options.createAgents((request) => {
@@ -750,14 +769,25 @@ export function createSessionManager(options: {
     const session = existing(name);
     if (session) {
       await session.reset();
-      return;
+    } else {
+      const repo = resolve(name);
+      const chatId = hasOwnChat(name) ? name : undefined;
+      try {
+        store.writeChat(repo.path, EMPTY_CHAT, chatId);
+      } catch (error) {
+        throw new SessionError("io_error", errorText(error), false);
+      }
     }
-    const repo = resolve(name);
-    const chatId = hasOwnChat(name) ? name : undefined;
+    forgetReachedRepo(name);
+  }
+
+  /** A workspace repo chat that was erased is no longer one run_repo reached. Worktree and agent ids are not in that list. */
+  function forgetReachedRepo(name: string): void {
+    if (isWorktreeId(name) || isAgentChatId(name) || isBuilderId(name)) return;
     try {
-      store.writeChat(repo.path, EMPTY_CHAT, chatId);
-    } catch (error) {
-      throw new SessionError("io_error", errorText(error), false);
+      agentRepos.remove(workspaceRoot(), name);
+    } catch {
+      // The conversation is already erased. A leftover mark is cleared on a later reset.
     }
   }
 
@@ -799,11 +829,17 @@ export function createSessionManager(options: {
     return { name: id, label: worktreeLabel(parent, branch, scanned.length > 1) };
   }
 
-  async function addWorktreeGroup(names: string[], branch: string): Promise<{ name: string; label: string }> {
+  async function addWorktreeGroup(names: string[], branch: string, fromAgent = false): Promise<{ name: string; label: string }> {
     if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
     if (names.length < GROUP_MIN_REPOS || new Set(names).size !== names.length) {
       throw new SessionError("invalid_input", "Pick two or more different repos.", false);
     }
+    if (names.length > GROUP_MAX_REPOS) {
+      throw new SessionError("invalid_input", `Pick at most ${GROUP_MAX_REPOS} repos.`, false);
+    }
+    const parsedBranch = BranchNameSchema.safeParse(branch);
+    if (!parsedBranch.success) throw new SessionError("invalid_input", "Bad branch", false);
+    branch = parsedBranch.data;
     const scanned = store.listRepos(chosenFolder());
     const parents = names.map((name) => {
       const found = scanned.find((repo) => repo.name === name);
@@ -869,6 +905,7 @@ export function createSessionManager(options: {
         base: plan.base,
         path: path.join(real, plan.parent.name),
       })),
+      ...(fromAgent ? { fromAgent: true as const } : {}),
     };
     try {
       worktrees.add(record);
@@ -998,11 +1035,7 @@ export function createSessionManager(options: {
   }
 
   async function runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string> {
-    const text = prompt.trim();
-    if (text === "") throw new SessionError("invalid_input", "Write a message for the repo.", false);
-    if (text.length > DELEGATE_PROMPT_MAX) {
-      throw new SessionError("invalid_input", `Use at most ${DELEGATE_PROMPT_MAX} characters.`, false);
-    }
+    const text = delegatedText(prompt, "repo");
     // listRepos names only. A worktree id or an agc_ id is not in that list, so this throws not_found
     // before send, which would otherwise accept a worktree.
     const record = workspaceRepo(repo);
@@ -1015,6 +1048,13 @@ export function createSessionManager(options: {
     }
     try {
       const started = await send(record.name, text);
+      if (callerName !== undefined) {
+        try {
+          agentRepos.add(workspaceRoot(), record.name);
+        } catch {
+          // The send was accepted. The reply still goes back. A later clear_repo_chat refuses until the mark is saved.
+        }
+      }
       const session = sessions.get(record.name);
       if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
       return settledReply(await session.whenSettled(started.runId), "repo");
@@ -1024,11 +1064,7 @@ export function createSessionManager(options: {
   }
 
   async function runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string> {
-    const text = prompt.trim();
-    if (text === "") throw new SessionError("invalid_input", "Write a message for the agent.", false);
-    if (text.length > DELEGATE_PROMPT_MAX) {
-      throw new SessionError("invalid_input", `Use at most ${DELEGATE_PROMPT_MAX} characters.`, false);
-    }
+    const text = delegatedText(prompt, "agent");
     const agents = requireAgents();
     const root = workspaceRoot();
     const all = agents.list();
@@ -1076,6 +1112,86 @@ export function createSessionManager(options: {
       if (calledBy.get(record.id) === callerName) calledBy.delete(record.id);
       // The chat is NOT closed here. Its row stays in the left menu until the user closes it.
     }
+  }
+
+  async function runGroupChat(
+    callerName: string,
+    repos: string[],
+    branch: string,
+    prompt: string,
+  ): Promise<string> {
+    const text = delegatedText(prompt, "group");
+    // send checks the cap too, but only after the copies exist. Refuse first, so a refusal leaves nothing on disk.
+    if (busyCount() >= MAX_BUSY_REPOS)
+      throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
+    // Validates the names, preflights, fetches, makes the copies, marks the record, and rolls back on failure.
+    const made = await addWorktreeGroup(repos, branch, true);
+    // The record is saved and the row is in flow:repos.list. Tell the window to reload the list.
+    options.emit({ type: "chat.opened", repo: made.name });
+    // So the ask_agent chain and loop checks see the group chat while this call waits.
+    calledBy.set(made.name, callerName);
+    try {
+      // If this is refused (the cap filled in between), the group stays as a normal row. Nothing is deleted.
+      const started = await send(made.name, text);
+      const session = sessions.get(made.name);
+      if (session === undefined)
+        throw new SessionError("not_ready", "That chat is gone", false);
+      const reply = settledReply(
+        await session.whenSettled(started.runId),
+        "repo",
+      );
+      // The id lets the agent call remove_group later.
+      return `Group chat ${made.name} (${made.label}).\n\n${reply}`;
+    } catch (error) {
+      // The group exists. Say so first, because the tool clips the message at 400 characters.
+      const failure = asSession(error);
+      throw new SessionError(
+        failure.code,
+        `Group chat ${made.name} was made and stays open: ${failure.message}`,
+        false,
+      );
+    } finally {
+      if (calledBy.get(made.name) === callerName) calledBy.delete(made.name);
+      // The group is NOT removed here. Its row stays in the left menu.
+    }
+  }
+
+  async function removeGroupChat(group: string): Promise<string> {
+    const id = group.trim();
+    const record = worktrees.get(id);
+    if (record === null) {
+      throw new SessionError("not_found", "That group is already gone.", false);
+    }
+    // A group the user started has no fromAgent field. A group run_group made keeps it across a restart.
+    if (record.fromAgent !== true) {
+      throw new SessionError(
+        "not_found",
+        "run_group did not make that group, so it is not removed.",
+        false,
+      );
+    }
+    // The same remove as the Remove button: refuses while busy, refuses when any copy is dirty, keeps the branches.
+    await removeWorktree(id);
+    options.emit({ type: "chat.removed", repo: id });
+    return `Group chat ${id} removed. The branch "${record.branch}" and its commits stay in each repo.`;
+  }
+
+  async function clearRepoChat(repo: string): Promise<string> {
+    // listRepos names only. A worktree id or an agc_ id is not in that list, so it fails with not_found.
+    const record = workspaceRepo(repo.trim());
+    const root = workspaceRoot();
+    if (!agentRepos.has(root, record.name)) {
+      throw new SessionError(
+        "not_found",
+        `You have not sent work to ${record.name} with run_repo, so its chat is not cleared.`,
+        false,
+      );
+    }
+    // The same erase as Remove on a repo row. A running chat refuses with conflict.
+    // reset also drops the agent-repos.json mark, so a later window Remove does the same.
+    await reset(record.name);
+    options.emit({ type: "chat.removed", repo: record.name });
+    return `The ${record.name} chat was cleared. Its files and branches are unchanged.`;
   }
 
   async function closeAgentChat(name: string): Promise<void> {
@@ -1158,7 +1274,7 @@ export function createSessionManager(options: {
     reset,
     branches,
     addWorktree,
-    addWorktreeGroup,
+    addWorktreeGroup: (names, branch) => addWorktreeGroup(names, branch),
     removeWorktree,
     startAgent,
     startBuilder,
@@ -1166,6 +1282,9 @@ export function createSessionManager(options: {
     setBuilderModel,
     runRepoChat,
     runAgentChat,
+    runGroupChat,
+    removeGroupChat,
+    clearRepoChat,
     closeAgentChat,
     reopenAgentChat,
     deleteAgentChat,
@@ -1189,6 +1308,15 @@ export function createSessionManager(options: {
     shutdown,
     isShuttingDown: () => shuttingDown,
   };
+}
+
+function delegatedText(prompt: string, what: string): string {
+  const text = prompt.trim();
+  if (text === "") throw new SessionError("invalid_input", `Write a message for the ${what}.`, false);
+  if (text.length > DELEGATE_PROMPT_MAX) {
+    throw new SessionError("invalid_input", `Use at most ${DELEGATE_PROMPT_MAX} characters.`, false);
+  }
+  return text;
 }
 
 function settledReply(settled: RunSettlement, what: "repo" | "agent"): string {

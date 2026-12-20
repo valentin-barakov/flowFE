@@ -53,6 +53,18 @@ test("agent chat ids and names", () => {
   assert.equal(AgentNameSchema.parse("  Triage  "), "Triage");
   assert.equal(EventSchema.safeParse({ type: "chat.opened", repo: "agc_1a2b3c4d" }).success, true);
   assert.equal(EventSchema.safeParse({ type: "chat.opened", repo: "../x" }).success, false);
+  assert.equal(
+    EventSchema.safeParse({ type: "chat.removed", repo: "wt_1a2b3c4d" }).success,
+    true,
+  );
+  assert.equal(
+    EventSchema.safeParse({ type: "chat.removed", repo: "api" }).success,
+    true,
+  );
+  assert.equal(
+    EventSchema.safeParse({ type: "chat.removed", repo: "../x" }).success,
+    false,
+  );
 });
 
 test("the start command takes only an agent id", () => {
@@ -329,6 +341,9 @@ test("the agent prompt has the role, skills, shared rules, and the user's text l
   });
   assert.match(text, /Memory for this agent/);
   assert.match(text, /call run_repo/);
+  assert.match(text, /call run_group/);
+  assert.match(text, /call remove_group/);
+  assert.match(text, /call clear_repo_chat/);
   assert.match(text, /call ask_agent/);
   assert.match(text, /File: \/data\/agent-memory\/agt_1a2b3c4d\.md/);
   assert.ok(text.indexOf("Memory for this agent") < text.indexOf("earlier"));
@@ -725,6 +740,136 @@ test("run_repo and ask_agent are added only when their callback is given, and th
   });
 });
 
+test("run_group, remove_group and clear_repo_chat are added only when their callback is given, and they trim and check the arguments", async () => {
+  const ask = () => Promise.resolve("");
+  const runSide = () => Promise.resolve("");
+  for (const name of ["run_group", "remove_group", "clear_repo_chat"]) {
+    assert.equal(name in customTools(ask, runSide), false);
+    assert.equal(
+      name in customTools(ask, runSide, { runRepo: async () => "" }),
+      false,
+    );
+  }
+  // A builder is an early return, so it never gets them, even if callbacks are passed.
+  const builder = customTools(ask, runSide, {
+    propose: () => {},
+    runGroup: async () => "",
+    removeGroup: async () => "",
+    clearRepo: async () => "",
+  });
+  assert.deepEqual(Object.keys(builder).sort(), [
+    "ask_user_question",
+    "propose_instruction",
+  ]);
+
+  let seen: { repos: string[]; branch: string; prompt: string } | null = null;
+  let removed: string | null = null;
+  let cleared: string | null = null;
+  const tools = customTools(ask, runSide, {
+    runGroup: async (repos, branch, prompt) => {
+      seen = { repos, branch, prompt };
+      if (branch === "taken")
+        throw new Error("api: That branch already exists.");
+      return "Group chat wt_1a2b3c4d (api + web · feature/x).\n\nboth done";
+    },
+    removeGroup: async (group) => {
+      removed = group;
+      if (group === "wt_00000000")
+        throw new Error(
+          "run_group did not make that group, so it is not removed.",
+        );
+      return "removed";
+    },
+    clearRepo: async (repo) => {
+      cleared = repo;
+      return "cleared";
+    },
+  });
+  const group = tools["run_group"];
+  assert.ok(group !== undefined);
+  assert.equal(
+    await group.execute(
+      { repos: [" api ", "web"], branch: " feature/x ", prompt: " fix login " },
+      {},
+    ),
+    "Group chat wt_1a2b3c4d (api + web · feature/x).\n\nboth done",
+  );
+  assert.deepEqual(seen, {
+    repos: ["api", "web"],
+    branch: "feature/x",
+    prompt: "fix login",
+  });
+
+  const missing = {
+    content: [
+      {
+        type: "text",
+        text: "Pass repos (the folder names), branch, and prompt.",
+      },
+    ],
+    isError: true,
+  };
+  assert.deepEqual(
+    await group.execute({ repos: [], branch: "x", prompt: "y" }, {}),
+    missing,
+  );
+  assert.deepEqual(
+    await group.execute({ repos: ["api", " "], branch: "x", prompt: "y" }, {}),
+    missing,
+  );
+  assert.deepEqual(
+    await group.execute({ repos: "api", branch: "x", prompt: "y" }, {}),
+    missing,
+  );
+  assert.deepEqual(
+    await group.execute(
+      { repos: ["api", "web"], branch: " ", prompt: "y" },
+      {},
+    ),
+    missing,
+  );
+  assert.deepEqual(
+    await group.execute(
+      { repos: ["api", "web"], branch: "x", prompt: "  " },
+      {},
+    ),
+    missing,
+  );
+  // A refusal becomes a tool error that carries the message, so the agent can pick another branch.
+  assert.deepEqual(
+    await group.execute(
+      { repos: ["api", "web"], branch: "taken", prompt: "y" },
+      {},
+    ),
+    {
+      content: [{ type: "text", text: "api: That branch already exists." }],
+      isError: true,
+    },
+  );
+
+  const remove = tools["remove_group"];
+  assert.ok(remove !== undefined);
+  assert.equal(await remove.execute({ group: " wt_1a2b3c4d " }, {}), "removed");
+  assert.equal(removed, "wt_1a2b3c4d");
+  assert.equal(typeof (await remove.execute({ group: " " }, {})), "object");
+  const notMine = await remove.execute({ group: "wt_00000000" }, {});
+  assert.deepEqual(notMine, {
+    content: [
+      {
+        type: "text",
+        text: "run_group did not make that group, so it is not removed.",
+      },
+    ],
+    isError: true,
+  });
+
+  const clear = tools["clear_repo_chat"];
+  assert.ok(clear !== undefined);
+  assert.equal(await clear.execute({ repo: " api " }, {}), "cleared");
+  assert.equal(cleared, "api");
+  assert.equal(typeof (await clear.execute({ repo: "" }, {})), "object");
+});
+
 function finishingAgents(reply: string): (ask: AskUser) => AgentService {
   return () => ({
     prepare() {},
@@ -847,16 +992,17 @@ function askManager(box: Sandbox, createAgents: (ask: AskUser, delegates?: Deleg
   store.save({ folder: box.root, model: "composer-2" });
   store.setKey("test-key");
   const customAgents = createCustomAgentStore({ userDataDir: box.data, userSkillsDir: box.userSkills });
+  const worktrees = createWorktreeStore({ userDataDir: box.data });
   const manager = createSessionManager({
     store,
-    worktrees: createWorktreeStore({ userDataDir: box.data }),
+    worktrees,
     files: { seenDirty: () => false, clearDirty: () => {} } as never,
     emit: (event) => events.push(event),
     listModels: async () => [],
     createAgents,
     customAgents,
   });
-  return { manager, customAgents, store };
+  return { manager, customAgents, store, worktrees };
 }
 
 test("ask_agent opens a new chat of the agent on every call and leaves it open", async () => {
@@ -991,7 +1137,7 @@ test("ask_agent refuses a call chain that is more than four chats deep", async (
   }
 });
 
-test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent and run_repo", async () => {
+test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent, run_repo, run_group, remove_group and clear_repo_chat", async () => {
   const box = sandbox();
   const seen: Delegates[] = [];
   const { manager, customAgents } = askManager(
@@ -1012,6 +1158,10 @@ test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent an
     assert.equal(repoChat.runRepo, undefined);
     assert.equal(typeof agentChat.runAgent, "function");
     assert.equal(typeof agentChat.runRepo, "function");
+    for (const key of ["runGroup", "removeGroup", "clearRepo"] as const) {
+      assert.equal(repoChat[key], undefined);
+      assert.equal(typeof agentChat[key], "function");
+    }
   } finally {
     await manager.shutdown();
     rmSync(box.root, { recursive: true, force: true });
@@ -1289,6 +1439,70 @@ test("ask_agent at seven busy chats is refused and leaves no row", async () => {
     const opened = events.filter((event) => event.type === "chat.opened");
     assert.equal(opened.length, 1);
     assert.equal(opened[0] !== undefined && customAgents.getChat(opened[0].repo), null);
+  } finally {
+    for (const release of gates) release();
+    await manager.shutdown();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test("run_group at seven busy chats is refused before a group is made", async () => {
+  const gates: Array<() => void> = [];
+  let mark = (): void => {};
+  const running = new Promise<void>((resolve) => {
+    mark = resolve;
+  });
+  let started = 0;
+  const box = sandbox();
+  const events: FlowEvent[] = [];
+  const { manager, customAgents, worktrees } = askManager(
+    box,
+    scriptedAgents(async () => {
+      started += 1;
+      if (started === 7) mark();
+      await new Promise<void>((resolve) => {
+        gates.push(resolve);
+      });
+      return "done";
+    }),
+    events,
+  );
+  try {
+    const agent = customAgents.save({ name: "Triage", prompt: "", picks: [] });
+    const ids: string[] = [];
+    for (let index = 0; index < 5; index += 1)
+      ids.push(manager.startAgent(agent.id).name);
+    await Promise.all([
+      manager.send("api", "hold"),
+      manager.send("web", "hold"),
+      ...ids.map((id) => manager.send(id, "hold")),
+    ]);
+    await running;
+
+    // A blank task is refused first, then the cap. Neither makes a group.
+    await assert.rejects(
+      () => manager.runGroupChat(ids[0]!, ["api", "web"], "feature/x", "  "),
+      (error) =>
+        error instanceof SessionError && error.code === "invalid_input",
+    );
+    await assert.rejects(
+      () =>
+        manager.runGroupChat(
+          ids[0]!,
+          ["api", "web"],
+          "feature/x",
+          "change both",
+        ),
+      (error) =>
+        error instanceof SessionError &&
+        error.code === "conflict" &&
+        error.message === BUSY_CAP_MESSAGE,
+    );
+    assert.equal(worktrees.list().length, 0);
+    assert.equal(
+      events.filter((event) => event.type === "chat.opened").length,
+      0,
+    );
   } finally {
     for (const release of gates) release();
     await manager.shutdown();

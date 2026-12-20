@@ -24,7 +24,10 @@ Before coding:
 2. Read the project rules: .cursor/rules/ (including planning.mdc if it
    exists), CLAUDE.md, and AGENTS.md. Follow their code style, naming, and
    testing rules.
-3. Steps before <N> are already in the working tree. Read the target files and
+3. If the repository has a `docs/` or `documentation/` folder, read the
+   documents that describe architecture, dependencies, and common patterns.
+   Follow those boundaries and patterns. Skip a folder that is not there.
+4. Steps before <N> are already in the working tree. Read the target files and
    confirm their current state matches what your steps assume. The handoff
    above describes what the previous agent did. If it disagrees with the
    files, trust the files and report the mismatch.
@@ -88,6 +91,10 @@ commits on the branch and uncommitted changes, so look at all of it:
 Do not review code that is already on `origin/<base>`.
 
 Read the project rules first: .cursor/rules/, CLAUDE.md, and AGENTS.md.
+If the repository has a `docs/` or `documentation/` folder, also read the
+documents that describe architecture, dependencies, and common patterns.
+Use them when judging boundaries and existing patterns. Skip a folder that
+is not there.
 
 Check:
 - Every step in the plan is done, and the behaviour the plan describes is met.
@@ -163,7 +170,8 @@ Scope rules:
 - Read only the locations named in the findings and the lines the fixer
   changed. Use `git diff -- <file>` on those files, or read the cited line
   ranges with a little surrounding context.
-- Read the plan or project rules only for the specific rule a finding cites.
+- Read the plan, project rules, or project docs only for the specific rule,
+  boundary, or pattern a finding cites.
 - For each previous finding, decide: RESOLVED, NOT RESOLVED, or PARTIAL.
   Quote the evidence (file:line).
 - Report a NEW finding only when the fix itself introduced it, in lines the

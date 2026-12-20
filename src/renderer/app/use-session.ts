@@ -1,7 +1,18 @@
 // Boot, the per-repo event queue, and loading a chat from main.
 import { useEffect, useRef, type Dispatch } from "react";
-import type { ChatStateName, FlowEvent } from "../../shared/ipc.js";
-import { isBusyState, workspaceRepos, type Action, type AppState, type Screen } from "../state.js";
+import {
+  isWorktreeId,
+  type ChatStateName,
+  type FlowEvent,
+} from "../../shared/ipc.js";
+import {
+  isBusyState,
+  shouldLeaveAfterReset,
+  workspaceRepos,
+  type Action,
+  type AppState,
+  type Screen,
+} from "../state.js";
 import { bucket, drainHold, type HeldEvents } from "./holds.js";
 
 export type SessionApi = {
@@ -123,10 +134,24 @@ export function useSession(options: {
       void refreshRepos();
       return;
     }
+    if (event.type === "chat.removed") {
+      void chatRemoved(event.repo);
+      return;
+    }
     dispatch({ type: "event", event });
     if (event.type !== "chat.done" && event.type !== "chat.error") return;
     const token = loadTokens.current.get(event.repo);
     void reloadHistory(event.repo, token);
+  }
+
+  /** A tool removed a group or cleared a repo chat. Do what the Remove button does after it succeeds. */
+  async function chatRemoved(repo: string): Promise<void> {
+    // Read before the list changes: the row decides whether the window leaves.
+    const leave = shouldLeaveAfterReset(stateRef.current, repo);
+    prepareReset(repo);
+    if (!isWorktreeId(repo)) dispatch({ type: "reset-chat", repo });
+    await refreshRepos();
+    if (leave) dispatch({ type: "open-home" });
   }
 
   function replayHold(events: readonly FlowEvent[]): void {

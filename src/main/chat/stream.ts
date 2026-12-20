@@ -10,7 +10,12 @@ import { PLAN_TEXT_MAX, type Subagent } from "../../shared/ipc.js";
 import { isCreatePlan } from "../../shared/plan-markdown.js";
 import { isTask } from "../../shared/task.js";
 import { AgentCallError, Cancelled } from "./agent-errors.js";
-import { proposalLabel, taskFields, toolDetail } from "./tool-summary.js";
+import {
+  delegateLabel,
+  proposalLabel,
+  taskFields,
+  toolDetail,
+} from "./tool-summary.js";
 
 export type AgentStreamEvent =
   | { type: "delta"; text: string }
@@ -175,16 +180,15 @@ export function emitMessage(
   const task = isTask(name) ? taskFields(message.args) : null;
   const side = sideSummary(name);
   const proposal = proposalLabel(name, message.args);
+  const delegated = delegateLabel(name, message.args);
+  const planned = isCreatePlan(name) ? planSummary(status) : null;
   const summary =
-    side !== null
-      ? side
-      : proposal !== null
-        ? proposal
-        : isCreatePlan(name)
-          ? planSummary(status)
-          : task !== null
-            ? task.description
-            : toolDetail(message.args, cwd, name);
+    side ??
+    proposal ??
+    delegated ??
+    planned ??
+    task?.description ??
+    toolDetail(message.args, cwd, name);
   const activity = activities?.get(toolCallId);
   emit(accumulated, {
     type: "tool",

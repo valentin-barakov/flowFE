@@ -122,7 +122,7 @@ type ErrorCode =
 
 `AGENTS.md` is not a rule or a skill. `flow:agentsmd.read` takes `{ repo }` and returns `{ body }`. `flow:agentsmd.write` takes `{ repo, body }` of at most 200 000 characters and returns `{ body }`. An empty body writes an empty file.
 
-A custom agent chat can also call the `run_repo` tool. That tool uses `flow:chat.send` on the named repo. Every chat except a builder can call `ask_agent`, which opens a new agent chat and sends into it. Neither is a new command. What the tools do is [custom-tools.md](custom-tools.md).
+A custom agent chat can also call `run_repo`, `run_group`, `remove_group`, and `clear_repo_chat`. `run_repo` uses `flow:chat.send` on the named repo. `run_group` does what `flow:worktree.addGroup` and `flow:chat.send` do, in main. `remove_group` and `clear_repo_chat` do what `flow:worktree.remove` and `flow:chat.reset` do, in main. Every chat except a builder can call `ask_agent`, which opens a new agent chat and sends into it. None of these is a new command. What the tools do is [custom-tools.md](custom-tools.md).
 
 ### Question answers
 
@@ -134,7 +134,7 @@ type Answers = Record<string /* questionId */, { selected: string[] /* optionIds
 
 ## Events
 
-All events arrive on `flow:event` with a `type` discriminator. Every event includes `repo`. Every event except `chat.opened` and `builder.draft` also includes a `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
+All events arrive on `flow:event` with a `type` discriminator. Every event includes `repo`. Every event except `chat.opened`, `chat.removed`, and `builder.draft` also includes a `runId`. The preload drops a payload that does not match `EventSchema`. The renderer applies a chat or question event to that repo's slice, and still drops a non-`chat.state` event whose `runId` is not that slice's active run, except `chat.context`, which is applied even when that run is already sealed. A `side.*` event is kept beside that slice, not in it, and is not saved. A `side.delta` or `side.tool` whose `runId` is not the open side watch is dropped.
 
 | `type` | Payload | Meaning |
 |--------|---------|---------|
@@ -150,7 +150,8 @@ All events arrive on `flow:event` with a `type` discriminator. Every event inclu
 | `side.delta` | `{ text }` | Append `text` to that side thread's agent message. Not saved, and not applied to the chat slice |
 | `side.tool` | `{ toolCallId, name, status, summary, offset?, plan?, truncated?, subagent? }` | A tool line on the side thread. Same fields as `chat.tool`. Not saved |
 | `side.ended` | `{ reason: "end" \| "stopped" \| "error", message? }` | The side agent finished. The row leaves. If that thread is on screen, the window shows the parent chat. The transcript is dropped |
-| `chat.opened` | `{ repo }` | `repo` is the id of an agent chat that `ask_agent` just made. The window reloads `flow:repos.list`. It does not change the view |
+| `chat.opened` | `{ repo }` | `repo` is the id of a chat that `ask_agent` or `run_group` just made. The window reloads `flow:repos.list`. It does not change the view |
+| `chat.removed` | `{ repo }` | `repo` is a group that `remove_group` removed, or a repo whose chat `clear_repo_chat` erased. The window empties that chat, reloads `flow:repos.list`, and returns to New chat if that chat was open |
 | `builder.draft` | `{ draft }` | `repo` is the builder chat id (`bld_xxxxxxxx`). `draft` is the proposed skill (`kind`, `name`, `description`, `body`) or rule (`kind`, `name`, `description`, `alwaysApply`, `globs`, `body`). Nothing is written. The editor shows it in the preview. A draft whose chat is already gone is ignored. This event has no `runId` |
 
 ```typescript

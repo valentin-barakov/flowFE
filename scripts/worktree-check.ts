@@ -24,7 +24,8 @@ import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
 import { SessionError } from "../src/main/chat/chat-session.ts";
 import { createSessionManager } from "../src/main/chat/session-manager.ts";
 import { createSettingsStore } from "../src/main/store/settings-store.ts";
-import { isWorktreeId } from "../src/shared/ipc.ts";
+import { createAgentRepoStore } from "../src/main/store/agent-repo-store.ts";
+import { isWorktreeId, type FlowEvent } from "../src/shared/ipc.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "mango-worktree-"));
 const repo = path.join(root, "repo");
@@ -123,6 +124,29 @@ test("a worktree record round-trips and a bad file is dropped", () => {
     assert.equal(store.get("wt_abcd1234"), null);
     writeFileSync(path.join(dir, "worktrees.json"), "{");
     assert.deepEqual(store.list(), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agent-repo store adds, finds, and removes by workspace root, and renames a file that does not parse", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mango-agent-repos-"));
+  try {
+    const store = createAgentRepoStore({ userDataDir: dir });
+    assert.equal(store.has("/ws-a", "api"), false);
+    store.add("/ws-a", "api");
+    assert.equal(store.has("/ws-a", "api"), true);
+    store.add("/ws-b", "api");
+    assert.equal(store.has("/ws-b", "api"), true);
+    store.remove("/ws-a", "api");
+    assert.equal(store.has("/ws-a", "api"), false);
+    assert.equal(store.has("/ws-b", "api"), true);
+    writeFileSync(path.join(dir, "agent-repos.json"), "{");
+    assert.equal(store.has("/ws-b", "api"), false);
+    const leftovers = readdirSync(dir).filter(
+      (name) => name.startsWith("agent-repos.json.") && name.endsWith(".corrupt"),
+    );
+    assert.equal(leftovers.length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -287,7 +311,11 @@ test("a repo with no origin, and a fetch that fails, are named and create nothin
   assert.equal(branches.branches.some((row) => row.name === "feature/y"), false);
 });
 
-function makeManager(data: string, folder: string) {
+function makeManager(
+  data: string,
+  folder: string,
+  extra: { emit?: (event: FlowEvent) => void; reply?: string } = {},
+) {
   const store = createSettingsStore({
     userDataDir: data,
     secrets: {
@@ -299,13 +327,15 @@ function makeManager(data: string, folder: string) {
   store.save({ folder, model: "composer" });
   store.setKey("test-key");
   const worktrees = createWorktreeStore({ userDataDir: data });
+  const agentRepos = createAgentRepoStore({ userDataDir: data });
   const ensured: { cwd: string; dirs?: readonly string[] }[] = [];
   const prompts: string[] = [];
   const manager = createSessionManager({
     store,
     worktrees,
+    agentRepos,
     files: { seenDirty: () => 0, clearDirty: () => undefined },
-    emit: () => undefined,
+    emit: extra.emit ?? (() => undefined),
     listModels: async () => [],
     createAgents: () => ({
       prepare() {},
@@ -316,7 +346,7 @@ function makeManager(data: string, folder: string) {
       },
       beginSend: async (input) => {
         prompts.push(input.prompt);
-        input.onEvent({ type: "delta", text: "ok" });
+        input.onEvent({ type: "delta", text: extra.reply ?? "ok" });
         input.onEvent({ type: "done", stopReason: "end" });
       },
       cancel: async () => undefined,
@@ -396,6 +426,22 @@ test("a group of one repo, a duplicate, or an unknown repo is refused before git
     await assert.rejects(() => manager.addWorktreeGroup(["api"], "x"), (e: unknown) => e instanceof SessionError && e.code === "invalid_input");
     await assert.rejects(() => manager.addWorktreeGroup(["api", "api"], "x"), (e: unknown) => e instanceof SessionError && e.code === "invalid_input");
     await assert.rejects(() => manager.addWorktreeGroup(["api", "nope"], "x"), (e: unknown) => e instanceof SessionError && e.code === "not_found");
+    const nine = Array.from({ length: 9 }, (_, index) => `r${index}`);
+    await assert.rejects(
+      () => manager.addWorktreeGroup(nine, "x"),
+      (e: unknown) =>
+        e instanceof SessionError &&
+        e.code === "invalid_input" &&
+        e.message === "Pick at most 8 repos.",
+    );
+    await assert.rejects(
+      () => manager.runGroupChat("agc_1a2b3c4d", ["api", "web"], "-x", "go"),
+      (e: unknown) => e instanceof SessionError && e.code === "invalid_input",
+    );
+    await assert.rejects(
+      () => manager.runGroupChat("agc_1a2b3c4d", ["api", "web"], "x".repeat(251), "go"),
+      (e: unknown) => e instanceof SessionError && e.code === "invalid_input",
+    );
   } finally {
     rmSync(data, { recursive: true, force: true });
   }
@@ -449,6 +495,249 @@ test("a group send uses the group folder as cwd and the member folders as dirs",
     assert.match(prompts[0] ?? "", /not a git repo/);
     assert.match(prompts[0] ?? "", /api: /);
     assert.match(prompts[0] ?? "", /web: /);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("runGroupChat makes the group, sends the task, and returns its id and the reply, and a failure leaves nothing", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-run-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    const api = seed(ws, "api");
+    const web = seed(ws, "web");
+    const events: FlowEvent[] = [];
+    const { manager, worktrees, prompts } = makeManager(data, ws, {
+      emit: (event) => events.push(event),
+      reply: "both repos done",
+    });
+
+    const result = await manager.runGroupChat(
+      "agc_1a2b3c4d",
+      ["api", "web"],
+      " feature/z ",
+      " change both ",
+    );
+    const [record] = worktrees.list();
+    assert.ok(record !== undefined);
+    assert.equal(record.branch, "feature/z");
+    assert.equal(record.fromAgent, true);
+    assert.equal(
+      result,
+      `Group chat ${record.id} (api + web · feature/z).\n\nboth repos done`,
+    );
+    assert.match(prompts[0] ?? "", /change both/);
+    assert.match(prompts[0] ?? "", /not a git repo/); // the group lines
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === "chat.opened")
+        .map((event) => event.repo),
+      [record.id],
+    );
+    // The group is not removed when the call ends.
+    assert.equal(
+      manager
+        .repos()
+        .some((row) => row.name === record.id && row.worktree === true),
+      true,
+    );
+
+    // A failing fetch in one repo: an error that starts with the repo name, and nothing left behind.
+    git(web.repo, ["remote", "set-url", "origin", path.join(data, "gone.git")]);
+    const opened = events.length;
+    await assert.rejects(
+      () =>
+        manager.runGroupChat("agc_1a2b3c4d", ["api", "web"], "feature/y", "go"),
+      (error: unknown) =>
+        error instanceof SessionError && error.message.startsWith("web:"),
+    );
+    assert.equal(events.length, opened);
+    assert.equal(worktrees.list().length, 1);
+    assert.equal(
+      (await listLocalBranches(api.repo)).branches.some(
+        (item) => item.name === "feature/y",
+      ),
+      false,
+    );
+    assert.equal(prompts.length, 1); // nothing was sent
+    git(web.repo, ["remote", "set-url", "origin", web.origin]);
+
+    // A reused branch name is a conflict, and it makes no second group.
+    await assert.rejects(
+      () =>
+        manager.runGroupChat(
+          "agc_1a2b3c4d",
+          ["api", "web"],
+          "feature/z",
+          "again",
+        ),
+      (error: unknown) =>
+        error instanceof SessionError &&
+        error.code === "conflict" &&
+        error.message.includes("That branch already exists."),
+    );
+    assert.equal(worktrees.list().length, 1);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("removeGroupChat removes only a group that run_group made, and only when it is clean", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-group-rm-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    const api = seed(ws, "api");
+    seed(ws, "web");
+    const events: FlowEvent[] = [];
+    const { manager, worktrees } = makeManager(data, ws, {
+      emit: (event) => events.push(event),
+    });
+
+    // A group the user made is refused, and nothing is touched.
+    const mine = await manager.addWorktreeGroup(["api", "web"], "feature/user");
+    assert.equal(worktrees.get(mine.name)?.fromAgent, undefined);
+    await assert.rejects(
+      () => manager.removeGroupChat(mine.name),
+      (error: unknown) =>
+        error instanceof SessionError && error.code === "not_found",
+    );
+    assert.equal(worktrees.list().length, 1);
+
+    const result = await manager.runGroupChat(
+      "agc_1a2b3c4d",
+      ["api", "web"],
+      "feature/agent",
+      "go",
+    );
+    const agentGroup = worktrees
+      .list()
+      .find((record) => record.branch === "feature/agent");
+    assert.ok(agentGroup !== undefined);
+    assert.match(result, new RegExp(`^Group chat ${agentGroup.id} `));
+
+    // One dirty copy refuses the whole remove.
+    const dirty = path.join(agentGroup.path, "web", "extra.txt");
+    writeFileSync(dirty, "dirty\n");
+    await assert.rejects(
+      () => manager.removeGroupChat(agentGroup.id),
+      (error: unknown) =>
+        error instanceof SessionError &&
+        error.code === "conflict" &&
+        error.message.startsWith("web has uncommitted"),
+    );
+    assert.equal(existsSync(path.join(agentGroup.path, "api")), true);
+    assert.equal(
+      events.some((event) => event.type === "chat.removed"),
+      false,
+    );
+
+    unlinkSync(dirty);
+    const done = await manager.removeGroupChat(agentGroup.id);
+    assert.match(done, /feature\/agent/);
+    assert.equal(worktrees.get(agentGroup.id), null);
+    assert.equal(existsSync(agentGroup.path), false);
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === "chat.removed")
+        .map((event) => event.repo),
+      [agentGroup.id],
+    );
+    // The branch stays. The user's group is untouched.
+    assert.equal(
+      (await listLocalBranches(api.repo)).branches.some(
+        (item) => item.name === "feature/agent",
+      ),
+      true,
+    );
+    assert.equal(worktrees.list().length, 1);
+
+    // A second remove of the same id is refused: the record is gone.
+    await assert.rejects(
+      () => manager.removeGroupChat(agentGroup.id),
+      (error: unknown) =>
+        error instanceof SessionError && error.code === "not_found",
+    );
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("clearRepoChat erases only a repo chat that run_repo reached, and never a worktree id", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-repo-clear-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    seed(ws, "web");
+    const events: FlowEvent[] = [];
+    const { manager } = makeManager(data, ws, {
+      emit: (event) => events.push(event),
+    });
+
+    await manager.send("web", "the user wrote this");
+    // The agent never ran web, so it cannot clear it.
+    await assert.rejects(
+      () => manager.clearRepoChat("web"),
+      (error: unknown) =>
+        error instanceof SessionError && error.code === "not_found",
+    );
+    assert.equal(manager.history("web").messages.length > 0, true);
+
+    const made = await manager.addWorktreeGroup(["api", "web"], "feature/x");
+    await assert.rejects(
+      () => manager.clearRepoChat(made.name),
+      (error: unknown) =>
+        error instanceof SessionError && error.code === "not_found",
+    );
+
+    await manager.runRepoChat("api", "look", "agc_1a2b3c4d");
+    assert.equal(manager.history("api").messages.length > 0, true);
+    const text = await manager.clearRepoChat("api");
+    assert.match(text, /api chat was cleared/);
+    assert.equal(manager.history("api").messages.length, 0);
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === "chat.removed")
+        .map((event) => event.repo),
+      ["api"],
+    );
+    // web keeps its conversation.
+    assert.equal(manager.history("web").messages.length > 0, true);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("remove_group and clear_repo_chat still work after a new manager opens the same data folder", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-restart-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    seed(ws, "web");
+    const first = makeManager(data, ws);
+    const made = await first.manager.runGroupChat(
+      "agc_1a2b3c4d",
+      ["api", "web"],
+      "feature/keep",
+      "go",
+    );
+    const id = first.worktrees
+      .list()
+      .find((record) => record.branch === "feature/keep")?.id;
+    assert.ok(id !== undefined);
+    assert.match(made, new RegExp(`^Group chat ${id} `));
+    await first.manager.runRepoChat("api", "look", "agc_1a2b3c4d");
+    await first.manager.shutdown();
+
+    const second = makeManager(data, ws);
+    const removed = await second.manager.removeGroupChat(id);
+    assert.match(removed, /feature\/keep/);
+    const cleared = await second.manager.clearRepoChat("api");
+    assert.match(cleared, /api chat was cleared/);
+    await second.manager.shutdown();
   } finally {
     rmSync(data, { recursive: true, force: true });
   }

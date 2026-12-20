@@ -51,6 +51,51 @@ export function proposalLabel(toolName: string, args: unknown): string | null {
   return clip(name === "" ? `Draft ${kind}` : `Draft ${kind}: ${name}`, MAX_DETAIL);
 }
 
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (entry): entry is string =>
+        typeof entry === "string" && entry.trim() !== "",
+    )
+    .map((entry) => entry.trim());
+}
+
+function toolNames(
+  toolName: string,
+  record: Record<string, unknown> | null,
+): string[] {
+  const wrapped =
+    record === null ? "" : textAt(record, ["toolName", "tool", "name"]);
+  return [toolName, wrapped].map((value) =>
+    value.toLowerCase().replaceAll("-", "_"),
+  );
+}
+
+/** The detail line for run_group, remove_group, clear_repo_chat, and run_repo. Any other call gives null. */
+export function delegateLabel(toolName: string, args: unknown): string | null {
+  const record = flatten(asRecord(args));
+  if (record === null) return null;
+  const names = toolNames(toolName, record);
+  const hit = (needle: string) => names.some((value) => value.includes(needle));
+  if (hit("run_group")) {
+    const repos = stringList(record.repos);
+    const branch = textAt(record, ["branch"]);
+    if (repos.length === 0 && branch === "") return null;
+    const line = [repos.join(" + "), branch].filter((part) => part !== "").join(" · ");
+    return clip(line, MAX_DETAIL);
+  }
+  if (hit("remove_group")) {
+    const group = textAt(record, ["group"]);
+    return group === "" ? null : clip(group, MAX_DETAIL);
+  }
+  if (hit("clear_repo_chat") || hit("run_repo")) {
+    const repo = textAt(record, ["repo"]);
+    return repo === "" ? null : clip(repo, MAX_DETAIL);
+  }
+  return null;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value === "string") {
     const trimmed = value.trim();

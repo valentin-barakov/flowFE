@@ -4,7 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { emitMessage, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
-import { proposalLabel, taskActivity, taskFields, toolDetail } from "../src/main/chat/tool-summary.ts";
+import {
+  delegateLabel,
+  proposalLabel,
+  taskActivity,
+  taskFields,
+  toolDetail,
+} from "../src/main/chat/tool-summary.ts";
 import { mergeSubagent } from "../src/shared/task.ts";
 
 const cwd = "/w/repo";
@@ -118,4 +124,41 @@ test("a long command is cut at 160 characters", () => {
 
 test("a propose_instruction call shows as one draft line, not as arguments", () => {
   assert.equal(proposalLabel("propose_instruction", { kind: "rule", name: "small-components", body: "x".repeat(500) }), "Draft rule: small-components");
+});
+
+test("delegate tools show their arguments, not the prompt", () => {
+  assert.equal(
+    delegateLabel("run_group", {
+      repos: ["api", "web"],
+      branch: "feature/login",
+      prompt: "secret task",
+    }),
+    "api + web · feature/login",
+  );
+  assert.equal(
+    delegateLabel("remove_group", { group: "wt_1a2b3c4d" }),
+    "wt_1a2b3c4d",
+  );
+  assert.equal(delegateLabel("clear_repo_chat", { repo: "api" }), "api");
+  assert.equal(
+    delegateLabel("run_repo", { repo: "api", prompt: "secret" }),
+    "api",
+  );
+  assert.equal(
+    delegateLabel("mcp", {
+      toolName: "run_group",
+      args: { repos: ["api", "web"], branch: "feature/x", prompt: "no" },
+    }),
+    "api + web · feature/x",
+  );
+  assert.equal(delegateLabel("read", { path: "/w/repo/a.ts" }), null);
+  const events = eventsFor("run_group", {
+    repos: ["api", "web"],
+    branch: "feature/login",
+    prompt: "secret task",
+  });
+  assert.equal(events[0]?.type, "tool");
+  if (events[0]?.type !== "tool") return;
+  assert.equal(events[0].summary, "api + web · feature/login");
+  assert.equal(JSON.stringify(events[0]).includes("secret task"), false);
 });

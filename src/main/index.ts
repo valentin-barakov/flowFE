@@ -20,6 +20,7 @@ import { createSessionManager } from "./chat/session-manager.js";
 import { createCustomAgentStore } from "./store/agent-store.js";
 import { createImplementStore } from "./store/implement-store.js";
 import { createSettingsStore } from "./store/settings-store.js";
+import { createAgentRepoStore } from "./store/agent-repo-store.js";
 import { createWorktreeStore } from "./store/worktree-store.js";
 import { createMainWindow, createPreviewWindow, loadPreview, previewQuery } from "./window.js";
 
@@ -130,6 +131,9 @@ function start(): void {
     },
   });
   const worktrees = createWorktreeStore({ userDataDir: app.getPath("userData") });
+  const agentRepos = createAgentRepoStore({
+    userDataDir: app.getPath("userData"),
+  });
   const customAgents = createCustomAgentStore({
     userDataDir: app.getPath("userData"),
   });
@@ -137,6 +141,7 @@ function start(): void {
   const manager = createSessionManager({
     store,
     worktrees,
+    agentRepos,
     files,
     emit: (event) => publish(host, event),
     listModels: (key) => models.listModels(key),

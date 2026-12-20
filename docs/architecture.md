@@ -49,6 +49,7 @@ flowchart TB
     Index --> Manager["session-manager.ts: one RepoSession per repo, worktree, or agent chat"]
     Manager --> Worktrees["worktrees.ts: git worktree list, add, remove"]
     Manager --> WorktreeStore["worktree-store.ts: worktrees.json"]
+    Manager --> AgentRepoStore["agent-repo-store.ts: agent-repos.json"]
     Ipc --> Manager
     Manager --> Session["chat-session.ts: one repo's state, run, question"]
     Ipc --> Files
@@ -94,7 +95,7 @@ flowchart TB
 | `agent-prompt.ts` | Text put in front of each message of an agent chat | Call the SDK, IPC, or the filesystem |
 | `builder-prompt.ts` | Text put in front of each message of a builder chat: the skill or rule file format, the writing rules, the ask-then-propose flow | Call the SDK, IPC, or the filesystem |
 
-`chat-session.ts` is the one place that coordinates; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. `stream.ts` translates SDK messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `done`, `error`). `agent-service.ts` creates and sends. A beta SDK change stays in those two files (the sibling project's spikes S1 to S3 used SDK 1.2.0, which is pinned). How a send runs and how custom tools are attached is [ai-service.md](ai-service.md). The tools themselves, and how to add one, are [custom-tools.md](custom-tools.md). A custom agent chat also has `run_repo`, which sends into one repo's chat and waits. A repo chat does not have it. Every chat except a builder has `ask_agent`, which opens a new custom agent chat and waits. The `createAgents` hook takes a second argument, `delegates`, that carries both callbacks, and `index.ts` passes it to `createAgentService`.
+`chat-session.ts` is the one place that coordinates; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. `stream.ts` translates SDK messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `done`, `error`). `agent-service.ts` creates and sends. A beta SDK change stays in those two files (the sibling project's spikes S1 to S3 used SDK 1.2.0, which is pinned). How a send runs and how custom tools are attached is [ai-service.md](ai-service.md). The tools themselves, and how to add one, are [custom-tools.md](custom-tools.md). A custom agent chat also has `run_repo`, `run_group`, `remove_group`, and `clear_repo_chat`. `run_repo` sends into one repo's chat and waits. `run_group` starts a group worktree on a new branch, sends a task into it, and waits; the other two remove that group or erase a repo chat the agent used. A repo chat does not have them. Every chat except a builder has `ask_agent`, which opens a new custom agent chat and waits. The `createAgents` hook takes a second argument, `delegates`, that carries `runRepo`, `runGroup`, `removeGroup`, `clearRepo`, and `runAgent`, and `index.ts` passes it to `createAgentService`.
 
 A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It has no row in the left menu and no rules marker. At most four are open at once. A builder send counts toward `MAX_BUSY_REPOS`. The chat file is deleted when the builder closes or the app quits, so a restart does not bring it back. A builder chat starts on the app model. `flow:builder.model` can give one builder its own model; it is not saved.
 
@@ -108,7 +109,8 @@ A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It 
 | GitHub repos token, Projects token, logins, picked repos and projects | `github-store` | `userData/github.bin`, encrypted with `safeStorage`, mode `0600` | "Token is set" for each, the logins, and the picks. Never a token |
 | Settings (folder, model, mode, theme) | `settings-store` | `userData/settings.json` | Yes. `mode` is `agent` (the default when the field is missing) or `plan`. Theme is `system` (the default), `light`, or `dark` |
 | Chat messages and `agentId` | `settings-store` | `userData/chats/<repoId>.json` | Messages, yes; `agentId`, no |
-| Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkouts in `userData/worktrees/<id>/`. A group record has `members`, and its folder holds one checkout per repo | The id, the label, `worktree`, and `members` (repo names). Never the path |
+| Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkouts in `userData/worktrees/<id>/`. A group record has `members`, and its folder holds one checkout per repo. A group `run_group` made has `fromAgent: true` | The id, the label, `worktree`, and `members` (repo names). Never the path |
+| Repos `run_repo` reached from an agent chat | `agent-repo-store` | `userData/agent-repos.json` | No |
 | Agent definitions | `agent-store` | `userData/custom-agents.json` | Name, prompt, optional model, and picks, through commands |
 | Agent chat records | `agent-store` | `userData/custom-agent-chats.json` (one record per chat, with `archived` for closed chats) | The id, the label, and whether the chat is closed. Never the folder |
 | Private skills | `agent-store` | `userData/agent-skills/<agentId>/<skill>/SKILL.md` | Name, description, and body, through commands |
@@ -177,7 +179,7 @@ src/
                             custom-tools.ts, agent-errors.ts, tool-summary.ts, prompt.ts,
                             agent-prompt.ts
               git/          worktrees.ts
-              store/        settings-store.ts, worktree-store.ts, agent-store.ts, implement-store.ts, atomic-write.ts
+              store/        settings-store.ts, worktree-store.ts, agent-repo-store.ts, agent-store.ts, implement-store.ts, atomic-write.ts
               instructions/ rules-skills-service.ts, instruction-scope.ts, instruction-index.ts,
                             builder-prompt.ts
               github/       github-service.ts, github-store.ts, github-client.ts,

@@ -20,7 +20,10 @@ There is no architect. Do not write a plan, rewrite the plan, or launch a
 planning agent. The plan the user points at is the plan you execute.
 
 Subagents cannot see this conversation. Every prompt you send must be
-self-contained: plan path, rules to follow, what to return.
+self-contained: plan path, rules to follow, project docs to read, what to
+return. If the repository has a `docs/` or `documentation/` folder, the
+implementer and the first reviewer read the documents that describe
+architecture, dependencies, and common patterns.
 Prompt templates are in [prompts.md](prompts.md).
 
 ## Models
@@ -171,7 +174,8 @@ the parent model. Do not try a third model.
 
 The reviewer compares the whole feature branch against `origin/<base>`: the
 commits on the branch plus the uncommitted work, since nothing is committed
-until Step 6. It reviews that full diff against the plan and the project rules.
+until Step 6. It reviews that full diff against the plan, the project rules,
+and the project docs.
 This is the only full review; later reviews are scoped (Step 6). It also flags
 unnecessary complexity, repeated logic, a break of this repo's practices, and
 an architectural boundary the change crosses. It is read-only.
@@ -196,9 +200,10 @@ is a new agent.
 
 **Fixes are a separate subagent.** You do not edit the code. Each fix is a
 new `Task`, `subagent_type` `generalPurpose`, `model` `grok-4.7-high-fast`,
-in the foreground. Never resume a fixer. The prompt contains only the
-must-fix findings (file, issue, recommended fix) and the "Last step"
-verification block. It fixes those findings and nothing else, marks what it
+in the foreground. Never resume a fixer. The prompt contains the must-fix
+findings (file, issue, recommended fix), the same project-docs instruction
+the implementer gets, and the "Last step" verification block. It fixes those
+findings and nothing else, marks what it
 changed in the plan file, re-runs the checks, and does not commit. Then
 launch a new follow-up reviewer. Do not resume the previous reviewer.
 

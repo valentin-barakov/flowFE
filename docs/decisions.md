@@ -187,6 +187,8 @@ A ClickUp control shows the tasks assigned to the user that are not done. The us
 - `run_repo` is a tool on custom agent chats only. It sends a message into one workspace repo's existing chat, the chat New chat uses for `@repo`, waits until that run finishes, and returns the reply. A normal repo chat does not get the tool. It does not start a second chat of that repo.
 - `ask_agent` is a tool on every chat except a builder (D-27). It opens a new chat of a custom agent, as Start does, sends a message into it, waits until that run finishes, and returns the reply. The chat is not closed when the call ends. The call is refused when the agent is already waiting on the call chain, and when the chain is four chats deep.
 
+**See also:** D-31. A custom agent can start a group, remove a group it started, and clear a repo chat it used.
+
 Recorded by Step 2 on 2026-12-17 from `npm run spike:sources` (verbatim):
 
 Gate for Step 22 (workspace prompt list): build
@@ -217,6 +219,16 @@ A New chat message that names two or more repos (`@a @b text`) opens a dialog fo
 **Reason:** Valentin, 2026-12-19. One task often changes an API and its client together, and the agent needs both on one branch, up to date, without touching the main checkouts.
 **Rejected:** branching from the local default branch after a `git pull` in the user's checkout; adding a repo to an existing group; picking an existing branch or a base branch; a worktree on a group; `--force` on a dirty copy; deleting the branches on Remove.
 **Accepted trade-off:** creating a group needs the network and an `origin` in every repo, and fails closed. A group whose folder or one copy is deleted outside the app is dropped, and the other copies stay on disk.
+**See also:** D-31. A custom agent can start a group with `run_group` and remove one it started with `remove_group`.
+
+### D-31: A custom agent can start and remove a group, and clear a repo chat (accepted)
+
+A custom agent chat has three tools. `run_group({ repos, branch, prompt })` makes one worktree per repo on the new branch (the same `addWorktreeGroup` as D-30, cut from each repo's fetched default branch), opens one group chat, sends `prompt` into it, waits, and returns the group id and the reply. The group agent runs the normal repo prompt plus the group lines, not the custom agent's prompt, so `prompt` carries the whole task. The agent picks the branch name. One call makes one new group, and a reused name fails with `conflict`. The row stays, and the user can keep talking to the group agent. A group counts once toward the 7-chat cap, which is checked before anything is created. Main also enforces at most 8 repos.
+
+`remove_group({ group })` runs the Remove button's code on a group that `run_group` made. That group record carries `fromAgent: true` in `worktrees.json`. `clear_repo_chat({ repo })` runs Remove on a repo row for a repo that `run_repo` reached from an agent chat in this workspace, recorded in `agent-repos.json`. Both survive a restart. Both refuse while the chat is running, and a group is also refused while any copy has uncommitted changes. No tool deletes a branch. Main emits `chat.removed`, and the window drops the row and leaves the chat. The tool rows show the repos and branch, the group id, or the repo name. An agent-driven remove does not ask the user to confirm.
+**Reason:** Valentin, 2026-12-19. A task that spans an API and its client should be startable and cleanable by an agent, with the same safety as when the user does it.
+**Rejected:** follow-up messages into an existing group; a custom agent chat rooted in a group folder; removing the group when the `run_group` call ends; a remove tool that takes any group id; a tool that removes a single worktree or an agent chat; a base branch other than the default; a tool named `remove_repo`; keeping ownership only in memory; a confirm dialog on every agent-driven remove.
+**Accepted trade-off:** creating a group needs the network and an `origin` in every repo, and fails closed. `clear_repo_chat` can erase messages the user wrote in that chat. A group agent that leaves uncommitted changes makes `remove_group` refuse.
 
 ## Open questions
 
