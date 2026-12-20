@@ -4,7 +4,7 @@ Mango adds its own tools on top of the Cursor agent's built-in tools (read, edit
 
 `customTools` in `src/main/chat/custom-tools.ts` returns a map. The SDK exposes that map to the model as an MCP server named `custom-user-tools`. A call needs no approval. `execute` runs in the Electron main process and may wait as long as it needs. The window never sees the SDK, the API key, or a tool callback.
 
-`custom-tools.ts` is the only place a tool is defined. It does not import `@cursor/sdk` and it does not import Electron (D-2). The question state machine is [session-and-questions.md](session-and-questions.md). How a send attaches the map is [ai-service.md](ai-service.md). The decisions are D-4, D-19, D-26, D-27, and D-31 in [decisions.md](decisions.md).
+`custom-tools.ts` is the only place a tool is defined. It does not import `@cursor/sdk` and it does not import Electron (D-2). The question state machine is [session-and-questions.md](session-and-questions.md). How a send attaches the map is [ai-service.md](ai-service.md). The decisions are D-4, D-19, D-26, D-27, D-31, and D-32 in [decisions.md](decisions.md).
 
 ## Where the code lives
 
@@ -12,7 +12,7 @@ Mango adds its own tools on top of the Cursor agent's built-in tools (read, edit
 |------|------|
 | `src/main/chat/custom-tools.ts` | The map, each tool's description, JSON Schema, and `execute` |
 | `src/main/chat/agent-service.ts` | Passes the map on create, resume, and send. Runs the reviewer and the architect. Denies built-in tools on a builder chat |
-| `src/main/chat/session-manager.ts` | Decides which callbacks a chat gets. Implements `run_repo`, `run_group`, `remove_group`, `clear_repo_chat`, `ask_agent`, and the draft event |
+| `src/main/chat/session-manager.ts` | Decides which callbacks a chat gets. Implements `run_repo`, `run_group`, `remove_worktree`, `remove_group`, `clear_repo_chat`, `ask_agent`, and the draft event |
 | `src/main/chat/prompt.ts` | Lines in front of every repo and worktree message |
 | `src/main/chat/agent-prompt.ts` | Lines in front of every custom-agent message |
 | `src/main/instructions/builder-prompt.ts` | Lines in front of every builder message |
@@ -34,6 +34,7 @@ Mango adds its own tools on top of the Cursor agent's built-in tools (read, edit
 | `ask_agent` | yes | yes | yes | |
 | `run_repo` | | | yes | |
 | `run_group` | | | yes | |
+| `remove_worktree` | | | yes | |
 | `remove_group` | | | yes | |
 | `clear_repo_chat` | | | yes | |
 | `propose_instruction` | | | | yes |
@@ -46,6 +47,7 @@ flowchart LR
         AA[ask_agent]
         RR[run_repo]
         RG[run_group]
+        RW[remove_worktree]
         RM[remove_group]
         CR[clear_repo_chat]
         P[propose_instruction]
@@ -58,6 +60,7 @@ flowchart LR
     Agent --> AA
     Agent --> RR
     Agent --> RG
+    Agent --> RW
     Agent --> RM
     Agent --> CR
     Builder["Builder chat"] --> Q
@@ -89,7 +92,7 @@ The description on the tool is always part of the schema. A line in the prompt i
 | Chat | Built by | Lines that name a tool |
 |------|----------|------------------------|
 | Repo or worktree | `buildPrompt` in `prompt.ts` | Call `ask_user_question` for a decision. When a skill says to run the architect or the reviewer on `claude-sonnet-5-5-high`, call `run_architect` or `run_review` and wait. Do not launch a Task for that role. A group chat also gets `groupLines` (`prompt.ts`): the folder of each repo, the branch, and its base branch, and a note that the working directory is not a git repo. |
-| Custom agent | `buildAgentPrompt` in `agent-prompt.ts` | Call `ask_user_question`. Call `run_repo` to work in one repo. Call `run_group` to change several repos on one branch. Remove a group or erase a repo chat only when told to (`remove_group`, `clear_repo_chat`). Call `ask_agent` to ask another custom agent. The architect and reviewer lines are not in this prompt; those two tools are still on the map |
+| Custom agent | `buildAgentPrompt` in `agent-prompt.ts` | Call `ask_user_question`. Call `run_repo` to work in one repo, with `branch` when the work should be isolated. Call `run_group` to change several repos in their current checkouts, or with `branch` to isolate them. Remove a worktree, a group, or erase a repo chat only when told to (`remove_worktree`, `remove_group`, `clear_repo_chat`). Call `ask_agent` to ask another custom agent. The architect and reviewer lines are not in this prompt; those two tools are still on the map |
 | Builder | `buildBuilderPrompt` in `builder-prompt.ts` | Ask at most two rounds with `ask_user_question`. Call `propose_instruction` with the whole draft, and call it again with the whole draft when the user wants a change. The prompt says the agent cannot write files |
 
 ## `ask_user_question`
@@ -139,7 +142,7 @@ Stop cancels the side run. The tool then returns `The reviewer was stopped` or `
 
 A custom agent chat has this tool. A repo chat, a worktree chat, and a builder chat do not. The agent works in the workspace folder, and this tool is how it sends work into one repo (D-26).
 
-Arguments: `repo` (the folder name New chat accepts after `@`) and `prompt` (the message that chat receives). Both are required, trimmed, and rejected when empty (`Pass repo and prompt.`).
+Arguments: `repo` (the folder name New chat accepts after `@`), `prompt` (the message that chat receives), and optional `branch`. `repo` and `prompt` are required, trimmed, and rejected when empty (`Pass repo and prompt.`). When `branch` is present, `runRepoChat` makes or reuses a single worktree of that repo on that branch, cut from the fetched default branch, and sends the prompt there.
 
 `runRepoChat` in `session-manager.ts`:
 
@@ -154,22 +157,32 @@ The call counts toward the cap of 7 busy chats (`MAX_BUSY_REPOS`).
 
 ## `run_group`
 
-A custom agent chat has this tool. A repo chat, a worktree chat, and a builder chat do not (D-31). The agent uses it when one task must change two or more repos on one branch. It is the same result as `@api @web fix login` on New chat.
+A custom agent chat has this tool. A repo chat, a worktree chat, and a builder chat do not (D-31, D-32). The agent uses it when one task must change two or more repos. Without `branch`, it starts an in-place chat on the current checkouts, the same result as `@api @web fix login` on New chat. With `branch`, it makes a group of worktrees on that branch.
 
-Arguments: `repos` (an array of 2 to 8 folder names, the same names New chat accepts after `@`), `branch` (a new branch name), and `prompt` (the whole task). All three are required and trimmed (`Pass repos (the folder names), branch, and prompt.`). The tool checks the shape itself, because `delegateTool` handles only string arguments. The prompt is at most 50 000 characters.
+Arguments: `repos` (an array of 2 to 8 folder names, the same names New chat accepts after `@`), optional `branch` (a new branch name), and `prompt` (the whole task). `repos` and `prompt` are required and trimmed (`Pass repos (the folder names) and prompt.`). A missing or empty `branch` is treated as omitted. The tool checks the shape itself, because `delegateTool` handles only string arguments. The prompt is at most 50 000 characters.
 
 `runGroupChat` in `session-manager.ts`:
 
 - Rejects an empty prompt and one longer than `DELEGATE_PROMPT_MAX`.
 - Refuses at the cap of 7 busy chats (`MAX_BUSY_REPOS`) before it creates anything, so a refusal leaves nothing on disk. A group counts once.
-- Calls `addWorktreeGroup`, the same function the window's dialog calls, with `fromAgent` true. It checks that there are 2 to 8 different repos from the workspace, preflights every repo, fetches `origin`, makes one worktree per repo on the new branch cut from each repo's default branch, and saves the record with `fromAgent: true`. Any failure removes what this call made, and the error starts with the repo name (`web: Could not fetch origin.`). Git's own text is never returned.
+- Without `branch`, calls `addInPlaceGroup` with `fromAgent` true. No fetch. With `branch`, calls `addWorktreeGroup`, the same function the window's dialog calls, with `fromAgent` true. It checks that there are 2 to 8 different repos from the workspace, preflights every repo, fetches `origin`, makes one worktree per repo on the new branch cut from each repo's default branch, and saves the record with `fromAgent: true`. Any failure removes what this call made, and the error starts with the repo name (`web: Could not fetch origin.`). Git's own text is never returned.
 - Emits `chat.opened`, so the left menu shows the row.
 - Remembers which agent chat is waiting on the group (`calledBy`), so `ask_agent` can see the chain. It forgets when the call ends.
 - Uses the same send as New chat. The group agent runs with the normal repo prompt and the group lines, not the custom agent's prompt, and it does not see the caller's conversation. A question inside the group chat uses the normal question flow, and the caller keeps waiting.
-- Waits until that run settles. The result is `Group chat <id> (<label>).`, a blank line, and the reply, clipped like `run_repo`'s.
-- If anything fails after the group exists, the error starts with `Group chat <id> was made and stays open:`. The group is never removed by a failure.
+- Waits until that run settles. Without `branch`, the result is `Multi-repo chat <id> (<label>), working in the current checkouts.`, a blank line, and the reply. With `branch`, the result is `Group chat <id> (<label>).`, a blank line, and the reply. Both clip like `run_repo`.
+- If anything fails after the chat exists, the error starts with `Group chat <id> was made and stays open:`. The chat is never removed by a failure.
 
-Each call makes a new group, so a branch name that was used before fails with `conflict`. The call needs the network and an `origin` in every repo, and fails closed. The user can open the row and keep talking to the group agent after the call returns.
+A call with `branch` makes a new group, so a branch name that was used before fails with `conflict`. That path needs the network and an `origin` in every repo, and fails closed. An in-place call needs neither. The user can open the row and keep talking after the call returns.
+
+## `remove_worktree`
+
+A custom agent chat has this tool (D-32). Argument: `worktree`, the id of a single worktree `run_repo` made (`Pass worktree: the worktree id from the run_repo result.`).
+
+`removeWorktreeChat`:
+
+- Looks up the worktree record. A missing record is `That worktree is already gone.` A record without `fromAgent: true`, a group id, or a user-made worktree is refused (`run_repo did not make that worktree, so it is not removed.`). A worktree `run_repo` made keeps `fromAgent` across a restart.
+- Runs `removeWorktree`, the same code as the Remove button. It refuses while the chat is running and when the checkout has uncommitted changes, and then it removes nothing. It never uses `--force` and never deletes a branch.
+- Emits `chat.removed`.
 
 ## `remove_group`
 
@@ -239,10 +252,10 @@ The tool row is one line from `proposalLabel`: `Draft skill: <name>`, `Draft rul
 1. `isQuestionTool` drops `ask_user_question`. The question card is the display.
 2. `sideSummary` labels `run_review` and `run_architect`.
 3. `proposalLabel` labels `propose_instruction`.
-4. `delegateLabel` labels `run_group`, `remove_group`, `clear_repo_chat`, and `run_repo`.
+4. `delegateLabel` labels `run_group`, `remove_group`, `remove_worktree`, `clear_repo_chat`, and `run_repo`.
 5. A plan, a Task, or anything else uses `planSummary`, `taskFields`, or `toolDetail`.
 
-`delegateLabel` draws `run_group` as `api + web · feature/login`, `remove_group` as the group id, and `clear_repo_chat` and `run_repo` as the repo name. The prompt stays off the row. `ask_agent` still has no special label. The row is named from the call, and `toolDetail` looks for a command, a search, or a path. `ask_agent`'s arguments do not use those keys, so the detail is often empty. Add a branch next to `sideSummary` when a fixed line is needed, or add an argument key to `KEYS` in `tool-summary.ts` when the detail should be one of the arguments. `KEYS` prefers `command` and search fields over paths. The line is clipped at 160 characters, and a path under the chat's `cwd` is shown relative to it.
+`delegateLabel` draws `run_group` as `api + web · current checkouts` without `branch`, or `api + web · feature/login` with `branch`. `run_repo` with `branch` is `api · feature/x`. `remove_worktree` and `remove_group` are the id. `clear_repo_chat` and `run_repo` without `branch` are the repo name. The prompt stays off the row. `ask_agent` still has no special label. The row is named from the call, and `toolDetail` looks for a command, a search, or a path. `ask_agent`'s arguments do not use those keys, so the detail is often empty. Add a branch next to `sideSummary` when a fixed line is needed, or add an argument key to `KEYS` in `tool-summary.ts` when the detail should be one of the arguments. `KEYS` prefers `command` and search fields over paths. The line is clipped at 160 characters, and a path under the chat's `cwd` is shown relative to it.
 
 A name check for these tools lowercases the name, replaces `-` with `_`, and uses `includes`. A new tool whose name contains `run_review`, `ask_user_question`, or `propose_instruction` would take that tool's display. Pick a name that does not.
 
@@ -261,7 +274,7 @@ Tool lines are written to the chat file when the call finishes, with `offset` so
 
 Run errors that the SDK throws are scrubbed in `stream.ts` (the API key is replaced with `[redacted]`, then clipped at 400 characters). A string returned from `execute` is not scrubbed. Keep secrets, tokens, and the Cursor API key out of tool results, logs, and the prompt.
 
-`delegateTool` is the helper for a tool whose arguments are non-empty strings and whose work is one callback. `run_review`, `run_architect`, `run_repo`, `remove_group`, `clear_repo_chat`, and `ask_agent` use it. `run_group` is hand-written, because its `repos` argument is an array. `ask_user_question` and `propose_instruction` parse with Zod and do not use it.
+`delegateTool` is the helper for a tool whose arguments are non-empty strings and whose work is one callback. `run_review`, `run_architect`, `remove_worktree`, `remove_group`, `clear_repo_chat`, and `ask_agent` use it. `run_repo` and `run_group` are hand-written, because `run_repo` has an optional `branch` and `run_group` has an array `repos`. `ask_user_question` and `propose_instruction` parse with Zod and do not use it.
 
 ## Add a tool
 
@@ -337,7 +350,7 @@ A tool that should also be available to the reviewer or the architect has to be 
 - One pending question at a time, and one side agent at a time. A second call fails with an error result.
 - The side agent's transcript is temporary. The tool's return string is the part the chat keeps.
 - `run_repo` continues one repo's existing chat. `ask_agent` opens a new chat and leaves it open. A call chain is at most four chats, and it cannot loop back to an agent that is already waiting.
-- `run_group` makes a group and leaves it open. A remove tool (`remove_group`, `clear_repo_chat`) touches only what an agent tool made or reached. That ownership is saved across a restart. No tool deletes a branch.
+- `run_group` makes a group and leaves it open. A remove tool (`remove_worktree`, `remove_group`, `clear_repo_chat`) touches only what an agent tool made or reached. That ownership is saved across a restart. No tool deletes a branch.
 - `propose_instruction` emits `builder.draft`. The user saves. The tool does not write a file.
 - A `tools` allowlist on the chat agent includes `"mcp"`.
 
@@ -347,8 +360,8 @@ A tool that should also be available to the reviewer or the architect has to be 
 |--------|---------|
 | Any tool change | `npm run typecheck` |
 | A question schema or answer change | `npm run check:questions` (`scripts/phase3-questions-check.ts`) |
-| Who gets `run_repo`, `run_group`, `remove_group`, `clear_repo_chat`, and `ask_agent`, the chain limit, the clipped reply | `npm run check:agents` (`scripts/custom-agents-check.ts`) |
-| The group run, the remove, the clear, the restart, and the 8-repo limit | `npm run check:worktree` (`scripts/worktree-check.ts`) |
+| Who gets `run_repo`, `run_group`, `remove_worktree`, `remove_group`, `clear_repo_chat`, and `ask_agent`, the chain limit, the clipped reply | `npm run check:agents` (`scripts/custom-agents-check.ts`) |
+| The group run, the in-place run, `run_repo` with `branch`, `remove_worktree`, the remove, the clear, the restart, and the 8-repo limit | `npm run check:worktree` (`scripts/worktree-check.ts`) and `npm run check:agents` |
 | The builder map, the draft schema, the draft line | `npm run check:builder` (`scripts/instruction-builder-check.ts`) |
 | A tool row's text, including the argument lines | `npm run check:tools` (`scripts/tool-summary-check.ts`) |
 | The order of text, tool rows, and cards | `npm run check:segments` (`scripts/segments-check.ts`) |

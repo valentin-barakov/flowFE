@@ -16,6 +16,7 @@ import {
   skillLine,
   skillOptions,
   summaryTicket,
+  ticketBranch,
   unknownPlaceholders,
   type ImplementConfig,
 } from "../src/shared/implement.ts";
@@ -235,6 +236,16 @@ test("a very long ticket is clipped under the limit with a marker, and the templ
   assert.ok(text.length <= IMPLEMENT_PROMPT_MAX);
   assert.ok(text.includes("[truncated]"));
   assert.ok(text.endsWith("Work in @"));
+});
+
+test("the default config runs in the current checkout", () => {
+  assert.equal(defaultImplementConfig().runIn, "current");
+  assert.equal(ImplementConfigSchema.parse({ target: { kind: "repo", folder: null }, skill: null, template: "x" }).runIn, "current");
+});
+
+test("ticketBranch uses the key and a slug of the title", () => {
+  assert.equal(ticketBranch({ key: "ABC-123", title: "Export the report as CSV" }), "feature/abc-123-export-the-report-as-csv");
+  assert.equal(ticketBranch({ key: "ABC-123", title: "!!!" }), "feature/abc-123");
 });
 
 test("the config schema is strict and the template is capped", () => {

@@ -412,6 +412,23 @@ export function createSessionManager(options: {
     return { agentIds, depth };
   }
 
+  function watchWaitingAnswer(session: RepoSession, callerName: string, label: string): ReturnType<typeof setInterval> {
+    return setInterval(() => {
+      if (session.state().state !== "awaitingAnswer") return;
+      const tool = sessions.get(callerName)?.lastTool() ?? null;
+      if (tool === null) return;
+      options.emit({
+        type: "chat.tool",
+        repo: callerName,
+        runId: tool.runId,
+        toolCallId: tool.toolCallId,
+        name: tool.name,
+        status: "running",
+        summary: `waiting for your answer in ${label}`,
+      });
+    }, 500);
+  }
+
   /** The caller stopped or was disposed, so it is no longer waiting on anyone. */
   function releaseCaller(name: string): void {
     for (const [callee, caller] of calledBy) {
@@ -1341,26 +1358,12 @@ export function createSessionManager(options: {
         const session = sessions.get(made.name);
         if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
         const settled = session.whenSettled(started.runId);
-        const watch = setInterval(() => {
-          if (session.state().state !== "awaitingAnswer") return;
-          const caller = callerName === undefined ? undefined : sessions.get(callerName);
-          const tool = caller?.lastTool() ?? null;
-          if (callerName === undefined || tool === null) return;
-          options.emit({
-            type: "chat.tool",
-            repo: callerName,
-            runId: tool.runId,
-            toolCallId: tool.toolCallId,
-            name: tool.name,
-            status: "running",
-            summary: `waiting for your answer in ${labelOf(made.name)}`,
-          });
-        }, 500);
+        const watch = callerName === undefined ? undefined : watchWaitingAnswer(session, callerName, labelOf(made.name));
         let reply: string;
         try {
           reply = settledReply(await settled, "repo");
         } finally {
-          clearInterval(watch);
+          if (watch !== undefined) clearInterval(watch);
         }
         return `Worktree chat ${made.name} (${made.label}).\n\n${reply}`;
       } catch (error) {
@@ -1389,25 +1392,11 @@ export function createSessionManager(options: {
       const session = sessions.get(record.name);
       if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
       const settled = session.whenSettled(started.runId);
-      const watch = setInterval(() => {
-        if (session.state().state !== "awaitingAnswer") return;
-        const caller = callerName === undefined ? undefined : sessions.get(callerName);
-        const tool = caller?.lastTool() ?? null;
-        if (callerName === undefined || tool === null) return;
-        options.emit({
-          type: "chat.tool",
-          repo: callerName,
-          runId: tool.runId,
-          toolCallId: tool.toolCallId,
-          name: tool.name,
-          status: "running",
-          summary: `waiting for your answer in ${labelOf(record.name)}`,
-        });
-      }, 500);
+      const watch = callerName === undefined ? undefined : watchWaitingAnswer(session, callerName, labelOf(record.name));
       try {
         return settledReply(await settled, "repo");
       } finally {
-        clearInterval(watch);
+        if (watch !== undefined) clearInterval(watch);
       }
     } finally {
       if (callerName !== undefined && calledBy.get(record.name) === callerName) calledBy.delete(record.name);
@@ -1500,21 +1489,7 @@ export function createSessionManager(options: {
       if (session === undefined)
         throw new SessionError("not_ready", "That chat is gone", false);
       const settled = session.whenSettled(started.runId);
-      const watch = setInterval(() => {
-        if (session.state().state !== "awaitingAnswer") return;
-        const caller = sessions.get(callerName);
-        const tool = caller?.lastTool() ?? null;
-        if (tool === null) return;
-        options.emit({
-          type: "chat.tool",
-          repo: callerName,
-          runId: tool.runId,
-          toolCallId: tool.toolCallId,
-          name: tool.name,
-          status: "running",
-          summary: `waiting for your answer in ${labelOf(made.name)}`,
-        });
-      }, 500);
+      const watch = watchWaitingAnswer(session, callerName, labelOf(made.name));
       let reply: string;
       try {
         reply = settledReply(await settled, "repo");

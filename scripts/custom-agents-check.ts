@@ -1,6 +1,7 @@
 // Checks custom agents: contract, store, prompt, session manager, and sidebar state. No Electron and no SDK.
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/custom-agents-check.ts
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -704,10 +705,10 @@ test("run_repo and ask_agent are added only when their callback is given, and th
   assert.equal("ask_agent" in plain, false);
   assert.deepEqual(Object.keys(plain).sort(), ["ask_user_question", "run_architect", "run_review"]);
 
-  let seenRepo: { repo: string; prompt: string } | null = null;
+  let seenRepo: { repo: string; prompt: string; branch?: string } | null = null;
   const repoTools = customTools(ask, runSide, {
-    runRepo: async (repo, prompt) => {
-      seenRepo = { repo, prompt };
+    runRepo: async (repo, prompt, branch) => {
+      seenRepo = branch === undefined ? { repo, prompt } : { repo, prompt, branch };
       return "report";
     },
   });
@@ -716,6 +717,8 @@ test("run_repo and ask_agent are added only when their callback is given, and th
   assert.ok(repoTool !== undefined);
   assert.equal(await repoTool.execute({ repo: " api ", prompt: " look " }, {}), "report");
   assert.deepEqual(seenRepo, { repo: "api", prompt: "look" });
+  assert.equal(await repoTool.execute({ repo: "api", prompt: "look", branch: " feature/x " }, {}), "report");
+  assert.deepEqual(seenRepo, { repo: "api", prompt: "look", branch: "feature/x" });
   assert.equal(typeof (await repoTool.execute({ repo: "", prompt: "x" }, {})), "object");
 
   let seenAgent: { agent: string; prompt: string } | null = null;
@@ -762,7 +765,7 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
     "propose_instruction",
   ]);
 
-  let seen: { repos: string[]; branch: string; prompt: string } | null = null;
+  let seen: { repos: string[]; branch: string | null; prompt: string } | null = null;
   let removed: string | null = null;
   let cleared: string | null = null;
   const tools = customTools(ask, runSide, {
@@ -804,11 +807,21 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
     content: [
       {
         type: "text",
-        text: "Pass repos (the folder names), branch, and prompt.",
+        text: "Pass repos (the folder names) and prompt.",
       },
     ],
     isError: true,
   };
+  assert.equal(
+    await group.execute({ repos: ["api", "web"], prompt: " fix login " }, {}),
+    "Group chat wt_1a2b3c4d (api + web · feature/x).\n\nboth done",
+  );
+  assert.deepEqual(seen, { repos: ["api", "web"], branch: null, prompt: "fix login" });
+  assert.equal(
+    await group.execute({ repos: ["api", "web"], branch: " ", prompt: "y" }, {}),
+    "Group chat wt_1a2b3c4d (api + web · feature/x).\n\nboth done",
+  );
+  assert.deepEqual(seen, { repos: ["api", "web"], branch: null, prompt: "y" });
   assert.deepEqual(
     await group.execute({ repos: [], branch: "x", prompt: "y" }, {}),
     missing,
@@ -819,13 +832,6 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
   );
   assert.deepEqual(
     await group.execute({ repos: "api", branch: "x", prompt: "y" }, {}),
-    missing,
-  );
-  assert.deepEqual(
-    await group.execute(
-      { repos: ["api", "web"], branch: " ", prompt: "y" },
-      {},
-    ),
     missing,
   );
   assert.deepEqual(
@@ -868,6 +874,31 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
   assert.equal(await clear.execute({ repo: " api " }, {}), "cleared");
   assert.equal(cleared, "api");
   assert.equal(typeof (await clear.execute({ repo: "" }, {})), "object");
+});
+
+test("remove_worktree is absent without its callback, trims worktree, and refuses a user-made worktree", async () => {
+  const ask = () => Promise.resolve("");
+  const runSide = () => Promise.resolve("");
+  assert.equal("remove_worktree" in customTools(ask, runSide), false);
+  assert.equal("remove_worktree" in customTools(ask, runSide, { runRepo: async () => "" }), false);
+
+  let seen: string | null = null;
+  const tools = customTools(ask, runSide, {
+    removeWorktree: async (worktree) => {
+      seen = worktree;
+      if (worktree === "wt_00000000") throw new Error("run_repo did not make that worktree, so it is not removed.");
+      return "removed";
+    },
+  });
+  const remove = tools["remove_worktree"];
+  assert.ok(remove !== undefined);
+  assert.equal(await remove.execute({ worktree: " wt_1a2b3c4d " }, {}), "removed");
+  assert.equal(seen, "wt_1a2b3c4d");
+  assert.equal(typeof (await remove.execute({ worktree: " " }, {})), "object");
+  assert.deepEqual(await remove.execute({ worktree: "wt_00000000" }, {}), {
+    content: [{ type: "text", text: "run_repo did not make that worktree, so it is not removed." }],
+    isError: true,
+  });
 });
 
 function finishingAgents(reply: string): (ask: AskUser) => AgentService {
@@ -1137,7 +1168,7 @@ test("ask_agent refuses a call chain that is more than four chats deep", async (
   }
 });
 
-test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent, run_repo, run_group, remove_group and clear_repo_chat", async () => {
+test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent, run_repo, run_group, remove_worktree, remove_group and clear_repo_chat", async () => {
   const box = sandbox();
   const seen: Delegates[] = [];
   const { manager, customAgents } = askManager(
@@ -1158,10 +1189,16 @@ test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent, r
     assert.equal(repoChat.runRepo, undefined);
     assert.equal(typeof agentChat.runAgent, "function");
     assert.equal(typeof agentChat.runRepo, "function");
-    for (const key of ["runGroup", "removeGroup", "clearRepo"] as const) {
+    for (const key of ["runGroup", "removeWorktree", "removeGroup", "clearRepo"] as const) {
       assert.equal(repoChat[key], undefined);
       assert.equal(typeof agentChat[key], "function");
     }
+    const tools = customTools(
+      async () => "",
+      async () => "",
+      agentChat,
+    );
+    assert.equal("remove_worktree" in tools, true);
   } finally {
     await manager.shutdown();
     rmSync(box.root, { recursive: true, force: true });
@@ -1507,6 +1544,134 @@ test("run_group at seven busy chats is refused before a group is made", async ()
     for (const release of gates) release();
     await manager.shutdown();
     rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+function git(cwd: string, args: string[]): void {
+  execFileSync("git", args, { cwd, stdio: "pipe" });
+}
+
+function seedGit(base: string, name: string): { origin: string; repo: string } {
+  const origin = path.join(base, `${name}-origin.git`);
+  const repo = path.join(base, name);
+  execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "pipe" });
+  mkdirSync(repo);
+  git(repo, ["init", "-b", "main"]);
+  git(repo, ["config", "user.email", "agents-check@example.com"]);
+  git(repo, ["config", "user.name", "Agents Check"]);
+  git(repo, ["remote", "add", "origin", origin]);
+  writeFileSync(path.join(repo, "readme.txt"), "one\n");
+  git(repo, ["add", "readme.txt"]);
+  git(repo, ["commit", "-m", "init"]);
+  git(repo, ["push", "-u", "origin", "main"]);
+  return { origin, repo };
+}
+
+test("run_group without branch starts in place, run_repo with branch makes a worktree, and restart still allows remove_worktree", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "flowfe-agents-git-")));
+  const data = path.join(root, "data");
+  const ws = path.join(root, "ws");
+  mkdirSync(ws);
+  try {
+    seedGit(ws, "api");
+    seedGit(ws, "web");
+    const store = createSettingsStore({ userDataDir: data, secrets });
+    store.save({ folder: ws, model: "composer-2" });
+    store.setKey("test-key");
+    const worktrees = createWorktreeStore({ userDataDir: data });
+    const manager = createSessionManager({
+      store,
+      worktrees,
+      files: { seenDirty: () => 0, clearDirty: () => undefined },
+      emit: () => undefined,
+      listModels: async () => [],
+      createAgents: finishingAgents("done"),
+    });
+    const inPlace = await manager.runGroupChat("agc_1a2b3c4d", ["api", "web"], null, "change both");
+    const inPlaceRecord = worktrees.list().find((record) => record.inPlace === true);
+    assert.ok(inPlaceRecord !== undefined);
+    assert.match(inPlace, /^Multi-repo chat /);
+    assert.match(inPlace, /working in the current checkouts/);
+
+    const grouped = await manager.runGroupChat("agc_1a2b3c4d", ["api", "web"], "feature/group", "change both");
+    assert.match(grouped, /^Group chat /);
+
+    const repoRun = await manager.runRepoChat("api", "isolate", "agc_1a2b3c4d", "feature/repo");
+    const tree = worktrees.list().find((record) => record.members === undefined && record.branch === "feature/repo");
+    assert.ok(tree !== undefined);
+    assert.equal(tree.fromAgent, true);
+    assert.match(repoRun, new RegExp(`^Worktree chat ${tree.id} `));
+
+    const userMade = await manager.addWorktree("api", "feature/user", true, { base: "default" });
+    await assert.rejects(
+      () => manager.removeWorktreeChat(userMade.name),
+      (error: unknown) => error instanceof SessionError && error.code === "not_found",
+    );
+    await manager.shutdown();
+
+    const again = createSessionManager({
+      store,
+      worktrees: createWorktreeStore({ userDataDir: data }),
+      files: { seenDirty: () => 0, clearDirty: () => undefined },
+      emit: () => undefined,
+      listModels: async () => [],
+      createAgents: finishingAgents("done"),
+    });
+    const removed = await again.removeWorktreeChat(tree.id);
+    assert.match(removed, /feature\/repo/);
+    await again.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a worktree id resolves through manager.repoPath, and a file inside that checkout is accepted when the extra owner is passed", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "flowfe-agents-wt-file-")));
+  const data = path.join(root, "data");
+  const folder = path.join(root, "repo");
+  mkdirSync(folder);
+  try {
+    git(folder, ["init", "-b", "main"]);
+    git(folder, ["config", "user.email", "agents-check@example.com"]);
+    git(folder, ["config", "user.name", "Agents Check"]);
+    writeFileSync(path.join(folder, "readme.txt"), "one\n");
+    git(folder, ["add", "readme.txt"]);
+    git(folder, ["commit", "-m", "init"]);
+    git(folder, ["branch", "feature"]);
+    const store = createSettingsStore({ userDataDir: data, secrets });
+    store.save({ folder, model: "composer-2" });
+    store.setKey("test-key");
+    const manager = createSessionManager({
+      store,
+      worktrees: createWorktreeStore({ userDataDir: data }),
+      files: { seenDirty: () => 0, clearDirty: () => undefined },
+      emit: () => undefined,
+      listModels: async () => [],
+      createAgents: finishingAgents("done"),
+    });
+    const made = await manager.addWorktree(".", "feature", false);
+    const checkout = manager.repoPath(made.name);
+    writeFileSync(path.join(checkout, "note.ts"), "export {}\n");
+    writeFileSync(path.join(checkout, "NOTE.md"), "# Note\n");
+    const workspace = manager.workspace();
+    assert.equal(workspace.repos.some((entry) => entry.name === made.name), false);
+    assert.throws(() => locateWorkspaceMarkdown(workspace, checkout, { path: "NOTE.md" }));
+    const owners = { root: workspace.root, repos: [...workspace.repos, ...manager.chatCheckouts(made.name)] };
+    assert.deepEqual(locateWorkspaceMarkdown(owners, checkout, { path: "NOTE.md" }), {
+      repo: made.name,
+      relativePath: "NOTE.md",
+    });
+    const calls: string[][] = [];
+    await openCursorFile(owners, checkout, { path: "note.ts", line: 1 }, {
+      exists: () => true,
+      start: async (_bin, args) => {
+        calls.push(args);
+      },
+    });
+    assert.match(calls[0]?.join(" ") ?? "", /note\.ts:1:1$/);
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

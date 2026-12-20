@@ -1,5 +1,5 @@
 // userData/worktrees.json. The checkout directories live in userData/worktrees/<id>/.
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { writeAtomic } from "./atomic-write.js";
@@ -119,5 +119,17 @@ export function createWorktreeStore(options: { userDataDir: string }): WorktreeS
     write(read().filter((record) => record.id !== id));
   }
 
-  return { dir: () => directory, list, get, add, replace, remove };
+  function dir(): string {
+    try {
+      return realpathSync(directory);
+    } catch {
+      try {
+        return path.join(realpathSync(options.userDataDir), "worktrees");
+      } catch {
+        return path.resolve(directory);
+      }
+    }
+  }
+
+  return { dir, list, get, add, replace, remove };
 }

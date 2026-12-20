@@ -158,9 +158,9 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
   const [cleanupCandidates, setCleanupCandidates] = useState<CleanupCandidate[]>([]);
 
   async function openCleanup(): Promise<void> {
-    const scanned = await chat.scanWorktreeCleanup();
-    if (typeof scanned === "string") return;
-    setCleanupCandidates(scanned);
+    const candidates = await chat.scanCleanup();
+    if (candidates === null) return;
+    setCleanupCandidates(candidates);
     setCleanupOpen(true);
   }
 
@@ -386,7 +386,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             <WorktreeCleanupDialog
               candidates={cleanupCandidates}
               onClose={() => setCleanupOpen(false)}
-              onClean={(ids) => chat.cleanWorktrees(ids)}
+              onClean={(ids) => chat.cleanSelected(ids)}
             />
           ) : null}
         </div>

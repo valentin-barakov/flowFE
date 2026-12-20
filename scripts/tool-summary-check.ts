@@ -144,6 +144,9 @@ test("delegate tools show their arguments, not the prompt", () => {
     delegateLabel("run_repo", { repo: "api", prompt: "secret" }),
     "api",
   );
+  assert.equal(delegateLabel("run_group", { repos: ["api", "web"], prompt: "secret" }), "api + web · current checkouts");
+  assert.equal(delegateLabel("run_repo", { repo: "api", branch: "feature/x", prompt: "secret" }), "api · feature/x");
+  assert.equal(delegateLabel("remove_worktree", { worktree: "wt_1a2b3c4d" }), "wt_1a2b3c4d");
   assert.equal(
     delegateLabel("mcp", {
       toolName: "run_group",

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventSchema } from "../src/shared/ipc.ts";
 import type { ChatStateName, RepoListItem, Settings } from "../src/shared/ipc.ts";
-import { emptySlice, initialState, reducer, screenOf, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
+import { emptySlice, initialState, lockedRepoNames, reducer, screenOf, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 
 function repo(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return {
@@ -449,12 +449,31 @@ test("a group row stays pinned, pins no parent, and is flagged as a group", () =
   assert.equal(sidebarVisible(state), true);
 });
 
+test("an in-place row is flagged, and lockedRepoNames lists its members while it is busy", () => {
+  const group: RepoListItem = {
+    name: "wt_abcd1234",
+    label: "api + web",
+    worktree: true,
+    parent: null,
+    members: ["api", "web"],
+    inPlace: true,
+    state: "streaming",
+    pendingQuestion: false,
+    hasHistory: false,
+  };
+  const state = app([repo("api", false), repo("web", false), group], { kind: "repo", repo: "wt_abcd1234" }, {
+    wt_abcd1234: chat({ chatState: "streaming" }),
+  });
+  assert.equal(sidebarRows(state).find((row) => row.name === "wt_abcd1234")?.inPlace, true);
+  assert.deepEqual(lockedRepoNames(state).sort(), ["api", "web"]);
+});
+
 test("the group prompt closes when a repo it names leaves the list", () => {
   const open = reducer(initialState, {
     type: "open-group-prompt",
-    prompt: { repos: ["api", "web"], text: "fix it" },
+    prompt: { repos: ["api", "web"], text: "fix it", busyRepo: null },
   });
-  assert.deepEqual(open.groupPrompt, { repos: ["api", "web"], text: "fix it" });
+  assert.deepEqual(open.groupPrompt, { repos: ["api", "web"], text: "fix it", busyRepo: null });
   const kept = reducer(open, { type: "repos", repos: [repo("api", false), repo("web", false)] });
   assert.notEqual(kept.groupPrompt, null);
   const dropped = reducer(open, { type: "repos", repos: [repo("api", false)] });

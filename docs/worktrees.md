@@ -2,26 +2,28 @@
 
 This document explains how Mango creates, uses, and removes git worktrees. Read it before you change anything in `worktrees.ts`, `worktree-store.ts`, or the worktree parts of `session-manager.ts`.
 
-The decisions behind this design are D-23 (a single worktree) and D-30 (a group of worktrees) in [decisions.md](decisions.md). The commands are in [ipc-contract.md](ipc-contract.md).
+The decisions behind this design are D-23 (a single worktree), D-30 (a group of worktrees), and D-32 (in-place by default, a worktree when asked) in [decisions.md](decisions.md). The commands are in [ipc-contract.md](ipc-contract.md).
 
 ## What a worktree is here
 
 A git worktree is a second checkout of a repo in another folder. Both checkouts share one `.git` history, and each has its own branch and files. Mango uses worktrees so that a chat can work on a branch without touching the user's own checkout.
 
-Mango has two kinds. Both are a **worktree chat**: one left-menu row, one id, one chat file, one agent.
+New chat uses the current checkouts by default. A message that names two or more repos starts an **in-place** chat unless the user turns on **Run in new worktree**, or a named repo is busy or locked.
 
-| | Single worktree | Group worktree |
-|---|---|---|
-| Started from | **New worktree** button in the chat header | A New chat message that names two or more repos (`@api @web fix login`), or a custom agent's `run_group` call |
-| Repos | One | 2 to 8 (`GROUP_MIN_REPOS`, `GROUP_MAX_REPOS`) |
-| Branch | An existing local branch, or a new one cut from the main checkout's `HEAD` | One new branch, cut from each repo's freshly fetched default branch |
-| Needs network | No | Yes, one `git fetch` per repo, and an `origin` remote in each |
-| Folder | `userData/worktrees/<id>/` is the checkout | `userData/worktrees/<id>/` is a plain folder, with one checkout per repo inside it: `<id>/<repoName>/` |
-| Agent `cwd` | The checkout | The group folder (not a git repo) |
-| Row shape | `worktree: true`, `parent: "<repo>"` | `worktree: true`, `parent: null`, `members: [...]` |
-| Record | `worktrees.json` row without `members` | `worktrees.json` row with `members`. A group `run_group` made may also carry `fromAgent: true` |
+Mango has three kinds. Each is one left-menu row, one id, one chat file, one agent.
 
-Both kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` in `src/shared/ipc.ts`).
+| | Single worktree | Group worktree | In-place group |
+|---|---|---|---|
+| Started from | **New worktree** in the chat header (cuts from `HEAD`), or New chat / Implement / `run_repo` with a branch (cuts from the fetched default branch) | New chat with **Run in new worktree**, or `run_group` with `branch` | A New chat message that names two or more repos, or `run_group` without `branch` |
+| Repos | One | 2 to 8 (`GROUP_MIN_REPOS`, `GROUP_MAX_REPOS`) | 2 to 8 |
+| Branch | An existing local branch, or a new one cut from `HEAD` or from `origin/<default>` | One new branch, cut from each repo's freshly fetched default branch | Each repo stays on its current branch |
+| Needs network | Only when the cut is from the default branch and `origin` exists | Yes, one `git fetch` per repo, and an `origin` remote in each | No |
+| Folder | `userData/worktrees/<id>/` is the checkout | `userData/worktrees/<id>/` is a plain folder, with one checkout per repo inside it: `<id>/<repoName>/` | `userData/worktrees/<id>/` is an empty container. Members point at the real checkouts |
+| Agent `cwd` | The checkout | The group folder (not a git repo) | The empty container (not a git repo) |
+| Row shape | `worktree: true`, `parent: "<repo>"` | `worktree: true`, `parent: null`, `members: [...]` | `worktree: true`, `parent: null`, `members: [...]`, `inPlace: true` |
+| Record | `worktrees.json` row without `members`. A default-base cut may store `base`. A `run_repo` worktree may carry `fromAgent: true` | `worktrees.json` row with `members`. A group `run_group` made may also carry `fromAgent: true` | `worktrees.json` row with `members`, `inPlace: true`, and empty `branch` |
+
+All three kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` in `src/shared/ipc.ts`).
 
 ## Where things live
 
@@ -31,10 +33,10 @@ Both kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` in `sr
 | Records | `userData/worktrees.json` | `src/main/store/worktree-store.ts` |
 | Checkouts | `userData/worktrees/<id>/` | Created by git, removed by git |
 | Chat history | `userData/chats/<repoId>.json` | `settings-store`. `repoId` is a hash of the checkout's real path, so each worktree chat has its own file |
-| Orchestration | `src/main/chat/session-manager.ts` | `addWorktree`, `addWorktreeGroup`, `removeWorktree`, `removeGroup`, `resolve`, `repos` |
+| Orchestration | `src/main/chat/session-manager.ts` | `addWorktree`, `addWorktreeGroup`, `addInPlaceGroup`, `removeWorktree`, `removeGroup`, `removeInPlace`, `cleanupScan`, `cleanup`, `resolve`, `repos` |
 | Prompt lines for a group | `src/main/chat/prompt.ts` (`groupLines`) | Tells the agent the layout |
 | Extra folders for the agent | `src/main/chat/agent-service.ts` (`dirs`) | Passes `local.dirs` to the SDK |
-| Window code | `WorktreeDialog.tsx`, `GroupWorktreeDialog.tsx`, `NewChat.tsx`, `use-chat.ts`, `RepoSidebar.tsx` | The window never sees a path |
+| Window code | `WorktreeDialog.tsx`, `GroupWorktreeDialog.tsx`, `RunInWorktreeDialog.tsx`, `WorktreeCleanupDialog.tsx`, `NewChat.tsx`, `use-chat.ts`, `RepoSidebar.tsx` (**Clean up worktrees**) | The window never sees a path |
 
 `userData` is Electron's per-app data folder (on macOS, under `~/Library/Application Support/`).
 
@@ -60,6 +62,7 @@ These come from D-23 and D-30. Break one only with a new decision.
 - Git's own error text is never returned to the window, because a remote URL in it can hold a token. Messages are fixed sentences.
 - Quitting the app does not delete worktrees.
 - A worktree chat counts toward the 7-agent cap (`MAX_BUSY_REPOS`). A group counts once.
+- `deleteCheckout` refuses a path outside `worktrees.dir()`.
 
 ## Creating a single worktree
 
@@ -98,12 +101,15 @@ sequenceDiagram
 
 A new worktree has no `node_modules`. The agent can install there.
 
+A single worktree started from New chat, Implement, or `run_repo` with a branch passes `base: "default"`. `createFromDefaultOrHead` fetches `origin/<default>` and cuts the new branch there. With no `origin`, it falls back to `HEAD`, the same start as the header button. `reuse: true` reopens an existing idle worktree of that repo and branch. The header **New worktree** button still cuts from `HEAD`.
+
 ## Creating a group worktree
 
 The user types `@api @web fix the login` on New chat and presses Send. `parseMention` (`src/shared/mention.ts`) returns every known repo in order, and the text with every `@name` removed.
 
-- One repo: the message goes to that repo's chat, as before. No dialog.
-- Two or more: `sendHome` in `use-chat.ts` checks the limits (at most 8 repos, and the 7-agent cap), then opens `GroupWorktreeDialog`, which asks for one branch name.
+- One repo: the message goes to that repo's chat, as before. No dialog, unless that repo is busy, in which case the window offers a worktree.
+- Two or more, toggle off, every named repo free: `sendHome` starts an in-place chat on the current checkouts. No fetch.
+- Two or more with **Run in new worktree**, or a named repo busy or locked: `sendHome` checks the limits (at most 8 repos, and the 7-agent cap), then opens `GroupWorktreeDialog`, which asks for one branch name.
 
 ```mermaid
 flowchart TD
@@ -174,9 +180,26 @@ One record, one id for the whole group:
 
 - **Single worktree:** the agent's `cwd` is the checkout. Nothing else changes.
 - **Group:** the agent's `cwd` is the group folder, which is not a git repo. Each copy is passed as an extra workspace folder (`local.dirs`), so each repo's own `.cursor` rules and skills load. `groupLines` adds a prompt block that names each repo folder, the branch, and the base, and says to run git commands inside a repo folder.
+- **In-place group:** the agent's `cwd` is the empty container. `dirs` are the real checkouts. `groupLines` says the chat works in the current checkouts.
 - The open agent is reused only while `cwd` and `dirs` both match (`sameDirs`). The architect and reviewer side agents get the same folders.
 
-The `local.dirs` behavior with a working folder that is not a git repo is **not yet proven by a manual run**. The first manual check on the plan is open. If rules do not load, the fallback is to list each repo's rules and skills in `groupLines`.
+The `local.dirs` behavior with a working folder that is not a git repo is **not yet proven by a manual run**. That check is still open, now for both in-place and worktree group chats. If rules do not load, the fallback is to list each repo's rules and skills in `groupLines`.
+
+## In-place group
+
+`addInPlaceGroup` needs no origin and no fetch. It makes an empty container under `userData/worktrees/<id>/`, stores a group record whose member paths are the real checkouts, and sets `inPlace: true`. The agent `cwd` is the container. `dirs` are the real repo paths. `groupLines` tells the agent it is working in the current checkouts.
+
+`removeInPlace` closes the chat, deletes the empty container, and drops the record. It never calls `hasChanges` or `deleteCheckout`, and it never runs `git worktree remove`. The real files and branches stay. The confirm text is `Close this chat? Your repos are not changed.`
+
+A missing real member folder hides the in-place row, because that repo leaves the workspace scan.
+
+## The repo lock
+
+A send is refused when another repo chat or in-place chat is busy on the same real checkout. The error names the repo and the chat that holds it. Worktree chats claim nothing, so a worktree of `api` can run while the `api` repo chat is busy. A reservation covers the gap between the check and the send. `lockedRepoNames` lists the repos an in-place chat currently holds.
+
+## Cleanup
+
+**Clean up worktrees** scans for idle worktrees that are clean and have no commits ahead of their recorded `base`. The scan skips dirty copies, copies with new commits, busy chats, in-place records, and old HEAD cuts that stored no `base`. Cleanup removes a listed id through `removeWorktree`. A worktree that became busy or dirty is kept, with the reason. Nothing is deleted on a timer or when a run ends. Branches stay.
 
 ## How a worktree row is built and kept honest
 
@@ -187,6 +210,7 @@ The `local.dirs` behavior with a working folder that is not a git repo is **not 
 | The parent repo is not in the current workspace folder (matched by **name and path**) | The row is hidden and `resolve` returns `not_found`. Nothing is deleted from disk |
 | A single worktree's folder is gone | The record is dropped. `not_found` |
 | A group's folder or any member folder is gone | The whole record is dropped. The other copies stay on disk |
+| An in-place member's real folder is gone | The row is hidden. The other real checkouts stay |
 | Changing the workspace folder | Sessions are disposed. Records and checkouts stay. They show again when their parent repos are back in the workspace |
 
 A group is hidden when **any** member's parent is missing.
@@ -197,7 +221,8 @@ Other places that treat worktrees specially:
 - `sidebarRows` keeps a worktree row pinned. `SidebarRow.group` tells the sidebar to use the group confirm text.
 - A group chat hides **New worktree**. `flow:worktree.branches` and `flow:worktree.add` refuse a group id with `invalid_input`.
 - `run_repo` resolves names through the workspace list only, so a worktree id fails with `not_found`.
-- A custom agent can start a group with `run_group` and remove it with `remove_group`. Only a group whose record has `fromAgent: true` can be removed this way. That mark survives a restart. The remove is the same as the Remove button.
+- A custom agent can start a group with `run_group` and remove it with `remove_group`. Without `branch`, `run_group` starts an in-place chat. Only a group whose record has `fromAgent: true` can be removed this way. That mark survives a restart. The remove is the same as the Remove button.
+- `run_repo` with `branch` makes or reuses a single worktree. `remove_worktree` removes a single worktree `run_repo` made.
 - A workspace-level rules or skills write marks every repo and worktree dirty (`markWorkspaceDirty`), so the next message starts a new agent.
 - Reset chat clears messages and leaves the checkout.
 
@@ -212,7 +237,7 @@ The user presses Remove on the row and confirms. The command is `flow:worktree.r
 1. The parent repo must still be in the workspace.
 2. Refuses while the chat is busy (`conflict`).
 3. Disposes the live session.
-4. `git worktree remove <dest>`, without `--force`. Git refuses when the checkout has modified or untracked files. That is mapped to `conflict`: "This worktree has uncommitted changes."
+4. `deleteCheckout` refuses a path outside `worktrees.dir()`, then runs `git worktree remove <dest>` without `--force`. Git refuses when the checkout has modified or untracked files. That is mapped to `conflict`: "This worktree has uncommitted changes."
 5. Drops the record and writes an empty chat file.
 
 Note: step 3 happens before git can refuse in step 4. A refused remove of a dirty single worktree still stops the idle agent. The next message starts a new one. The group path does not do this.
@@ -289,8 +314,12 @@ Why check every copy first: removing one by one would leave a half-removed group
 - A group of one repo, a duplicate, or an unknown repo.
 - The group's `cwd` and `dirs` reaching the agent, `groupLines`, a missing member folder dropping the record, and a partial remove keeping one member.
 - `runGroupChat`, `removeGroupChat`, and `clearRepoChat`: the run, the result, `chat.opened` and `chat.removed`, a failed fetch that leaves nothing, a reused branch, a dirty copy, a group the user made, a restart that still allows remove and clear, and the 8-repo limit.
+- A default-base cut with a stale local default, `reuse`, and the no-origin fallback.
+- `deleteCheckout` refusing a path outside the worktrees folder.
+- In-place create with no origin, in-place `cwd`/`dirs`/`groupLines`, in-place Remove leaving the real files and branches, and a missing member hiding the row.
+- The lock cases, `commitsAhead`, and cleanup scan and cleanup.
 
-`npm run check:mentions` covers several mentions in one message. `npm run check:sidebar` covers the group row and the dialog state. The window flow (dialog, row, Remove) and the `local.dirs` check are manual.
+`npm run check:mentions` covers several mentions in one message. `npm run check:sidebar` covers the group row, the in-place row, `lockedRepoNames`, and the dialog state. The window flow (dialog, row, Remove) and the `local.dirs` check for both group modes are manual.
 
 ## Cleaning up by hand
 

@@ -28,7 +28,7 @@ todos:
     status: completed
   - id: tests-docs
     content: "Step 9: remaining tests and D-32 plus doc updates"
-    status: pending
+    status: completed
 isProject: false
 ---
 
@@ -266,7 +266,7 @@ cleanup(ids):
 - ✅ `commitsAhead`, cleanup scan and cleanup, cleanup dialog. COMPLETED in Step 7
 - ✅ `chatRoot` for worktree ids, and file lookup that accepts a worktree checkout as the owner. COMPLETED in Step 8
 - ✅ Waiting-for-answer text on a tool-started chat. COMPLETED in Step 8
-- ❌ D-32 and the doc updates in Step 9.
+- ✅ D-32 and the doc updates in Step 9. COMPLETED in Step 9
 
 ## Implementation Steps
 
@@ -1539,7 +1539,7 @@ Keep `clear_repo_chat` as the repo name only. Match `remove_worktree` before `ru
 
 ### ✅ Step 7: Safe cleanup sweep
 
-Landed: `commitsAhead`, `flow:worktree.cleanupScan` / `cleanup`, scan that skips in-place and HEAD cuts with no `base`, cleanup through `removeWorktree`, **Clean up worktrees** under New chat, and `WorktreeCleanupDialog` with empty chats checked. After cleanup, repos refresh and an open removed chat follows the Remove leave rule.
+Landed: `commitsAhead`, `flow:worktree.cleanupScan` / `cleanup`, scan that skips in-place and HEAD cuts with no `base`, cleanup through `removeWorktree`, **Clean up worktrees** under New chat, and `WorktreeCleanupDialog` with empty chats checked. `AppScreen` holds `cleanupOpen` and calls `chat.scanCleanup` / `chat.cleanSelected`. Those helpers live in `use-chat.ts`, read `stateRef.current`, fetch the repo list once, and reuse the leave-after-remove path. A failed scan shows a banner on a repo chat or a home notice on New chat.
 
 **Files:** `src/main/git/worktrees.ts`, `src/main/chat/session-manager.ts`, `src/shared/ipc.ts`, `src/main/ipc.ts`, `src/renderer/sidebar/RepoSidebar.tsx`, `src/renderer/chat/WorktreeCleanupDialog.tsx` (new), `src/renderer/app/AppScreen.tsx`, `src/renderer/app/use-chat.ts`
 
@@ -1732,13 +1732,13 @@ export function WorktreeCleanupDialog({ candidates, onClose, onClean }: Worktree
 }
 ```
 
-Add a **Clean up worktrees** button in `RepoSidebar` above the foot, or under New chat. `AppScreen` holds `cleanupOpen` in local React state, calls `flow:worktree.cleanupScan` when opening, and `flow:worktree.cleanup` on confirm. After a successful cleanup, `session.refreshRepos()`. If the open chat was removed, follow the same leave rule as Remove.
+Add a **Clean up worktrees** button in `RepoSidebar` above the foot, or under New chat. `AppScreen` holds `cleanupOpen` in local React state and calls `chat.scanCleanup` when opening and `chat.cleanSelected` on confirm. Those helpers invoke the cleanup commands, refresh the repo list once, and leave the open chat through the same path as Remove.
 
 **Depends on:** Step 1, Step 2
 
 ### ✅ Step 8: Related fixes
 
-Landed: `chatRoot` resolves worktree ids through `manager.repoPath`, `chatCheckouts` adds the worktree checkout as an extra file owner, `lastTool` on the session, and a 500ms watch that sets the parent tool row to `waiting for your answer in <label>` while a tool-started chat is `awaitingAnswer`. `locateWorkspaceMarkdown` and `locateWorkspaceFile` already look up owners in the `repos` list the caller passed, so those bodies were unchanged. Dialog copy from Step 4 was already present.
+Landed: `chatRoot` resolves worktree ids through `manager.repoPath`, `chatCheckouts` adds the worktree checkout as an extra file owner, `lastTool` on the session, and a 500ms watch that sets the parent tool row to `waiting for your answer in <label>` while a tool-started chat is `awaitingAnswer`. `runGroupChat` always has `callerName`, so that watch does not check for `undefined`. `locateWorkspaceMarkdown` and `locateWorkspaceFile` already look up owners in the `repos` list the caller passed, so those bodies were unchanged. Dialog copy from Step 4 was already present.
 
 **Files:** `src/main/ipc.ts`, `src/main/markdown/read-repo-markdown.ts`, `src/main/cursor/cursor-open.ts`, `src/main/chat/session-manager.ts`, `src/main/chat/chat-session.ts`, `src/renderer/chat/GroupWorktreeDialog.tsx`, `src/renderer/chat/RunInWorktreeDialog.tsx`
 
@@ -1867,7 +1867,9 @@ Use the in-place or worktree label for `madeOrRepo`. Clear the interval in `fina
 
 **Depends on:** Step 6 for the tool-started chats; Step 4 for dialog copy
 
-### Step 9: Tests and documentation
+### ✅ Step 9: Tests and documentation
+
+Landed: the Step 9 cases in `worktree-check`, `implement-check`, `custom-agents-check`, `tool-summary-check`, and `sidebar-check`, plus D-32 and the named doc updates. The worktree file lookup test lives in `custom-agents-check.ts`, which the step allowed. The in-place Remove test asserts the real files, branches, and `git worktree list` stay unchanged, because `session-manager` does not take a `GitRunner`. A missing in-place member hides the row; `repos()` does not drop that record after the extra drop was reverted. `worktrees.dir()` returns the real worktrees root, and `insideDir` stays a lexical `path.resolve` check.
 
 **Files:** `scripts/worktree-check.ts`, `scripts/implement-check.ts`, `scripts/custom-agents-check.ts`, `scripts/tool-summary-check.ts`, `scripts/sidebar-check.ts`, `scripts/cursor-open-check.ts`, plus the docs in the Documentation Update section.
 
@@ -1892,7 +1894,7 @@ test("deleteCheckout refuses a path outside the worktrees folder", async () => {
   );
 });
 
-test("an in-place group needs no origin, uses the real checkouts as dirs, and Remove never calls git worktree remove", async () => {
+test("an in-place group needs no origin, uses the real checkouts as dirs, and Remove leaves the real files, branches and worktree list unchanged", async () => {
   // two repos with no origin
   // addInPlaceGroup(["api", "web"])
   // send, assert cwd is the container and dirs are the real paths
@@ -1986,7 +1988,7 @@ test("an in-place row is flagged, and lockedRepoNames lists its members while it
 - Second Implement click on the same ticket: `reuse: true` reopens the same worktree. Step 5.
 - In-place Remove while busy: `conflict`. Step 2.
 - In-place Remove never calls `hasChanges` or `deleteCheckout`. Step 2.
-- Missing real member folder: `repos()` drops the in-place record, same as a group. Step 2.
+- Missing real member folder: the in-place row is hidden, because `groupParents` fails first. Step 2.
 - Double Send race: reservation refuses the second. Step 3.
 - Worktree chat of `api` while the `api` repo chat runs: allowed. Step 3.
 - `run_group` without `branch` while a member is locked: error, nothing created. Step 6.
@@ -2003,13 +2005,13 @@ test("an in-place row is flagged, and lockedRepoNames lists its members while it
 
 ## Testing Checklist
 
-- [ ] `npm run typecheck`
-- [ ] `npm run check:worktree` — default-base cut with a stale local default, `reuse`, no-origin fallback, `deleteCheckout` path guard, in-place create with no origin, in-place `cwd`/`dirs`/`groupLines`, in-place Remove with a fake `GitRunner` that records no `worktree remove`, missing member drops the record, lock cases, `commitsAhead`, scan and cleanup
-- [ ] `npm run check:agents` — `run_group` with and without `branch`, `run_repo` with `branch`, `remove_worktree` ownership, restart, tool map
-- [ ] `npm run check:implement` — `runIn` default, old config without `runIn`, `ticketBranch`
-- [ ] `npm run check:tools` — `run_group` without branch, `run_repo` with branch, `remove_worktree`
-- [ ] `npm run check:sidebar` — in-place row, `lockedRepoNames`
-- [ ] `npm run check:cursor` and `npm run check:markdown` — worktree id file lookup
+- [x] `npm run typecheck` — passed
+- [x] `npm run check:worktree` — passed. `worktrees.dir()` returns a real root, `insideDir` stays lexical, and the five older remove tests pass on this Mac.
+- [x] `npm run check:agents` — passed: `run_group` with and without `branch`, `run_repo` with `branch`, `remove_worktree` ownership, restart, tool map, worktree file lookup
+- [x] `npm run check:implement` — passed: `runIn` default, old config without `runIn`, `ticketBranch`
+- [x] `npm run check:tools` — passed: `run_group` without branch, `run_repo` with branch, `remove_worktree`
+- [x] `npm run check:sidebar` — passed: in-place row, `lockedRepoNames`
+- [x] `npm run check:cursor` and `npm run check:markdown` — passed. Worktree id file lookup is in `check:agents`.
 - [ ] Manual: New chat one free repo, toggle off, still sends in place
 - [ ] Manual: New chat one busy repo offers a worktree; Cancel keeps the draft
 - [ ] Manual: `@api @web` with both free opens an in-place chat and the agent can edit both real checkouts
@@ -2022,19 +2024,19 @@ test("an in-place row is flagged, and lockedRepoNames lists its members while it
 
 ## Files to Modify
 
-- `src/main/git/worktrees.ts` — ✅ Step 1, 7
-- `src/main/store/worktree-store.ts` — ✅ Steps 1, 2
+- `src/main/git/worktrees.ts` — ✅ Step 1, 7; review follow-up restored lexical `insideDir`
+- `src/main/store/worktree-store.ts` — ✅ Steps 1, 2; review follow-up returns a real `dir()`
 - `src/shared/ipc.ts` — ✅ Steps 1, 2, 3, 7
-- `src/main/chat/session-manager.ts` — ✅ Steps 1, 2, 3, 6, 7, 8
+- `src/main/chat/session-manager.ts` — ✅ Steps 1, 2, 3, 6, 7, 8; review follow-up shares the waiting watch
 - `src/main/ipc.ts` — ✅ Steps 1, 2, 7, 8
 - `src/main/chat/prompt.ts` — ✅ Step 2
 - `src/renderer/state.ts` — ✅ Steps 2, 3, 4, 5
 - `src/renderer/sidebar/RepoSidebar.tsx` — ✅ Step 2, 7
-- `src/renderer/app/use-chat.ts` — ✅ Steps 3, 4, 5, 7
+- `src/renderer/app/use-chat.ts` — ✅ Steps 3, 4, 5, 7; review follow-up owns cleanup scan and clean
 - `src/renderer/chat/NewChat.tsx` — ✅ Step 4
 - `src/renderer/chat/GroupWorktreeDialog.tsx` — ✅ Step 4, 8
 - `src/renderer/chat/RunInWorktreeDialog.tsx` — ✅ Step 4 (new), 8
-- `src/renderer/app/AppScreen.tsx` — ✅ Step 4, 7
+- `src/renderer/app/AppScreen.tsx` — ✅ Step 4, 7; review follow-up calls cleanup helpers
 - `src/shared/implement.ts` — ✅ Steps 4, 5
 - `src/renderer/implement/ImplementSettings.tsx` — ✅ Step 5
 - `src/main/chat/custom-tools.ts` — ✅ Step 6
@@ -2044,21 +2046,21 @@ test("an in-place row is flagged, and lockedRepoNames lists its members while it
 - `src/main/markdown/read-repo-markdown.ts` — ✅ Step 8
 - `src/main/cursor/cursor-open.ts` — ✅ Step 8
 - `src/main/chat/chat-session.ts` — ✅ Step 8
-- `scripts/worktree-check.ts` — Step 9
-- `scripts/implement-check.ts` — Step 9
-- `scripts/custom-agents-check.ts` — Step 9
-- `scripts/tool-summary-check.ts` — Step 9
-- `scripts/sidebar-check.ts` — Step 9
-- `scripts/cursor-open-check.ts` — Step 9
-- `docs/decisions.md` — Step 9
-- `docs/worktrees.md` — Step 9
-- `docs/ipc-contract.md` — Step 9
-- `docs/custom-tools.md` — Step 9
-- `docs/session-and-questions.md` — Step 9
-- `docs/architecture.md` — Step 9
-- `docs/ai-service.md` — Step 9
-- `docs/README.md` — Step 9
-- `README.md` — Step 9
+- `scripts/worktree-check.ts` — ✅ Step 9; review follow-up shares gated sends, adds path tests, and covers the double-Send race
+- `scripts/implement-check.ts` — ✅ Step 9
+- `scripts/custom-agents-check.ts` — ✅ Step 9
+- `scripts/tool-summary-check.ts` — ✅ Step 9
+- `scripts/sidebar-check.ts` — ✅ Step 9
+- `scripts/cursor-open-check.ts` — Step 9 (unchanged; the lookup test is in `custom-agents-check.ts`)
+- `docs/decisions.md` — ✅ Step 9
+- `docs/worktrees.md` — ✅ Step 9; review follow-up corrects `lockedRepoNames` and the window-code row
+- `docs/ipc-contract.md` — ✅ Step 9; review follow-up adds `runIn` and `remove_worktree` on `chat.removed`
+- `docs/custom-tools.md` — ✅ Step 9
+- `docs/session-and-questions.md` — ✅ Step 9
+- `docs/architecture.md` — ✅ Step 9
+- `docs/ai-service.md` — ✅ Step 9
+- `docs/README.md` — ✅ Step 9
+- `README.md` — ✅ Step 9
 
 ## Implementation Order
 
@@ -2076,7 +2078,9 @@ Steps 5 and 7 can start after Step 4 and Step 2 respectively, but keep the order
 
 ## Documentation Update
 
-### Step 9: Update documentation
+### ✅ Step 9: Update documentation
+
+Landed: D-32, the named doc edits, and the README status sentences for in-place New chat, Implement **Run in**, and `remove_worktree`.
 
 This change adds in-place multi-repo chats, a repo lock, opt-in worktrees, new IPC commands, new tools, and D-32. The docs below are wrong until they are updated.
 
@@ -2084,15 +2088,15 @@ This change adds in-place multi-repo chats, a repo lock, opt-in worktrees, new I
 
 | Document | What changes |
 |----------|----------------|
-| `docs/decisions.md` | Add D-32. Point D-5, D-23, D-30, and D-31 at it |
-| `docs/worktrees.md` | In-place mode, lock, default-base single cut, cleanup, `deleteCheckout` guard |
-| `docs/ipc-contract.md` | `add` options, `addInPlace`, `cleanupScan`, `cleanup`, `inPlace` on the row, `chatRoot` |
-| `docs/custom-tools.md` | Optional `branch`, `remove_worktree`, in-place `run_group` |
-| `docs/session-and-questions.md` | New chat default, lock, in-place Remove |
-| `docs/architecture.md` | Worktree record row, Implement `runIn` |
-| `docs/ai-service.md` | `run_group` / `run_repo` branch, `remove_worktree` |
-| `docs/README.md` | Status sentence for New chat and worktrees |
-| `README.md` | New chat, Implement Run in, agent tools |
+| `docs/decisions.md` | ✅ Add D-32. Point D-5, D-23, D-30, and D-31 at it |
+| `docs/worktrees.md` | ✅ In-place mode, lock, default-base single cut, cleanup, `deleteCheckout` guard |
+| `docs/ipc-contract.md` | ✅ `add` options, `addInPlace`, `cleanupScan`, `cleanup`, `inPlace` on the row, `chatRoot` |
+| `docs/custom-tools.md` | ✅ Optional `branch`, `remove_worktree`, in-place `run_group` |
+| `docs/session-and-questions.md` | ✅ New chat default, lock, in-place Remove |
+| `docs/architecture.md` | ✅ Worktree record row, Implement `runIn` |
+| `docs/ai-service.md` | ✅ `run_group` / `run_repo` branch, `remove_worktree` |
+| `docs/README.md` | ✅ Status sentence for New chat and worktrees |
+| `README.md` | ✅ New chat, Implement Run in, agent tools |
 
 **Edits**
 
@@ -2134,3 +2138,20 @@ Add under D-5, D-23, D-30, and D-31: `**See also:** D-32.`
 `docs/ai-service.md` and `docs/README.md` and `README.md` — replace "names several repos and opens a group of worktrees" with the in-place default and the worktree toggle. Mention Implement **Run in** and `remove_worktree`.
 
 **Not affected as a new document:** no new file under `docs/`. `docs/dependency-graph.md` and `docs/project-graph.md` stay unless a new import edge appears; `session-manager.ts` already imports `worktrees.ts` and `worktree-store.ts`.
+
+## Review fixes
+
+Marked changes from the last review pass:
+
+- Concern 1: cleanup scan and clean live in `use-chat.ts` (`scanCleanup`, `cleanSelected`) and use `stateRef.current`. `AppScreen` calls those helpers. Leave-after-remove is shared with Remove, and the repo list is fetched once.
+- Concern 2: `makeManager` takes optional `createAgents`. `holdSends` holds and releases gated sends for the lock and cleanup tests.
+- Concern 3: `worktree-store.dir()` returns the real worktrees root. `insideDir` uses `path.resolve` only. Direct tests cover a symlinked root, a symlink escape, and a missing dest.
+- Concern 4: `docs/ipc-contract.md` implement get/save rows include `runIn`.
+- Concern 5: `chat.removed` names `remove_worktree` and its worktree id.
+- Nit 1: `lockedRepoNames` lists repos an in-place chat holds.
+- Nit 2: window code lists `RunInWorktreeDialog.tsx`, `WorktreeCleanupDialog.tsx`, and **Clean up worktrees**.
+- Nit 3: the in-place Remove test title matches the files, branches, and worktree list checks.
+- Nit 4: `runGroupChat` drops the dead `callerName === undefined` checks. The waiting watch is one local helper.
+- Nit 5: a missing real member folder hides the in-place row.
+- Nit 6: a failed cleanup scan shows a banner or a home notice.
+- Nit 7: the lock test fires two sends without awaiting between them and asserts the second is refused.
