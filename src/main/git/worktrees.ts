@@ -1,5 +1,6 @@
 // git worktree list, add, and remove. spawn with an argument list, never a shell.
 import { spawn } from "node:child_process";
+import path from "node:path";
 
 const GIT_TIMEOUT_MS = 30_000;
 const FETCH_TIMEOUT_MS = 120_000;
@@ -127,7 +128,15 @@ export async function createCheckout(input: {
   if (added.code !== 0) throw addFailure(added.stderr);
 }
 
-export async function deleteCheckout(repoPath: string, dest: string, run: GitRunner = spawnGit): Promise<void> {
+export async function deleteCheckout(
+  repoPath: string,
+  dest: string,
+  run: GitRunner = spawnGit,
+  allowedRoot?: string,
+): Promise<void> {
+  if (allowedRoot !== undefined && !insideDir(allowedRoot, dest)) {
+    throw new WorktreeError("invalid_input", "That path is not a Mango worktree.");
+  }
   const removed = await run(["worktree", "remove", dest], repoPath);
   if (removed.code === 0) return;
   const text = `${removed.stderr}\n${removed.stdout}`;
@@ -135,6 +144,11 @@ export async function deleteCheckout(repoPath: string, dest: string, run: GitRun
     throw new WorktreeError("conflict", "This worktree has uncommitted changes. Commit or discard them, then remove it.");
   }
   throw new WorktreeError("io_error", "The worktree could not be removed.");
+}
+
+function insideDir(root: string, dest: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(dest));
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 /** The branch `origin/HEAD` points at, else `main`, else `master`. Reads local refs only. */
@@ -199,6 +213,33 @@ export async function createFromDefault(input: {
   throw addFailure(added.stderr, "That branch already exists.");
 }
 
+/** True when the repo has an origin remote. */
+export async function hasOrigin(repoPath: string, run: GitRunner = spawnGit): Promise<boolean> {
+  const origin = await run(["remote", "get-url", "origin"], repoPath);
+  return origin.code === 0;
+}
+
+/**
+ * Cut a new branch from the fetched default branch.
+ * No origin: fall back to HEAD, the same start as the header button.
+ * Returns the base branch name when the cut came from origin, otherwise null.
+ */
+export async function createFromDefaultOrHead(input: {
+  repoPath: string;
+  branch: string;
+  dest: string;
+  run?: GitRunner;
+}): Promise<string | null> {
+  const run = input.run ?? spawnGit;
+  if (!(await hasOrigin(input.repoPath, run))) {
+    await createCheckout({ repoPath: input.repoPath, branch: input.branch, create: true, dest: input.dest, run });
+    return null;
+  }
+  const { base } = await preflightFromDefault({ repoPath: input.repoPath, branch: input.branch, run });
+  await createFromDefault({ repoPath: input.repoPath, branch: input.branch, base, dest: input.dest, run });
+  return base;
+}
+
 /** Used only to roll back a branch this flow just created. */
 export async function deleteBranch(repoPath: string, branch: string, run: GitRunner = spawnGit): Promise<void> {
   const removed = await run(["branch", "-D", branch], repoPath);
@@ -210,6 +251,15 @@ export async function hasChanges(dest: string, run: GitRunner = spawnGit): Promi
   const status = await run(["status", "--porcelain"], dest);
   if (status.code !== 0) throw new WorktreeError("io_error", "The worktree status could not be read.");
   return status.stdout.trim() !== "";
+}
+
+/** How many commits dest has that baseRef does not. */
+export async function commitsAhead(dest: string, baseRef: string, run: GitRunner = spawnGit): Promise<number> {
+  const counted = await run(["rev-list", "--count", `${baseRef}..HEAD`], dest);
+  if (counted.code !== 0) throw new WorktreeError("io_error", "The worktree history could not be read.");
+  const value = Number(counted.stdout.trim());
+  if (!Number.isInteger(value) || value < 0) throw new WorktreeError("io_error", "The worktree history could not be read.");
+  return value;
 }
 
 async function assertGitRepo(repoPath: string, run: GitRunner): Promise<void> {

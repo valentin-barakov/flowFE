@@ -76,6 +76,11 @@ export function busyRepoMessage(repoName: string): string {
   return repoName === "." ? "A message is already running" : `${repoName} already has a running agent. Open it or stop it first.`;
 }
 
+export function inUseMessage(repoName: string, holder: string): string {
+  const repo = repoName === "." ? "This repo" : repoName;
+  return `${repo} is in use by ${holder}. Wait for it to finish or stop it.`;
+}
+
 /** A direct child directory name, or "." when the workspace folder is the only repo. */
 export const RepoNameSchema = z
   .string()
@@ -119,6 +124,8 @@ export const RepoListItemSchema = z.object({
   parent: z.string().min(1).max(255).nullable(),
   /** Present only on a group chat: the repos it covers, in the order they were mentioned. */
   members: z.array(RepoNameSchema).min(1).max(GROUP_MAX_REPOS).optional(),
+  /** True for an in-place multi-repo chat. Absent means false. */
+  inPlace: z.literal(true).optional(),
   /** True for a chat of a custom agent. Absent means false. */
   agent: z.boolean().optional(),
   /** The model saved on the chat's custom agent. Absent for other chats, and when the agent uses the app model. */
@@ -451,7 +458,17 @@ export const COMMANDS = {
     output: BranchListSchema,
   },
   "flow:worktree.add": {
-    input: z.object({ repo: RepoNameSchema, branch: BranchNameSchema, create: z.boolean() }).strict(),
+    input: z
+      .object({
+        repo: RepoNameSchema,
+        branch: BranchNameSchema,
+        create: z.boolean(),
+        /** Omitted or "head": cut from the main checkout's HEAD. "default": fetch origin and cut from the default branch. */
+        base: z.enum(["head", "default"]).optional(),
+        /** When true, return an existing single worktree for this repo and branch instead of failing with conflict. */
+        reuse: z.boolean().optional(),
+      })
+      .strict(),
     output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
   },
   "flow:worktree.addGroup": {
@@ -467,9 +484,40 @@ export const COMMANDS = {
       .strict(),
     output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
   },
+  "flow:worktree.addInPlace": {
+    input: z
+      .object({
+        repos: z
+          .array(RepoNameSchema)
+          .min(GROUP_MIN_REPOS)
+          .max(GROUP_MAX_REPOS)
+          .refine((names) => new Set(names).size === names.length && !names.includes("."), "Pick each repo once"),
+      })
+      .strict(),
+    output: z.object({ name: RepoNameSchema, label: z.string().min(1).max(300) }),
+  },
   "flow:worktree.remove": {
     input: z.object({ repo: RepoNameSchema }).strict(),
     output: None,
+  },
+  "flow:worktree.cleanupScan": {
+    input: None,
+    output: z.object({
+      candidates: z.array(
+        z.object({
+          id: RepoNameSchema,
+          label: z.string().min(1).max(300),
+          hasHistory: z.boolean(),
+        }),
+      ),
+    }),
+  },
+  "flow:worktree.cleanup": {
+    input: z.object({ ids: z.array(RepoNameSchema).max(50) }).strict(),
+    output: z.object({
+      removed: z.array(RepoNameSchema),
+      kept: z.array(z.object({ id: RepoNameSchema, reason: z.string().min(1).max(300) })),
+    }),
   },
   "flow:chat.send": {
     input: z.object({ repo: RepoNameSchema, text: z.string().trim().min(1).max(DELEGATE_PROMPT_MAX) }).strict(),

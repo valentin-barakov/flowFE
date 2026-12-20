@@ -2,13 +2,15 @@ import { useState } from "react";
 
 type GroupWorktreeDialogProps = {
   repos: readonly string[];
+  busyRepo: string | null;
+  initialBranch?: string;
   onClose: () => void;
   /** Resolves to an error text, or null when the group was created. */
   onCreate: (branch: string) => Promise<string | null>;
 };
 
-export function GroupWorktreeDialog({ repos, onClose, onCreate }: GroupWorktreeDialogProps) {
-  const [name, setName] = useState("");
+export function GroupWorktreeDialog({ repos, busyRepo, initialBranch, onClose, onCreate }: GroupWorktreeDialogProps) {
+  const [name, setName] = useState(initialBranch ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -42,7 +44,8 @@ export function GroupWorktreeDialog({ repos, onClose, onCreate }: GroupWorktreeD
             <li key={repo}>{repo}</li>
           ))}
         </ul>
-        <p>Each repo gets this branch from its updated default branch. Your own checkouts are not touched.</p>
+        {busyRepo ? <p>{busyRepo} is busy. Run in a new worktree group?</p> : null}
+        <p>{"Cut from origin/<default> in each repo, not from your current branch. Each new checkout has no node_modules. The agent can install there."}</p>
         {error ? <p className="notice">{error}</p> : null}
         <label className="sr" htmlFor="group-branch">
           New branch name

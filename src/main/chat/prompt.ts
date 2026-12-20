@@ -50,11 +50,19 @@ export type GroupLayout = {
   /** The chat's working directory. It holds one folder per repo and is not a git repo. */
   folder: string;
   branch: string;
+  inPlace?: true;
   members: { name: string; dir: string; base: string }[];
 };
 
 /** For a group chat: where each repo is, which branch it is on, and where git works. */
 export function groupLines(group: GroupLayout): string[] {
+  if (group.inPlace === true) {
+    return [
+      `This chat works in ${group.members.length} repos at once, in their current checkouts. Work on each repo's current branch. If a repo is on its default branch (main or master), create a feature branch before editing. Run git status first and never discard or overwrite changes you did not make. The working directory ${group.folder} is not a git repo, so run git commands inside a repo folder.`,
+      ...group.members.map((member) => `- ${member.name}: ${member.dir}`),
+      "",
+    ];
+  }
   return [
     `This chat works in ${group.members.length} repos at once. Each is a separate git worktree on the new branch "${group.branch}". The working directory ${group.folder} is not a git repo, so run git commands inside a repo folder. Each repo has its own history and its own commits.`,
     ...group.members.map((member) => `- ${member.name}: ${member.dir} (cut from origin/${member.base})`),

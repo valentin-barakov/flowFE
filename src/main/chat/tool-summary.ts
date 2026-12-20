@@ -72,7 +72,7 @@ function toolNames(
   );
 }
 
-/** The detail line for run_group, remove_group, clear_repo_chat, and run_repo. Any other call gives null. */
+/** The detail line for run_group, remove_worktree, run_repo, remove_group, and clear_repo_chat. Any other call gives null. */
 export function delegateLabel(toolName: string, args: unknown): string | null {
   const record = flatten(asRecord(args));
   if (record === null) return null;
@@ -81,15 +81,25 @@ export function delegateLabel(toolName: string, args: unknown): string | null {
   if (hit("run_group")) {
     const repos = stringList(record.repos);
     const branch = textAt(record, ["branch"]);
-    if (repos.length === 0 && branch === "") return null;
-    const line = [repos.join(" + "), branch].filter((part) => part !== "").join(" · ");
+    if (repos.length === 0) return null;
+    const line = `${repos.join(" + ")} · ${branch === "" ? "current checkouts" : branch}`;
     return clip(line, MAX_DETAIL);
+  }
+  if (hit("remove_worktree")) {
+    const worktree = textAt(record, ["worktree"]);
+    return worktree === "" ? null : clip(worktree, MAX_DETAIL);
+  }
+  if (hit("run_repo")) {
+    const repo = textAt(record, ["repo"]);
+    const branch = textAt(record, ["branch"]);
+    if (repo === "") return null;
+    return clip(branch === "" ? repo : `${repo} · ${branch}`, MAX_DETAIL);
   }
   if (hit("remove_group")) {
     const group = textAt(record, ["group"]);
     return group === "" ? null : clip(group, MAX_DETAIL);
   }
-  if (hit("clear_repo_chat") || hit("run_repo")) {
+  if (hit("clear_repo_chat")) {
     const repo = textAt(record, ["repo"]);
     return repo === "" ? null : clip(repo, MAX_DETAIL);
   }

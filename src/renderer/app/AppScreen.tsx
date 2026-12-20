@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, type Dispatch } from "react";
-import type { GithubProjectRef } from "../../shared/ipc.js";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch } from "react";
+import { branchFromText } from "../../shared/implement.js";
+import { busyRepoMessage, type GithubProjectRef } from "../../shared/ipc.js";
 import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
 import { CustomAgents } from "../agents/CustomAgents.js";
 import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } from "../chat/fruits.js";
 import { NewChat } from "../chat/NewChat.js";
 import { SideThread } from "../chat/SideThread.js";
+import { WorktreeCleanupDialog, type CleanupCandidate } from "../chat/WorktreeCleanupDialog.js";
 import { ClickUpTasks } from "../clickup/ClickUpTasks.js";
 import { DrawerHost } from "../drawer/DrawerHost.js";
 import { GitHubPrs } from "../github/GitHubPrs.js";
@@ -82,15 +84,38 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       notice={state.homeNotice}
       pending={pending}
       pickFolder={state.homePickFolder}
+      useWorktree={state.homeUseWorktree}
       onDraft={(draft) => dispatch({ type: "home-draft", draft })}
       onSend={() => void chat.sendHome()}
+      onUseWorktree={(on) => dispatch({ type: "home-use-worktree", on })}
       group={state.groupPrompt}
+      groupBranch={
+        state.homeWorktreeBranch ?? (state.groupPrompt === null ? "" : branchFromText(state.groupPrompt.text))
+      }
       onGroupCreate={(branch) =>
         state.groupPrompt === null
           ? Promise.resolve(null)
           : chat.startGroup(state.groupPrompt.repos, branch, state.groupPrompt.text)
       }
       onGroupCancel={() => dispatch({ type: "close-group-prompt" })}
+      worktree={state.worktreePrompt}
+      worktreeBranch={
+        state.homeWorktreeBranch ?? (state.worktreePrompt === null ? "" : branchFromText(state.worktreePrompt.text))
+      }
+      hideWorktreeBranch={state.homeWorktreeBranch !== null}
+      onWorktreeCreate={(branch) =>
+        state.worktreePrompt === null
+          ? Promise.resolve(null)
+          : chat.startHomeWorktree(state.worktreePrompt.repo, branch, state.worktreePrompt.text, false)
+      }
+      onWorktreeCancel={() => {
+        const prompt = state.worktreePrompt;
+        dispatch({ type: "close-worktree-prompt" });
+        dispatch({
+          type: "home-notice",
+          notice: prompt?.busy === true ? busyRepoMessage(prompt.repo) : null,
+        });
+      }}
     />
   );
   const jiraSetup: JiraSetupProps = {
@@ -129,6 +154,15 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
   const setDirty = useCallback((dirty: boolean) => {
     dirtyRef.current = dirty;
   }, []);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupCandidates, setCleanupCandidates] = useState<CleanupCandidate[]>([]);
+
+  async function openCleanup(): Promise<void> {
+    const scanned = await chat.scanWorktreeCleanup();
+    if (typeof scanned === "string") return;
+    setCleanupCandidates(scanned);
+    setCleanupOpen(true);
+  }
 
   function closeDrawer(): void {
     if (dirtyRef.current && !window.confirm("Discard your unsaved changes?")) return;
@@ -319,6 +353,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
             onOpen={(name) => void session.openChat(name)}
             onOpenSide={(name) => void session.openSide(name)}
             onNew={() => dispatch({ type: "open-home" })}
+            onCleanup={() => void openCleanup()}
             onJira={() => dispatch({ type: "open-jira" })}
             onClickup={() => dispatch({ type: "open-clickup" })}
             onGithubPrs={() => dispatch({ type: "open-github-prs" })}
@@ -347,6 +382,13 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
                   ? sideThread
                   : chatPane}
           {drawerNode}
+          {cleanupOpen ? (
+            <WorktreeCleanupDialog
+              candidates={cleanupCandidates}
+              onClose={() => setCleanupOpen(false)}
+              onClean={(ids) => chat.cleanWorktrees(ids)}
+            />
+          ) : null}
         </div>
       ) : sidePane !== null ? (
         <div className="shell">

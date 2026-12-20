@@ -4,7 +4,7 @@ import path from "node:path";
 import { PAST_CHATS_MAX, isAgentChatId, type AgentChatSummary } from "../../shared/custom-agents.js";
 import { isBuilderId, type InstructionDraft, type InstructionKind } from "../../shared/instruction-draft.js";
 import { QuestionRejected, QUESTION_CANCELLED, type Answers, type AskUser } from "../../shared/questions.js";
-import { BUSY_CAP_MESSAGE, BranchNameSchema, DELEGATE_PROMPT_MAX, GROUP_MAX_REPOS, GROUP_MIN_REPOS, MAX_BUSY_REPOS, busyRepoMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
+import { BUSY_CAP_MESSAGE, BranchNameSchema, DELEGATE_PROMPT_MAX, GROUP_MAX_REPOS, GROUP_MIN_REPOS, MAX_BUSY_REPOS, busyRepoMessage, inUseMessage, isWorktreeId, type AgentMode, type ChatStateName, type FlowEvent, type Message, type PendingQuestion, type RepoListItem, type Settings, type Theme } from "../../shared/ipc.js";
 import { AgentCallError, type AgentService } from "./agent-service.js";
 import { buildAgentPrompt } from "./agent-prompt.js";
 import { createRepoSession, SessionError, type AgentBinding, type RepoSession, type RunSettlement } from "./chat-session.js";
@@ -14,8 +14,10 @@ import {
   WorktreeError,
   createCheckout,
   createFromDefault,
+  createFromDefaultOrHead,
   deleteBranch,
   deleteCheckout,
+  commitsAhead,
   hasChanges,
   listLocalBranches,
   preflightFromDefault,
@@ -53,19 +55,29 @@ export type SessionManager = {
   stop(repo: string): Promise<void>;
   reset(repo: string): Promise<void>;
   branches(repo: string): Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] }>;
-  addWorktree(repo: string, branch: string, create: boolean): Promise<{ name: string; label: string }>;
+  addWorktree(
+    repo: string,
+    branch: string,
+    create: boolean,
+    options?: { base?: "head" | "default"; reuse?: boolean; fromAgent?: boolean },
+  ): Promise<{ name: string; label: string }>;
   /** Creates one worktree per repo on a new branch cut from each repo's fetched default branch. Fails with nothing left behind. */
   addWorktreeGroup(repos: string[], branch: string): Promise<{ name: string; label: string }>;
+  addInPlaceGroup(repos: string[], fromAgent?: boolean): Promise<{ name: string; label: string }>;
   removeWorktree(repo: string): Promise<void>;
+  cleanupScan(): Promise<{ candidates: { id: string; label: string; hasHistory: boolean }[] }>;
+  cleanup(ids: string[]): Promise<{ removed: string[]; kept: { id: string; reason: string }[] }>;
   startAgent(agentId: string): { name: string; label: string };
   /** Sends into one repo's existing chat and resolves with that agent's reply. Custom agent chats call this through run_repo. */
-  runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string>;
+  runRepoChat(repo: string, prompt: string, callerName?: string, branch?: string): Promise<string>;
   /** Opens a new chat of a custom agent, sends into it, waits, and resolves with its reply. Every chat calls this through ask_agent. The new chat stays open. */
   runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string>;
-  /** Makes a group worktree on a new branch, sends the task into its chat, waits, and resolves with its id and reply. Custom agent chats call this through run_group. The group stays open. */
-  runGroupChat(callerName: string, repos: string[], branch: string, prompt: string): Promise<string>;
+  /** Makes an in-place chat, or a group worktree when branch is set, sends the task into its chat, waits, and resolves with its id and reply. Custom agent chats call this through run_group. The chat stays open. */
+  runGroupChat(callerName: string, repos: string[], branch: string | null, prompt: string): Promise<string>;
   /** Removes a group that run_group made. Refused while it runs and while any copy is dirty. The branches stay. */
   removeGroupChat(group: string): Promise<string>;
+  /** Removes a single worktree that run_repo made with a branch. Refused while it runs and while the checkout is dirty. The branch stays. */
+  removeWorktreeChat(worktree: string): Promise<string>;
   /** Erases the conversation of a repo chat that run_repo reached from an agent chat. Refused while it runs. */
   clearRepoChat(repo: string): Promise<string>;
   /** Opens a builder chat for one repo. It has no row and is gone when it is discarded or the app closes. */
@@ -89,6 +101,8 @@ export type SessionManager = {
   answer(repo: string, questionId: string, answers: Answers): void;
   skip(repo: string, questionId: string): void;
   repoPath(repo: string): string;
+  /** Extra file-lookup owners for a worktree chat. Empty for every other chat. */
+  chatCheckouts(name: string): { name: string; path: string }[];
   /** The workspace root (real path) and its repos, for a path lookup across repos. */
   workspace(): { root: string; repos: RepoRecord[] };
   shutdown(): Promise<void>;
@@ -144,6 +158,68 @@ export function createSessionManager(options: {
       if (session.isBusy()) count += 1;
     }
     return count;
+  }
+
+  /** Chat name -> real checkout paths this send has reserved until session.send returns. */
+  const reserved = new Map<string, string[]>();
+
+  function claimsOf(name: string): string[] {
+    if (isWorktreeId(name)) {
+      const record = worktrees.get(name);
+      if (record !== null && record.inPlace === true && record.members !== undefined) {
+        return record.members.map((member) => member.parentPath);
+      }
+      return [];
+    }
+    if (isAgentChatId(name) || isBuilderId(name)) return [];
+    try {
+      return [workspaceRepo(name).path];
+    } catch {
+      return [];
+    }
+  }
+
+  function labelOf(name: string): string {
+    const row = repos().find((item) => item.name === name);
+    return row?.label ?? name;
+  }
+
+  function overlaps(left: readonly string[], right: readonly string[]): boolean {
+    return left.some((path) => right.includes(path));
+  }
+
+  /** The label of another busy or reserved chat whose claims intersect `claims`, or null. */
+  function lockedBy(name: string, claims: readonly string[]): string | null {
+    if (claims.length === 0) return null;
+    for (const [other, session] of sessions) {
+      if (other === name) continue;
+      if (!session.isBusy()) continue;
+      if (overlaps(claims, claimsOf(other))) return labelOf(other);
+    }
+    for (const [other, held] of reserved) {
+      if (other === name) continue;
+      if (overlaps(claims, held)) return labelOf(other);
+    }
+    return null;
+  }
+
+  function refuseIfMembersLocked(memberNames: readonly string[], memberPaths: readonly string[]): void {
+    for (let index = 0; index < memberPaths.length; index += 1) {
+      const path = memberPaths[index];
+      const memberName = memberNames[index];
+      if (path === undefined || memberName === undefined) continue;
+      const holder = lockedBy("", [path]);
+      if (holder !== null) throw new SessionError("conflict", inUseMessage(memberName, holder), false);
+    }
+  }
+
+  function firstLockedMember(name: string, claims: readonly string[]): string | null {
+    const record = isWorktreeId(name) ? worktrees.get(name) : null;
+    if (record?.members === undefined) return null;
+    for (const member of record.members) {
+      if (lockedBy(name, [member.parentPath]) !== null) return member.parentName;
+    }
+    return claims.length === 0 ? null : record.members[0]?.parentName ?? null;
   }
 
   function chosenFolder(): string {
@@ -448,8 +524,18 @@ export function createSessionManager(options: {
     return {
       folder: record.path,
       branch: record.branch,
-      members: record.members.map((member) => ({ name: member.parentName, dir: member.path, base: member.base })),
+      ...(record.inPlace === true ? { inPlace: true as const } : {}),
+      members: record.members.map((member) => ({
+        name: member.parentName,
+        dir: member.path,
+        base: member.base ?? "",
+      })),
     };
+  }
+
+  function inPlaceLabel(parents: readonly RepoRecord[]): string {
+    const text = parents.map(repoLabel).join(" + ");
+    return text.length <= 300 ? text : `${text.slice(0, 299)}…`;
   }
 
   /** `asSession`, with the repo in front so the dialog says which one failed. */
@@ -482,6 +568,13 @@ export function createSessionManager(options: {
       throw new SessionError("not_found", "That worktree is missing.", false);
     }
     return { name: record.id, path: record.path };
+  }
+
+  function chatCheckouts(name: string): { name: string; path: string }[] {
+    if (!isWorktreeId(name)) return [];
+    const record = worktrees.get(name);
+    if (record === null || record.inPlace === true) return [];
+    return [{ name: record.id, path: record.path }];
   }
 
   function parentOf(name: string): RepoRecord {
@@ -561,8 +654,9 @@ export function createSessionManager(options: {
           runAgent: (agentName, prompt) => runAgentChat(name, agentName, prompt),
           ...(isAgentChatId(name)
             ? {
-                runRepo: (repoName, prompt) => runRepoChat(repoName, prompt, name),
+                runRepo: (repoName, prompt, branch) => runRepoChat(repoName, prompt, name, branch),
                 runGroup: (repos, branch, prompt) => runGroupChat(name, repos, branch, prompt),
+                removeWorktree: (id) => removeWorktreeChat(id),
                 removeGroup: (group) => removeGroupChat(group),
                 clearRepo: (repoName) => clearRepoChat(repoName),
               }
@@ -676,10 +770,11 @@ export function createSessionManager(options: {
         const live = session && session.path() === record.path ? session.state() : null;
         rows.push({
           name: record.id,
-          label: groupLabel(parents, record.branch),
+          label: record.inPlace === true ? inPlaceLabel(parents) : groupLabel(parents, record.branch),
           worktree: true,
           parent: null,
           members: record.members.map((member) => member.parentName),
+          ...(record.inPlace === true ? { inPlace: true as const } : {}),
           state: live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
           pendingQuestion: live?.pendingQuestion !== undefined,
           hasHistory: store.hasChatHistory(record.path),
@@ -752,10 +847,21 @@ export function createSessionManager(options: {
       throw new SessionError("conflict", "That chat is closed", false);
     }
     const session = await sessionFor(name);
-    if (!session.isBusy() && busyCount() >= MAX_BUSY_REPOS) {
-      throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
+    const claims = claimsOf(name);
+    const holder = lockedBy(name, claims);
+    if (holder !== null) {
+      const member = claims.length === 1 && !isWorktreeId(name) ? name : firstLockedMember(name, claims) ?? holder;
+      throw new SessionError("conflict", inUseMessage(member, holder), false);
     }
-    return session.send(text);
+    reserved.set(name, claims);
+    try {
+      if (!session.isBusy() && busyCount() >= MAX_BUSY_REPOS) {
+        throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
+      }
+      return await session.send(text);
+    } finally {
+      reserved.delete(name);
+    }
   }
 
   async function stop(name: string): Promise<void> {
@@ -800,15 +906,38 @@ export function createSessionManager(options: {
     }
   }
 
-  async function addWorktree(name: string, branch: string, create: boolean): Promise<{ name: string; label: string }> {
+  async function addWorktree(
+    name: string,
+    branch: string,
+    create: boolean,
+    options: { base?: "head" | "default"; reuse?: boolean; fromAgent?: boolean } = {},
+  ): Promise<{ name: string; label: string }> {
     if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
     const parent = parentOf(name);
     const scanned = store.listRepos(chosenFolder());
+    if (options.reuse === true) {
+      const existing = worktrees.list().find(
+        (record) =>
+          record.members === undefined &&
+          record.parentPath === parent.path &&
+          record.branch === branch &&
+          (options.fromAgent !== true || record.fromAgent === true),
+      );
+      if (existing !== undefined && isDirectory(existing.path)) {
+        return { name: existing.id, label: worktreeLabel(parent, branch, scanned.length > 1) };
+      }
+      if (existing !== undefined) worktrees.remove(existing.id);
+    }
     const id = freshId();
     const dest = path.join(worktrees.dir(), id);
     mkdirSync(path.dirname(dest), { recursive: true });
+    let cutFrom: string | null = null;
     try {
-      await createCheckout({ repoPath: parent.path, branch, create, dest });
+      if (options.base === "default" && create) {
+        cutFrom = await createFromDefaultOrHead({ repoPath: parent.path, branch, dest });
+      } else {
+        await createCheckout({ repoPath: parent.path, branch, create, dest });
+      }
     } catch (error) {
       throw asSession(error);
     }
@@ -816,14 +945,22 @@ export function createSessionManager(options: {
     try {
       real = realpathSync(dest);
     } catch (error) {
-      await deleteCheckout(parent.path, dest).catch(() => undefined);
+      await deleteCheckout(parent.path, dest, undefined, worktrees.dir()).catch(() => undefined);
       throw asSession(error);
     }
-    const record: WorktreeRecord = { id, parentName: parent.name, parentPath: parent.path, branch, path: real };
+    const record: WorktreeRecord = {
+      id,
+      parentName: parent.name,
+      parentPath: parent.path,
+      branch,
+      path: real,
+      ...(cutFrom === null ? {} : { base: cutFrom }),
+      ...(options.fromAgent === true ? { fromAgent: true as const } : {}),
+    };
     try {
       worktrees.add(record);
     } catch (error) {
-      await deleteCheckout(parent.path, real).catch(() => undefined);
+      await deleteCheckout(parent.path, real, undefined, worktrees.dir()).catch(() => undefined);
       throw asSession(error);
     }
     return { name: id, label: worktreeLabel(parent, branch, scanned.length > 1) };
@@ -916,6 +1053,72 @@ export function createSessionManager(options: {
     return { name: id, label: groupLabel(parents, branch) };
   }
 
+  async function addInPlaceGroup(names: string[], fromAgent = false): Promise<{ name: string; label: string }> {
+    if (shuttingDown) throw new SessionError("not_ready", "The app is closing", false);
+    if (names.length < GROUP_MIN_REPOS || new Set(names).size !== names.length) {
+      throw new SessionError("invalid_input", "Pick two or more different repos.", false);
+    }
+    if (names.length > GROUP_MAX_REPOS) {
+      throw new SessionError("invalid_input", `Pick at most ${GROUP_MAX_REPOS} repos.`, false);
+    }
+    const scanned = store.listRepos(chosenFolder());
+    const parents = names.map((name) => {
+      const found = scanned.find((repo) => repo.name === name);
+      if (found === undefined || found.name === ".") throw new SessionError("not_found", "Unknown repo", false);
+      return found;
+    });
+    const first = parents[0];
+    if (first === undefined) throw new SessionError("invalid_input", "Pick two or more different repos.", false);
+    refuseIfMembersLocked(
+      parents.map((parent) => parent.name),
+      parents.map((parent) => parent.path),
+    );
+    if (busyCount() >= MAX_BUSY_REPOS) throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
+    const id = freshId();
+    const groupDir = path.join(worktrees.dir(), id);
+    try {
+      mkdirSync(groupDir, { recursive: true });
+    } catch (error) {
+      throw asSession(error);
+    }
+    let real: string;
+    try {
+      real = realpathSync(groupDir);
+    } catch (error) {
+      try {
+        rmdirSync(groupDir);
+      } catch {
+        // already gone
+      }
+      throw asSession(error);
+    }
+    const record: WorktreeRecord = {
+      id,
+      parentName: first.name,
+      parentPath: first.path,
+      branch: "",
+      path: real,
+      inPlace: true,
+      members: parents.map((parent) => ({
+        parentName: parent.name,
+        parentPath: parent.path,
+        path: parent.path,
+      })),
+      ...(fromAgent ? { fromAgent: true as const } : {}),
+    };
+    try {
+      worktrees.add(record);
+    } catch (error) {
+      try {
+        rmdirSync(real);
+      } catch {
+        // leftover empty folder is harmless
+      }
+      throw asSession(error);
+    }
+    return { name: id, label: inPlaceLabel(parents) };
+  }
+
   /** Removes the copies this call made, then their branches, then the group folder if it is empty. Best effort. */
   async function undoGroup(
     made: readonly { parent: RepoRecord; dest: string }[],
@@ -923,7 +1126,7 @@ export function createSessionManager(options: {
     groupDir: string,
   ): Promise<void> {
     for (const item of made) {
-      await deleteCheckout(item.parent.path, item.dest).catch(() => undefined);
+      await deleteCheckout(item.parent.path, item.dest, undefined, worktrees.dir()).catch(() => undefined);
       // Only a branch this call created: `made` lists nothing else.
       await deleteBranch(item.parent.path, branch).catch(() => undefined);
     }
@@ -951,7 +1154,7 @@ export function createSessionManager(options: {
       if (session?.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
       await disposeSession(name);
       try {
-        await deleteCheckout(parent.path, record.path);
+        await deleteCheckout(parent.path, record.path, undefined, worktrees.dir());
       } catch (error) {
         throw asSession(error);
       }
@@ -966,7 +1169,72 @@ export function createSessionManager(options: {
     }
   }
 
+  async function cleanupScan(): Promise<{ candidates: { id: string; label: string; hasHistory: boolean }[] }> {
+    const listed = repos();
+    const candidates: { id: string; label: string; hasHistory: boolean }[] = [];
+    for (const record of worktrees.list()) {
+      if (record.inPlace === true) continue;
+      const row = listed.find((item) => item.name === record.id);
+      if (row === undefined) continue;
+      if (sessions.get(record.id)?.isBusy()) continue;
+      try {
+        if (!(await isUnchanged(record))) continue;
+      } catch {
+        continue;
+      }
+      candidates.push({ id: record.id, label: row.label, hasHistory: row.hasHistory });
+    }
+    return { candidates };
+  }
+
+  async function isUnchanged(record: WorktreeRecord): Promise<boolean> {
+    if (record.members !== undefined) {
+      for (const member of record.members) {
+        if (!isDirectory(member.path)) return false;
+        if (await hasChanges(member.path)) return false;
+        if (member.base === undefined) return false;
+        if ((await commitsAhead(member.path, `origin/${member.base}`)) !== 0) return false;
+      }
+      return true;
+    }
+    if (!isDirectory(record.path)) return false;
+    if (await hasChanges(record.path)) return false;
+    if (record.base === undefined) return false;
+    return (await commitsAhead(record.path, `origin/${record.base}`)) === 0;
+  }
+
+  async function cleanup(ids: string[]): Promise<{ removed: string[]; kept: { id: string; reason: string }[] }> {
+    const removed: string[] = [];
+    const kept: { id: string; reason: string }[] = [];
+    for (const id of ids) {
+      const record = worktrees.get(id);
+      if (record === null || record.inPlace === true) {
+        kept.push({ id, reason: "That chat is not a worktree that can be cleaned up." });
+        continue;
+      }
+      try {
+        if (sessions.get(id)?.isBusy()) {
+          kept.push({ id, reason: "Wait for the current message to finish" });
+          continue;
+        }
+        if (!(await isUnchanged(record))) {
+          kept.push({ id, reason: "This worktree has uncommitted changes or new commits." });
+          continue;
+        }
+        await removeWorktree(id);
+        removed.push(id);
+      } catch (error) {
+        kept.push({ id, reason: asSession(error).message });
+      }
+    }
+    return { removed, kept };
+  }
+
   async function removeGroup(record: GroupRecord): Promise<void> {
+    if (record.inPlace === true) {
+      await removeInPlace(record);
+      return;
+    }
     const scanned = store.listRepos(chosenFolder());
     const parents = groupParents(record, scanned);
     if (parents === undefined) throw new SessionError("not_found", "Unknown repo", false);
@@ -1005,7 +1273,7 @@ export function createSessionManager(options: {
     for (const [index, { member, parent }] of copies.entries()) {
       if (isDirectory(member.path)) {
         try {
-          await deleteCheckout(parent.path, member.path);
+          await deleteCheckout(parent.path, member.path, undefined, worktrees.dir());
         } catch (error) {
           // Git failed part way. Keep the copies that are still there, so the next Remove can finish.
           if (remaining.length < record.members.length) worktrees.replace({ ...record, members: remaining });
@@ -1027,6 +1295,25 @@ export function createSessionManager(options: {
     }
   }
 
+  async function removeInPlace(record: GroupRecord): Promise<void> {
+    const scanned = store.listRepos(chosenFolder());
+    if (groupParents(record, scanned) === undefined) throw new SessionError("not_found", "Unknown repo", false);
+    const session = sessions.get(record.id);
+    if (session?.isBusy()) throw new SessionError("conflict", "Wait for the current message to finish", false);
+    await disposeSession(record.id);
+    try {
+      rmdirSync(record.path);
+    } catch {
+      // A file left in the container keeps it. Never delete recursively. Never touch the real checkouts.
+    }
+    worktrees.remove(record.id);
+    try {
+      store.writeChat(record.path, EMPTY_CHAT);
+    } catch {
+      // The container may already be gone. A leftover chat file is unused because the id is gone.
+    }
+  }
+
   function startAgent(agentId: string): { name: string; label: string } {
     const agents = requireAgents();
     const root = workspaceRoot();
@@ -1034,11 +1321,55 @@ export function createSessionManager(options: {
     return { name: record.id, label: agents.chatLabel(record) };
   }
 
-  async function runRepoChat(repo: string, prompt: string, callerName?: string): Promise<string> {
+  async function runRepoChat(repo: string, prompt: string, callerName?: string, branch?: string): Promise<string> {
     const text = delegatedText(prompt, "repo");
     // listRepos names only. A worktree id or an agc_ id is not in that list, so this throws not_found
     // before send, which would otherwise accept a worktree.
     const record = workspaceRepo(repo);
+    if (branch !== undefined) {
+      const parsed = BranchNameSchema.safeParse(branch);
+      if (!parsed.success) throw new SessionError("invalid_input", "Bad branch", false);
+      if (busyCount() >= MAX_BUSY_REPOS) throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
+      const made = await addWorktree(repo, parsed.data, true, { base: "default", reuse: true, fromAgent: true });
+      options.emit({ type: "chat.opened", repo: made.name });
+      if (callerName !== undefined) {
+        if (calledBy.has(made.name)) throw new SessionError("conflict", busyRepoMessage(made.name), false);
+        calledBy.set(made.name, callerName);
+      }
+      try {
+        const started = await send(made.name, text);
+        const session = sessions.get(made.name);
+        if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
+        const settled = session.whenSettled(started.runId);
+        const watch = setInterval(() => {
+          if (session.state().state !== "awaitingAnswer") return;
+          const caller = callerName === undefined ? undefined : sessions.get(callerName);
+          const tool = caller?.lastTool() ?? null;
+          if (callerName === undefined || tool === null) return;
+          options.emit({
+            type: "chat.tool",
+            repo: callerName,
+            runId: tool.runId,
+            toolCallId: tool.toolCallId,
+            name: tool.name,
+            status: "running",
+            summary: `waiting for your answer in ${labelOf(made.name)}`,
+          });
+        }, 500);
+        let reply: string;
+        try {
+          reply = settledReply(await settled, "repo");
+        } finally {
+          clearInterval(watch);
+        }
+        return `Worktree chat ${made.name} (${made.label}).\n\n${reply}`;
+      } catch (error) {
+        const failure = asSession(error);
+        throw new SessionError(failure.code, `Worktree chat ${made.name} was made and stays open: ${failure.message}`, false);
+      } finally {
+        if (callerName !== undefined && calledBy.get(made.name) === callerName) calledBy.delete(made.name);
+      }
+    }
     // Remember who is waiting on this repo chat, so ask_agent can see the whole chain.
     // A second caller must not replace the first: its send would then fail and its finally would
     // drop the first caller's link while that call is still waiting.
@@ -1057,7 +1388,27 @@ export function createSessionManager(options: {
       }
       const session = sessions.get(record.name);
       if (session === undefined) throw new SessionError("not_ready", "That chat is gone", false);
-      return settledReply(await session.whenSettled(started.runId), "repo");
+      const settled = session.whenSettled(started.runId);
+      const watch = setInterval(() => {
+        if (session.state().state !== "awaitingAnswer") return;
+        const caller = callerName === undefined ? undefined : sessions.get(callerName);
+        const tool = caller?.lastTool() ?? null;
+        if (callerName === undefined || tool === null) return;
+        options.emit({
+          type: "chat.tool",
+          repo: callerName,
+          runId: tool.runId,
+          toolCallId: tool.toolCallId,
+          name: tool.name,
+          status: "running",
+          summary: `waiting for your answer in ${labelOf(record.name)}`,
+        });
+      }, 500);
+      try {
+        return settledReply(await settled, "repo");
+      } finally {
+        clearInterval(watch);
+      }
     } finally {
       if (callerName !== undefined && calledBy.get(record.name) === callerName) calledBy.delete(record.name);
     }
@@ -1117,15 +1468,27 @@ export function createSessionManager(options: {
   async function runGroupChat(
     callerName: string,
     repos: string[],
-    branch: string,
+    branch: string | null,
     prompt: string,
   ): Promise<string> {
     const text = delegatedText(prompt, "group");
     // send checks the cap too, but only after the copies exist. Refuse first, so a refusal leaves nothing on disk.
     if (busyCount() >= MAX_BUSY_REPOS)
       throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
-    // Validates the names, preflights, fetches, makes the copies, marks the record, and rolls back on failure.
-    const made = await addWorktreeGroup(repos, branch, true);
+    if (branch === null) {
+      try {
+        refuseIfMembersLocked(repos, repos.map((name) => workspaceRepo(name).path));
+      } catch (error) {
+        const failure = asSession(error);
+        throw new SessionError(
+          failure.code,
+          `${failure.message} Wait, or pass branch to run in a new worktree group.`,
+          false,
+        );
+      }
+    }
+    // Without branch: in-place on the current checkouts. With branch: the worktree group path.
+    const made = branch === null ? await addInPlaceGroup(repos, true) : await addWorktreeGroup(repos, branch, true);
     // The record is saved and the row is in flow:repos.list. Tell the window to reload the list.
     options.emit({ type: "chat.opened", repo: made.name });
     // So the ask_agent chain and loop checks see the group chat while this call waits.
@@ -1136,12 +1499,34 @@ export function createSessionManager(options: {
       const session = sessions.get(made.name);
       if (session === undefined)
         throw new SessionError("not_ready", "That chat is gone", false);
-      const reply = settledReply(
-        await session.whenSettled(started.runId),
-        "repo",
-      );
+      const settled = session.whenSettled(started.runId);
+      const watch = setInterval(() => {
+        if (session.state().state !== "awaitingAnswer") return;
+        const caller = sessions.get(callerName);
+        const tool = caller?.lastTool() ?? null;
+        if (tool === null) return;
+        options.emit({
+          type: "chat.tool",
+          repo: callerName,
+          runId: tool.runId,
+          toolCallId: tool.toolCallId,
+          name: tool.name,
+          status: "running",
+          summary: `waiting for your answer in ${labelOf(made.name)}`,
+        });
+      }, 500);
+      let reply: string;
+      try {
+        reply = settledReply(await settled, "repo");
+      } finally {
+        clearInterval(watch);
+      }
       // The id lets the agent call remove_group later.
-      return `Group chat ${made.name} (${made.label}).\n\n${reply}`;
+      const first =
+        branch === null
+          ? `Multi-repo chat ${made.name} (${made.label}), working in the current checkouts.`
+          : `Group chat ${made.name} (${made.label}).`;
+      return `${first}\n\n${reply}`;
     } catch (error) {
       // The group exists. Say so first, because the tool clips the message at 400 characters.
       const failure = asSession(error);
@@ -1173,7 +1558,23 @@ export function createSessionManager(options: {
     // The same remove as the Remove button: refuses while busy, refuses when any copy is dirty, keeps the branches.
     await removeWorktree(id);
     options.emit({ type: "chat.removed", repo: id });
+    if (record.inPlace === true) return `Multi-repo chat ${id} removed. The repos are unchanged.`;
     return `Group chat ${id} removed. The branch "${record.branch}" and its commits stay in each repo.`;
+  }
+
+  async function removeWorktreeChat(worktree: string): Promise<string> {
+    const id = worktree.trim();
+    const record = worktrees.get(id);
+    if (record === null) throw new SessionError("not_found", "That worktree is already gone.", false);
+    if (record.members !== undefined) {
+      throw new SessionError("invalid_input", "That id is a group. Use remove_group.", false);
+    }
+    if (record.fromAgent !== true) {
+      throw new SessionError("not_found", "run_repo did not make that worktree, so it is not removed.", false);
+    }
+    await removeWorktree(id);
+    options.emit({ type: "chat.removed", repo: id });
+    return `Worktree chat ${id} removed. The branch "${record.branch}" and its commits stay.`;
   }
 
   async function clearRepoChat(repo: string): Promise<string> {
@@ -1275,7 +1676,10 @@ export function createSessionManager(options: {
     branches,
     addWorktree,
     addWorktreeGroup: (names, branch) => addWorktreeGroup(names, branch),
+    addInPlaceGroup: (names, fromAgent) => addInPlaceGroup(names, fromAgent),
     removeWorktree,
+    cleanupScan,
+    cleanup,
     startAgent,
     startBuilder,
     discardBuilder,
@@ -1284,6 +1688,7 @@ export function createSessionManager(options: {
     runAgentChat,
     runGroupChat,
     removeGroupChat,
+    removeWorktreeChat,
     clearRepoChat,
     closeAgentChat,
     reopenAgentChat,
@@ -1295,6 +1700,7 @@ export function createSessionManager(options: {
     answer,
     skip,
     repoPath: (name) => resolve(name).path,
+    chatCheckouts,
     workspace() {
       const folder = chosenFolder();
       let root: string;
