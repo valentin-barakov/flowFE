@@ -304,6 +304,16 @@ export function useChat(options: {
     return null;
   }
 
+  async function refreshAndLeaveIfRemoved(removed: readonly string[]): Promise<void> {
+    const listed = await window.flow.invoke("flow:repos.list", {});
+    if (listed.ok) dispatch({ type: "repos", repos: listed.value.repos });
+    const viewing = currentRepo();
+    if (viewing === null || !removed.includes(viewing)) return;
+    const opened = listed.ok ? workspaceRepos(listed.value.repos) : [];
+    if (opened.length === 1 && opened[0] !== undefined) await session.openChat(opened[0].name);
+    else dispatch({ type: "open-home" });
+  }
+
   async function leaveRow(
     repo: string,
     channel: "flow:worktree.remove" | "flow:customAgents.closeChat",
@@ -315,41 +325,34 @@ export function useChat(options: {
       dispatch({ type: "banner", repo, banner: bannerFrom(result.error) });
       return;
     }
-    const listed = await window.flow.invoke("flow:repos.list", {});
-    setPending(false);
-    if (listed.ok) dispatch({ type: "repos", repos: listed.value.repos });
-    const viewing = stateRef.current.view.kind === "repo" && stateRef.current.view.repo === repo;
-    if (!viewing) return;
-    const opened = listed.ok ? workspaceRepos(listed.value.repos) : [];
-    if (opened.length === 1 && opened[0] !== undefined) await session.openChat(opened[0].name);
-    else dispatch({ type: "open-home" });
+    try {
+      await refreshAndLeaveIfRemoved([repo]);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function scanCleanup(): Promise<{ id: string; label: string; hasHistory: boolean }[] | null> {
+    const scanned = await window.flow.invoke("flow:worktree.cleanupScan", {});
+    if (!scanned.ok) {
+      const repo = currentRepo();
+      if (repo !== null) dispatch({ type: "banner", repo, banner: bannerFrom(scanned.error) });
+      else dispatch({ type: "home-notice", notice: scanned.error.message });
+      return null;
+    }
+    return scanned.value.candidates;
+  }
+
+  /** Resolves to an error text, or null when the cleanup call finished. */
+  async function cleanSelected(ids: string[]): Promise<string | null> {
+    const result = await window.flow.invoke("flow:worktree.cleanup", { ids });
+    if (!result.ok) return result.error.message;
+    await refreshAndLeaveIfRemoved(result.value.removed);
+    return null;
   }
 
   async function removeWorktree(repo: string): Promise<void> {
     await leaveRow(repo, "flow:worktree.remove");
-  }
-
-  async function scanWorktreeCleanup(): Promise<{ id: string; label: string; hasHistory: boolean }[] | string> {
-    const result = await window.flow.invoke("flow:worktree.cleanupScan", {});
-    if (!result.ok) return result.error.message;
-    return result.value.candidates;
-  }
-
-  /** Resolves to an error text, or null when the cleanup call finished. */
-  async function cleanWorktrees(ids: string[]): Promise<string | null> {
-    const open = stateRef.current.view.kind === "repo" ? stateRef.current.view.repo : null;
-    const result = await window.flow.invoke("flow:worktree.cleanup", { ids });
-    if (!result.ok) return result.error.message;
-    const listed = await window.flow.invoke("flow:repos.list", {});
-    if (listed.ok) dispatch({ type: "repos", repos: listed.value.repos });
-    else await session.refreshRepos();
-    if (open === null || !result.value.removed.includes(open)) return null;
-    const viewing = stateRef.current.view.kind === "repo" && stateRef.current.view.repo === open;
-    if (!viewing) return null;
-    const opened = listed.ok ? workspaceRepos(listed.value.repos) : [];
-    if (opened.length === 1 && opened[0] !== undefined) await session.openChat(opened[0].name);
-    else dispatch({ type: "open-home" });
-    return null;
   }
 
   async function startCustomAgent(id: string): Promise<string | null> {
@@ -479,8 +482,8 @@ export function useChat(options: {
     startInPlace,
     startHomeWorktree,
     removeWorktree,
-    scanWorktreeCleanup,
-    cleanWorktrees,
+    scanCleanup,
+    cleanSelected,
     startCustomAgent,
     implementTicket,
     reopenAgentChat,

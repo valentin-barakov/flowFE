@@ -2,7 +2,7 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/worktree-check.ts
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { agentOptions, sameDirs } from "../src/main/chat/agent-service.ts";
 import { groupLines } from "../src/main/chat/prompt.ts";
 import {
   WorktreeError,
+  commitsAhead,
   createCheckout,
   createFromDefault,
   defaultBranch,
@@ -19,10 +20,13 @@ import {
   listLocalBranches,
   parsePorcelain,
   preflightFromDefault,
+  spawnGit,
+  type GitRunner,
 } from "../src/main/git/worktrees.ts";
 import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
 import { SessionError } from "../src/main/chat/chat-session.ts";
 import { createSessionManager } from "../src/main/chat/session-manager.ts";
+import type { AgentService } from "../src/main/chat/agent-service.ts";
 import { createSettingsStore } from "../src/main/store/settings-store.ts";
 import { createAgentRepoStore } from "../src/main/store/agent-repo-store.ts";
 import { isWorktreeId, type FlowEvent } from "../src/shared/ipc.ts";
@@ -311,10 +315,42 @@ test("a repo with no origin, and a fetch that fails, are named and create nothin
   assert.equal(branches.branches.some((row) => row.name === "feature/y"), false);
 });
 
+function holdSends(holdWhen: (prompt: string) => boolean = () => true) {
+  const gates: Array<() => void> = [];
+  function release(): void {
+    for (const open of gates.splice(0)) open();
+  }
+  return {
+    release,
+    createAgents: (): AgentService => ({
+      prepare() {},
+      listModels: async () => [],
+      ensure: async () => ({ agentId: "agent-1", restored: false }),
+      beginSend: async (input) => {
+        if (holdWhen(input.prompt)) {
+          await new Promise<void>((resolve) => {
+            gates.push(resolve);
+          });
+        }
+        input.onEvent({ type: "delta", text: "ok" });
+        input.onEvent({ type: "done", stopReason: "end" });
+      },
+      cancel: async () => {
+        release();
+      },
+      dispose: async () => undefined,
+    }),
+  };
+}
+
 function makeManager(
   data: string,
   folder: string,
-  extra: { emit?: (event: FlowEvent) => void; reply?: string } = {},
+  extra: {
+    emit?: (event: FlowEvent) => void;
+    reply?: string;
+    createAgents?: () => AgentService;
+  } = {},
 ) {
   const store = createSettingsStore({
     userDataDir: data,
@@ -337,21 +373,23 @@ function makeManager(
     files: { seenDirty: () => 0, clearDirty: () => undefined },
     emit: extra.emit ?? (() => undefined),
     listModels: async () => [],
-    createAgents: () => ({
-      prepare() {},
-      listModels: async () => [],
-      ensure: async (input) => {
-        ensured.push(input.dirs === undefined ? { cwd: input.cwd } : { cwd: input.cwd, dirs: input.dirs });
-        return { agentId: "agent-1", restored: false };
-      },
-      beginSend: async (input) => {
-        prompts.push(input.prompt);
-        input.onEvent({ type: "delta", text: extra.reply ?? "ok" });
-        input.onEvent({ type: "done", stopReason: "end" });
-      },
-      cancel: async () => undefined,
-      dispose: async () => undefined,
-    }),
+    createAgents:
+      extra.createAgents ??
+      (() => ({
+        prepare() {},
+        listModels: async () => [],
+        ensure: async (input) => {
+          ensured.push(input.dirs === undefined ? { cwd: input.cwd } : { cwd: input.cwd, dirs: input.dirs });
+          return { agentId: "agent-1", restored: false };
+        },
+        beginSend: async (input) => {
+          prompts.push(input.prompt);
+          input.onEvent({ type: "delta", text: extra.reply ?? "ok" });
+          input.onEvent({ type: "done", stopReason: "end" });
+        },
+        cancel: async () => undefined,
+        dispose: async () => undefined,
+      })),
   });
   return { manager, worktrees, ensured, prompts };
 }
@@ -819,3 +857,277 @@ test("a group record keeps its members and replace rewrites it", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** A git repo with one commit and no origin. */
+function seedBare(base: string, name: string): string {
+  const repoPath = path.join(base, name);
+  mkdirSync(repoPath);
+  git(repoPath, ["init", "-b", "main"]);
+  git(repoPath, ["config", "user.email", "worktree-check@example.com"]);
+  git(repoPath, ["config", "user.name", "Worktree Check"]);
+  writeFileSync(path.join(repoPath, "readme.txt"), "one\n");
+  git(repoPath, ["add", "readme.txt"]);
+  git(repoPath, ["commit", "-m", "init"]);
+  return repoPath;
+}
+
+function branchOf(cwd: string): string {
+  return execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, encoding: "utf8" }).trim();
+}
+
+function worktreeList(cwd: string): string {
+  return execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8" });
+}
+
+test("a single worktree can be cut from the fetched default branch, reused, and falls back with no origin", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-default-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    const api = seed(ws, "api");
+    const tip = advanceOrigin(api.origin, path.join(data, "api-scratch"));
+    const { manager, worktrees } = makeManager(data, ws);
+
+    const made = await manager.addWorktree("api", "feature/from-default", true, { base: "default" });
+    assert.equal(isWorktreeId(made.name), true);
+    const checkout = manager.repoPath(made.name);
+    assert.equal(sha(checkout), tip);
+    assert.notEqual(sha(api.repo), tip);
+    assert.equal(worktrees.get(made.name)?.base, "main");
+
+    const reused = await manager.addWorktree("api", "feature/from-default", true, { base: "default", reuse: true });
+    assert.equal(reused.name, made.name);
+
+    const bareData = mkdtempSync(path.join(tmpdir(), "mango-wt-no-origin-"));
+    try {
+      const bareWs = path.join(bareData, "ws");
+      mkdirSync(bareWs);
+      const local = seedBare(bareWs, "solo");
+      const head = sha(local);
+      const bare = makeManager(bareData, bareWs);
+      const fallback = await bare.manager.addWorktree("solo", "feature/head", true, { base: "default" });
+      assert.equal(sha(bare.manager.repoPath(fallback.name)), head);
+      assert.equal(bare.worktrees.get(fallback.name)?.base, undefined);
+    } finally {
+      rmSync(bareData, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("deleteCheckout refuses a path outside the worktrees folder", async () => {
+  await assert.rejects(
+    () => deleteCheckout(repo, repo, spawnGit, path.join(root, "worktrees")),
+    (error: unknown) => error instanceof WorktreeError && error.code === "invalid_input",
+  );
+});
+
+const allowRemove: GitRunner = async () => ({ code: 0, stdout: "", stderr: "" });
+
+test("deleteCheckout allows a dest under the real path of a symlinked worktrees root", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-link-root-"));
+  try {
+    const realRoot = path.join(data, "real-worktrees");
+    const linkRoot = path.join(data, "link-worktrees");
+    mkdirSync(realRoot);
+    symlinkSync(realRoot, linkRoot);
+    const dest = path.join(realpathSync(linkRoot), "wt_abcd1234");
+    mkdirSync(dest);
+    await deleteCheckout(repo, dest, allowRemove, realpathSync(linkRoot));
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("deleteCheckout refuses a dest that escapes the worktrees root through a symlink", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-link-escape-"));
+  try {
+    const realRoot = path.join(data, "worktrees");
+    const outside = path.join(data, "outside");
+    mkdirSync(realRoot);
+    mkdirSync(outside);
+    const escaped = path.join(realRoot, "escape");
+    symlinkSync(outside, escaped);
+    await assert.rejects(
+      () => deleteCheckout(repo, realpathSync(escaped), allowRemove, realpathSync(realRoot)),
+      (error: unknown) => error instanceof WorktreeError && error.code === "invalid_input",
+    );
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("deleteCheckout does not refuse a missing dest under the worktrees root", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-missing-dest-"));
+  try {
+    const realRoot = realpathSync(data);
+    const missing = path.join(realRoot, "wt_gone0001");
+    await deleteCheckout(repo, missing, allowRemove, realRoot);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("an in-place group needs no origin, uses the real checkouts as dirs, and Remove leaves the real files, branches and worktree list unchanged", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-inplace-"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    const api = seedBare(ws, "api");
+    const web = seedBare(ws, "web");
+    const apiReadme = path.join(api, "readme.txt");
+    const webReadme = path.join(web, "readme.txt");
+    const apiBranch = branchOf(api);
+    const webBranch = branchOf(web);
+    const apiTrees = worktreeList(api);
+    const webTrees = worktreeList(web);
+    const { manager, worktrees, ensured, prompts } = makeManager(data, ws);
+
+    const made = await manager.addInPlaceGroup(["api", "web"]);
+    assert.equal(isWorktreeId(made.name), true);
+    assert.equal(made.label, "api + web");
+    const row = manager.repos().find((item) => item.name === made.name);
+    assert.equal(row?.inPlace, true);
+    assert.deepEqual(row?.members, ["api", "web"]);
+    const container = manager.repoPath(made.name);
+    await manager.send(made.name, "list both repos");
+    assert.equal(ensured.length, 1);
+    assert.equal(ensured[0]?.cwd, container);
+    assert.deepEqual(ensured[0]?.dirs, [api, web].map((item) => realpathSync(item)));
+    assert.match(prompts[0] ?? "", /current checkouts/);
+
+    // session-manager does not take a GitRunner. The closest check is that git's worktree list, files, and branches stay unchanged after Remove.
+    await manager.removeWorktree(made.name);
+    assert.equal(worktrees.get(made.name), null);
+    assert.equal(existsSync(apiReadme), true);
+    assert.equal(existsSync(webReadme), true);
+    assert.equal(branchOf(api), apiBranch);
+    assert.equal(branchOf(web), webBranch);
+    assert.equal(worktreeList(api), apiTrees);
+    assert.equal(worktreeList(web), webTrees);
+
+    const again = await manager.addInPlaceGroup(["api", "web"]);
+    rmSync(web, { recursive: true, force: true });
+    assert.equal(manager.repos().some((item) => item.name === again.name), false);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("the lock refuses overlapping claims and lets disjoint repos run together", async () => {
+  const data = mkdtempSync(path.join(tmpdir(), "mango-wt-lock-"));
+  const heldSends = holdSends();
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    seed(ws, "api");
+    seedBare(ws, "web");
+    seedBare(ws, "ops");
+    seedBare(ws, "qa");
+    const { manager } = makeManager(data, ws, { createAgents: heldSends.createAgents });
+
+    const first = manager.send("qa", "one");
+    const second = manager.send("qa", "two");
+    await assert.rejects(
+      () => second,
+      (error: unknown) => error instanceof SessionError && error.code === "conflict",
+    );
+    await waitUntil(() => manager.state("qa").state === "streaming");
+
+    const inPlace = await manager.addInPlaceGroup(["api", "web"]);
+    const twin = await manager.addInPlaceGroup(["api", "ops"]);
+    const held = manager.send(inPlace.name, "hold");
+    await waitUntil(() => manager.state(inPlace.name).state === "streaming");
+    const inPlaceLabel = manager.repos().find((row) => row.name === inPlace.name)?.label ?? inPlace.label;
+    await assert.rejects(
+      () => manager.send("api", "no"),
+      (error: unknown) =>
+        error instanceof SessionError &&
+        error.code === "conflict" &&
+        error.message === `api is in use by ${inPlaceLabel}. Wait for it to finish or stop it.`,
+    );
+    await assert.rejects(
+      () => manager.send(twin.name, "no"),
+      (error: unknown) => error instanceof SessionError && error.code === "conflict" && error.message.includes("api is in use by"),
+    );
+
+    const other = manager.send("ops", "unrelated");
+    await waitUntil(() => manager.state("ops").state === "streaming");
+
+    const tree = await manager.addWorktree("api", "feature/lock", true);
+    const treeSend = manager.send(tree.name, "worktree of api");
+    await waitUntil(() => manager.state(tree.name).state === "streaming");
+
+    heldSends.release();
+    await Promise.all([first, held, other, treeSend]);
+    await manager.shutdown();
+  } finally {
+    heldSends.release();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("cleanup keeps dirty or ahead copies and skips in-place records", async () => {
+  const data = realpathSync(mkdtempSync(path.join(tmpdir(), "mango-wt-clean-")));
+  const heldSends = holdSends((prompt) => prompt.includes("hold-clean"));
+  try {
+    const ws = path.join(data, "ws");
+    mkdirSync(ws);
+    const api = seed(ws, "api");
+    seedBare(ws, "web");
+    const { manager, worktrees } = makeManager(data, ws, { createAgents: heldSends.createAgents });
+
+    const fresh = await manager.addWorktree("api", "feature/fresh", true, { base: "default" });
+    const freshPath = manager.repoPath(fresh.name);
+    assert.equal(await commitsAhead(freshPath, "origin/main"), 0);
+
+    const ahead = await manager.addWorktree("api", "feature/ahead", true, { base: "default" });
+    const aheadPath = manager.repoPath(ahead.name);
+    writeFileSync(path.join(aheadPath, "ahead.txt"), "ahead\n");
+    git(aheadPath, ["add", "ahead.txt"]);
+    git(aheadPath, ["commit", "-m", "ahead"]);
+    assert.equal((await commitsAhead(aheadPath, "origin/main")) > 0, true);
+
+    const dirty = await manager.addWorktree("api", "feature/dirty", true, { base: "default" });
+    writeFileSync(path.join(manager.repoPath(dirty.name), "extra.txt"), "dirty\n");
+
+    const headCut = await manager.addWorktree("api", "feature/head", true);
+    const inPlace = await manager.addInPlaceGroup(["api", "web"]);
+    const busy = await manager.addWorktree("api", "feature/busy", true, { base: "default" });
+    const held = manager.send(busy.name, "hold-clean");
+    await waitUntil(() => manager.state(busy.name).state === "streaming");
+
+    const scanned = await manager.cleanupScan();
+    const ids = scanned.candidates.map((row) => row.id);
+    assert.equal(ids.includes(fresh.name), true);
+    assert.equal(ids.includes(ahead.name), false);
+    assert.equal(ids.includes(dirty.name), false);
+    assert.equal(ids.includes(busy.name), false);
+    assert.equal(ids.includes(inPlace.name), false);
+    assert.equal(ids.includes(headCut.name), false);
+
+    const cleaned = await manager.cleanup([fresh.name, dirty.name, inPlace.name]);
+    assert.deepEqual(cleaned.removed, [fresh.name]);
+    assert.equal(cleaned.kept.some((row) => row.id === dirty.name), true);
+    assert.equal(cleaned.kept.some((row) => row.id === inPlace.name), true);
+    assert.equal(worktrees.get(fresh.name), null);
+    assert.equal(worktrees.get(dirty.name) !== null, true);
+    assert.equal((await listLocalBranches(api.repo)).branches.some((row) => row.name === "feature/fresh"), true);
+
+    heldSends.release();
+    await held;
+    await manager.shutdown();
+  } finally {
+    heldSends.release();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+async function waitUntil(ready: () => boolean): Promise<void> {
+  const start = Date.now();
+  while (!ready()) {
+    if (Date.now() - start > 5_000) throw new Error("timed out waiting for the chat to start");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

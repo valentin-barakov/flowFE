@@ -35,6 +35,7 @@ The saved folder is a workspace. Each git repo in it has one chat file, `chats/<
 **Reason:** Valentin, 2026-11-06. One agent per repo keeps that repo on one branch. Parallel repos are the point of the workspace.
 **Rejected:** several chats per repo (needs a list and a separate `agentId` for each); one agent for the whole workspace (cannot run two repos at once).
 **See also:** D-23. The default is still one chat on the repo folder. A worktree is a second checkout, not a second chat in the same folder.
+**See also:** D-32.
 
 ### D-6: Persistence is JSON files with atomic writes, no database (accepted)
 
@@ -159,6 +160,7 @@ The default chat stays on the workspace repo folder (D-5). **New worktree** in t
 **Rejected:** a worktree for every new chat; a second chat on the same folder; deleting the branch on Remove; `--force` on a dirty tree; installing dependencies in the worktree; pointing Pull request Review at a worktree chat.
 **Accepted trade-off:** each worktree is a full checkout without `node_modules`. The agent can install there. A worktree whose parent repo is not in the current workspace is left on disk and is not listed.
 **See also:** D-30. A message can name several repos and start one chat on a group of worktrees.
+**See also:** D-32.
 
 ### D-24: ClickUp tasks are read with a personal API token, in main (accepted)
 
@@ -220,6 +222,7 @@ A New chat message that names two or more repos (`@a @b text`) opens a dialog fo
 **Rejected:** branching from the local default branch after a `git pull` in the user's checkout; adding a repo to an existing group; picking an existing branch or a base branch; a worktree on a group; `--force` on a dirty copy; deleting the branches on Remove.
 **Accepted trade-off:** creating a group needs the network and an `origin` in every repo, and fails closed. A group whose folder or one copy is deleted outside the app is dropped, and the other copies stay on disk.
 **See also:** D-31. A custom agent can start a group with `run_group` and remove one it started with `remove_group`.
+**See also:** D-32.
 
 ### D-31: A custom agent can start and remove a group, and clear a repo chat (accepted)
 
@@ -229,6 +232,19 @@ A custom agent chat has three tools. `run_group({ repos, branch, prompt })` make
 **Reason:** Valentin, 2026-12-19. A task that spans an API and its client should be startable and cleanable by an agent, with the same safety as when the user does it.
 **Rejected:** follow-up messages into an existing group; a custom agent chat rooted in a group folder; removing the group when the `run_group` call ends; a remove tool that takes any group id; a tool that removes a single worktree or an agent chat; a base branch other than the default; a tool named `remove_repo`; keeping ownership only in memory; a confirm dialog on every agent-driven remove.
 **Accepted trade-off:** creating a group needs the network and an `origin` in every repo, and fails closed. `clear_repo_chat` can erase messages the user wrote in that chat. A group agent that leaves uncommitted changes makes `remove_group` refuse.
+**See also:** D-32.
+
+### D-32: The current checkout is the default; a worktree is a per-run choice (accepted)
+
+The default chat stays on the workspace repo folder (D-5). A New chat message that names two or more repos starts one in-place chat on those current checkouts, unless the user turns on **Run in new worktree** or a named repo is busy or locked. An in-place chat is a group record whose members point at the real checkouts. Its working folder is an empty container under `userData/worktrees/<id>/`. Remove closes that chat and never runs `git worktree remove`. A single worktree started from New chat, Implement, or `run_repo` with a branch is cut from the fetched default branch. The header **New worktree** button still cuts from `HEAD`. A send is refused when another repo chat or in-place chat is busy on the same real checkout. Worktree chats claim nothing. `run_group` without `branch` starts an in-place chat. `run_repo` with `branch` makes or reuses a single worktree. `remove_worktree` removes a single worktree `run_repo` made. Cleanup deletes a worktree only when it is idle, clean, and has no commits ahead of its recorded base. Nothing is deleted on a timer or when a run ends.
+
+**Reason:** several chats can share a checkout only if the default is the current folder and a lock stops two writers. Isolation stays available when the user or the agent asks.
+
+**Rejected:** a worktree for every multi-repo chat; a new chat-id kind for in-place chats; locking custom-agent workspace edits; deleting a worktree when its run ends; `--force`; deleting branches.
+
+**Accepted trade-off:** in-place work can mix with the user's uncommitted changes. The prompt guard is advisory. A worktree has no `node_modules`. Creating from the default branch needs the network.
+
+**See also:** D-23, D-30, D-31.
 
 ## Open questions
 
