@@ -23,12 +23,9 @@ type CustomTool = {
 };
 
 export type RunSideAgent = (role: SideRole, prompt: string) => Promise<string>;
-export type RunRepo = (repo: string, prompt: string) => Promise<string>;
-export type RunGroup = (
-  repos: string[],
-  branch: string,
-  prompt: string,
-) => Promise<string>;
+export type RunRepo = (repo: string, prompt: string, branch?: string) => Promise<string>;
+export type RunGroup = (repos: string[], branch: string | null, prompt: string) => Promise<string>;
+export type RemoveWorktree = (worktree: string) => Promise<string>;
 export type RemoveGroup = (group: string) => Promise<string>;
 export type ClearRepoChat = (repo: string) => Promise<string>;
 export type RunAgent = (agent: string, prompt: string) => Promise<string>;
@@ -40,6 +37,7 @@ export type Propose = (draft: InstructionDraft) => void;
 export type Delegates = {
   runRepo?: RunRepo;
   runGroup?: RunGroup;
+  removeWorktree?: RemoveWorktree;
   removeGroup?: RemoveGroup;
   clearRepo?: ClearRepoChat;
   runAgent?: RunAgent;
@@ -116,34 +114,11 @@ const AGENT_INPUT_SCHEMA: { [key: string]: Json } = {
   required: ["agent", "prompt"],
 };
 
-const REPO_TOOL_DESCRIPTION =
-  "Send a message to one repo's chat and wait until that agent finishes. " +
-  "Pass repo: the folder name of a repo in this workspace, the same name New chat accepts after @. " +
-  "Pass prompt: the message that chat receives. The result is that agent's reply. " +
-  "The repo keeps its own conversation, and this continues it. It does not open a second chat for the repo. " +
-  "Pass one repo at a time.";
-
-const REPO_INPUT_SCHEMA: { [key: string]: Json } = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    repo: {
-      type: "string",
-      description: "Folder name of the repo, such as api.",
-    },
-    prompt: {
-      type: "string",
-      description: "The message to send to that repo's chat.",
-    },
-  },
-  required: ["repo", "prompt"],
-};
-
 const GROUP_TOOL_DESCRIPTION =
   "Start one chat on several repos at once and wait until its agent finishes. " +
-  "Mango makes a git worktree of each repo on a new branch, cut from that repo's latest default branch, so the user's own checkouts are not touched. " +
+  "Without branch, the chat edits the current checkouts. " +
+  "With branch, it makes a worktree group as today: Mango makes a git worktree of each repo on a new branch, cut from that repo's latest default branch, so the user's own checkouts are not touched. " +
   "Pass repos: two to eight folder names of repos in this workspace, the same names New chat accepts after @. " +
-  "Pass branch: a new branch name that none of those repos has yet. Pick a unique, descriptive name, and do not reuse a name from an earlier call. " +
   "Pass prompt: the whole task. The group agent does not see this conversation, so put everything it needs in the message. " +
   "The result starts with the group id, such as wt_1a2b3c4d, then the group agent's reply. Each call makes a new group. It stays in the left menu until it is removed.";
 
@@ -158,14 +133,32 @@ const GROUP_INPUT_SCHEMA: { [key: string]: Json } = {
     },
     branch: {
       type: "string",
-      description: "The new branch name, such as feature/login.",
+      description: "Optional. A new branch name. When set, the work runs in a worktree group.",
     },
     prompt: {
       type: "string",
       description: "The whole task for the group agent.",
     },
   },
-  required: ["repos", "branch", "prompt"],
+  required: ["repos", "prompt"],
+};
+
+const REMOVE_WORKTREE_TOOL_DESCRIPTION =
+  "Remove a single worktree chat that run_repo made with a branch: its checkout and its row. " +
+  "Pass worktree: the worktree id from the run_repo result, such as wt_1a2b3c4d. " +
+  "It is refused while the chat is running and while the checkout has uncommitted changes, and then nothing is removed. " +
+  "The branch and its commits stay. Remove a worktree only when the user or your instructions say to clean up.";
+
+const REMOVE_WORKTREE_INPUT_SCHEMA: { [key: string]: Json } = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    worktree: {
+      type: "string",
+      description: "The worktree id from the run_repo result.",
+    },
+  },
+  required: ["worktree"],
 };
 
 const REMOVE_GROUP_TOOL_DESCRIPTION =
@@ -240,6 +233,7 @@ export function customTools(
     run_architect: sideTool("architect", runSide),
     ...(delegates.runRepo === undefined ? {} : { run_repo: repoTool(delegates.runRepo) }),
     ...(delegates.runGroup === undefined ? {} : { run_group: groupTool(delegates.runGroup) }),
+    ...(delegates.removeWorktree === undefined ? {} : { remove_worktree: removeWorktreeTool(delegates.removeWorktree) }),
     ...(delegates.removeGroup === undefined ? {} : { remove_group: removeGroupTool(delegates.removeGroup) }),
     ...(delegates.clearRepo === undefined ? {} : { clear_repo_chat: clearRepoTool(delegates.clearRepo) }),
     ...(delegates.runAgent === undefined ? {} : { ask_agent: agentTool(delegates.runAgent) }),
@@ -326,14 +320,36 @@ function agentTool(runAgent: RunAgent): CustomTool {
 }
 
 function repoTool(runRepo: RunRepo): CustomTool {
-  return delegateTool({
-    description: REPO_TOOL_DESCRIPTION,
-    schema: REPO_INPUT_SCHEMA,
-    keys: ["repo", "prompt"],
-    missing: "Pass repo and prompt.",
-    run: ({ repo = "", prompt = "" }) => runRepo(repo, prompt),
-    fail: (error) => toolFailure(error, "The repo chat was stopped", "The repo chat failed"),
-  });
+  return {
+    description:
+      "Send a message to one repo and wait until that agent finishes. " +
+      "Pass repo: the folder name of a repo in this workspace, the same name New chat accepts after @. " +
+      "Pass prompt: the message that chat receives. " +
+      "Without branch, this continues that repo's existing chat, on its current checkout. " +
+      "Pass branch when this task must not touch the user's checkout, or when another task is already using that repo: Mango makes or reuses a git worktree on that new branch, cut from the default branch. " +
+      "The result is that agent's reply.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        repo: { type: "string", description: "Folder name of the repo, such as api." },
+        prompt: { type: "string", description: "The message to send to that repo's chat." },
+        branch: { type: "string", description: "Optional. A new branch name. When set, the work runs in a worktree." },
+      },
+      required: ["repo", "prompt"],
+    },
+    execute: async (args) => {
+      const repo = typeof args.repo === "string" ? args.repo.trim() : "";
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      const branch = typeof args.branch === "string" ? args.branch.trim() : "";
+      if (repo === "" || prompt === "") return toolError("Pass repo and prompt.");
+      try {
+        return await runRepo(repo, prompt, branch === "" ? undefined : branch);
+      } catch (error) {
+        return toolFailure(error, "The repo chat was stopped", "The repo chat failed");
+      }
+    },
+  };
 }
 
 function groupTool(runGroup: RunGroup): CustomTool {
@@ -349,16 +365,11 @@ function groupTool(runGroup: RunGroup): CustomTool {
         : [];
       const branch = typeof args.branch === "string" ? args.branch.trim() : "";
       const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-      if (
-        repos.length === 0 ||
-        repos.some((repo) => repo === "") ||
-        branch === "" ||
-        prompt === ""
-      ) {
-        return toolError("Pass repos (the folder names), branch, and prompt.");
+      if (repos.length === 0 || repos.some((repo) => repo === "") || prompt === "") {
+        return toolError("Pass repos (the folder names) and prompt.");
       }
       try {
-        return await runGroup(repos, branch, prompt);
+        return await runGroup(repos, branch === "" ? null : branch, prompt);
       } catch (error) {
         return toolFailure(
           error,
@@ -368,6 +379,22 @@ function groupTool(runGroup: RunGroup): CustomTool {
       }
     },
   };
+}
+
+function removeWorktreeTool(removeWorktree: RemoveWorktree): CustomTool {
+  return delegateTool({
+    description: REMOVE_WORKTREE_TOOL_DESCRIPTION,
+    schema: REMOVE_WORKTREE_INPUT_SCHEMA,
+    keys: ["worktree"],
+    missing: "Pass worktree: the worktree id from the run_repo result.",
+    run: ({ worktree = "" }) => removeWorktree(worktree),
+    fail: (error) =>
+      toolFailure(
+        error,
+        "The remove was stopped",
+        "The worktree could not be removed",
+      ),
+  });
 }
 
 function removeGroupTool(removeGroup: RemoveGroup): CustomTool {

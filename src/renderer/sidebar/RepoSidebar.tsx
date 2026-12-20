@@ -24,6 +24,7 @@ type RepoSidebarProps = {
   onOpen: (name: string) => void;
   onOpenSide: (name: string) => void;
   onNew: () => void;
+  onCleanup: () => void;
   onJira: () => void;
   onClickup: () => void;
   onGithubPrs: () => void;
@@ -55,6 +56,7 @@ export function RepoSidebar({
   onOpen,
   onOpenSide,
   onNew,
+  onCleanup,
   onJira,
   onClickup,
   onGithubPrs,
@@ -78,6 +80,9 @@ export function RepoSidebar({
       <div className="sidebar-scroll">
         <button type="button" className="btn" onClick={onNew}>
           New chat
+        </button>
+        <button type="button" className="btn" onClick={onCleanup}>
+          Clean up worktrees
         </button>
         <button type="button" className="btn mark-btn" aria-current={jiraActive ? "page" : undefined} onClick={onJira}>
           <JiraIcon />
@@ -184,7 +189,9 @@ export function RepoSidebar({
             <p>
               {confirming.agent
                 ? `This takes ${confirming.label} off the list. The conversation is kept: open Agents and pick the agent to find it under Past chats.`
-                : confirming.group
+                : confirming.inPlace
+                  ? `Close this chat? Your repos are not changed.`
+                  : confirming.group
                   ? `This deletes the checkout of every repo in ${confirming.label} when none of them has uncommitted changes. If one does, nothing is deleted. The branches stay.`
                   : confirming.worktree
                     ? `This deletes the checkout for ${confirming.label} when it has no uncommitted changes. The branch stays. A checkout with uncommitted changes is kept.`
@@ -205,7 +212,7 @@ export function RepoSidebar({
                   else onRemove(name);
                 }}
               >
-                {confirming.agent ? "Close chat" : "Remove chat"}
+                {confirming.agent || confirming.inPlace ? "Close chat" : "Remove chat"}
               </button>
             </div>
           </div>

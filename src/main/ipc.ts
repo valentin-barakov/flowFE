@@ -3,7 +3,7 @@ import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { ZodError } from "zod";
 import { isAgentChatId } from "../shared/custom-agents.js";
 import { isBuilderId } from "../shared/instruction-draft.js";
-import { COMMANDS, failure, type CommandChannel, type FlowEvent, type InputOf, type OutputOf, type Result } from "../shared/ipc.js";
+import { COMMANDS, failure, isWorktreeId, type CommandChannel, type FlowEvent, type InputOf, type OutputOf, type Result } from "../shared/ipc.js";
 import type { SessionManager } from "./chat/session-manager.js";
 import { SessionError } from "./chat/chat-session.js";
 import { AgentStoreError, type CustomAgentStore } from "./store/agent-store.js";
@@ -107,15 +107,28 @@ async function run<C extends CommandChannel>(
       return manager.branches((input as InputOf<"flow:worktree.branches">).repo) as Promise<OutputOf<C>>;
     case "flow:worktree.add": {
       const body = input as InputOf<"flow:worktree.add">;
-      return manager.addWorktree(body.repo, body.branch, body.create) as Promise<OutputOf<C>>;
+      return manager.addWorktree(body.repo, body.branch, body.create, {
+        ...(body.base === undefined ? {} : { base: body.base }),
+        ...(body.reuse === undefined ? {} : { reuse: body.reuse }),
+      }) as Promise<OutputOf<C>>;
     }
     case "flow:worktree.addGroup": {
       const body = input as InputOf<"flow:worktree.addGroup">;
       return manager.addWorktreeGroup(body.repos, body.branch) as Promise<OutputOf<C>>;
     }
+    case "flow:worktree.addInPlace": {
+      const body = input as InputOf<"flow:worktree.addInPlace">;
+      return manager.addInPlaceGroup(body.repos) as Promise<OutputOf<C>>;
+    }
     case "flow:worktree.remove":
       await manager.removeWorktree((input as InputOf<"flow:worktree.remove">).repo);
       return {} as OutputOf<C>;
+    case "flow:worktree.cleanupScan":
+      return manager.cleanupScan() as Promise<OutputOf<C>>;
+    case "flow:worktree.cleanup": {
+      const body = input as InputOf<"flow:worktree.cleanup">;
+      return manager.cleanup(body.ids) as Promise<OutputOf<C>>;
+    }
     case "flow:chat.send": {
       const body = input as InputOf<"flow:chat.send">;
       return manager.send(body.repo, body.text) as Promise<OutputOf<C>>;
@@ -291,7 +304,8 @@ async function run<C extends CommandChannel>(
       const body = input as InputOf<"flow:cursor.openFile">;
       const workspace = manager.workspace();
       const root = chatRoot(manager, workspace, body.repo);
-      await openCursorFile(workspace, root, {
+      const owners = { root: workspace.root, repos: chatOwners(manager, workspace, body.repo) };
+      await openCursorFile(owners, root, {
         path: body.path,
         ...(body.line !== undefined ? { line: body.line } : {}),
         ...(body.col !== undefined ? { col: body.col } : {}),
@@ -302,7 +316,8 @@ async function run<C extends CommandChannel>(
       const body = input as InputOf<"flow:markdown.open">;
       const workspace = manager.workspace();
       const root = chatRoot(manager, workspace, body.repo);
-      const found = locateWorkspaceMarkdown(workspace, root, { path: body.path });
+      const owners = { root: workspace.root, repos: chatOwners(manager, workspace, body.repo) };
+      const found = locateWorkspaceMarkdown(owners, root, { path: body.path });
       host.openPreview(found.repo, found.relativePath);
       return {} as OutputOf<C>;
     }
@@ -387,14 +402,23 @@ async function run<C extends CommandChannel>(
   }
 }
 
-/** Agent chat or builder chat → the folder it works in. Any other name → that repo's folder. */
+/** Agent chat, builder chat, or worktree id → the folder it works in. Any other name → that repo's folder. */
 function chatRoot(manager: SessionManager, workspace: ReturnType<SessionManager["workspace"]>, repo: string): string {
   const root =
-    isAgentChatId(repo) || isBuilderId(repo)
+    isAgentChatId(repo) || isBuilderId(repo) || isWorktreeId(repo)
       ? manager.repoPath(repo)
       : workspace.repos.find((entry) => entry.name === repo)?.path;
   if (root === undefined) throw new SessionError("not_found", "Unknown repo", false);
   return root;
+}
+
+function chatOwners(
+  manager: SessionManager,
+  workspace: ReturnType<SessionManager["workspace"]>,
+  repo: string,
+): { name: string; path: string }[] {
+  const extra = manager.chatCheckouts(repo);
+  return extra.length === 0 ? [...workspace.repos] : [...workspace.repos, ...extra];
 }
 
 async function pickFolder(host: IpcHost): Promise<{ folder: string | null }> {

@@ -42,13 +42,13 @@ function skillBlock(skills: readonly PromptSkill[]): string[] {
 }
 
 const RUN_REPO =
-  "To work inside one repo, call run_repo with that repo's folder name and the message it should receive, and wait. The result is that repo agent's reply. The repo keeps its own chat, and this continues it. Pass one repo at a time.";
+  "To work inside one repo, call run_repo with that repo's folder name and the message it should receive, and wait. Without branch, this continues that repo's chat on the current checkout. Pass branch when two tasks on the same repo must run in parallel, or when the task must not touch the user's checkout. The result is that agent's reply.";
 
 const RUN_GROUP =
-  "To change two or more repos together on one branch, call run_group with the repo folder names, a new unique branch name, and the whole task, and wait. The group agent does not see this conversation, so put everything it needs in the task. The result starts with the group id, then the group agent's reply. The group stays in the left menu for the user to review and keep talking to. To work in one repo, use run_repo instead.";
+  "To change two or more repos together, call run_group with the repo folder names and the whole task, and wait. Without branch, the chat edits the user's current checkouts. Pass branch when the work must not touch those checkouts: Mango then makes a worktree of each repo on that new branch. The group agent does not see this conversation, so put everything it needs in the task. The result starts with the chat id, then the reply. To work in one repo, use run_repo instead.";
 
 const REMOVE_CHATS =
-  "Leave a group or a repo chat open unless the user or your instructions tell you to clean up. To remove a group you made with run_group, call remove_group with its id. It is refused while the group agent runs and while any repo has uncommitted changes, so ask the group agent to commit first when needed. Branches always stay. To erase a repo chat you used with run_repo, call clear_repo_chat. That deletes every message in it, including the user's, so use it only when told to.";
+  "Leave a group, a worktree, or a repo chat open unless the user or your instructions tell you to clean up. To remove a group you made with run_group, call remove_group with its id. To remove a single worktree you made with run_repo and a branch, call remove_worktree with its id. Both refuse while the chat runs and while a copy has uncommitted changes. Branches always stay. To erase a repo chat you used with run_repo, call clear_repo_chat. That deletes every message in it, including the user's, so use it only when told to.";
 
 const ASK_AGENT =
   "To get help from another custom agent, call ask_agent with that agent's name and the message it should receive, and wait. The result is that agent's reply. Each call opens a new chat of that agent, so put everything it needs in the message. Do not ask an agent that is already waiting on you.";

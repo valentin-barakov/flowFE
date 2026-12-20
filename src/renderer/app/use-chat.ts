@@ -1,18 +1,20 @@
 // Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
 import type { Dispatch } from "react";
-import { composePrompt } from "../../shared/implement.js";
+import { composePrompt, ticketBranch } from "../../shared/implement.js";
 import type { InstructionKind } from "../../shared/instruction-draft.js";
 import {
   BUSY_CAP_MESSAGE,
   GROUP_MAX_REPOS,
   MAX_BUSY_REPOS,
   busyRepoMessage,
+  inUseMessage,
+  isWorktreeId,
   type Answers,
   type Failure,
 } from "../../shared/ipc.js";
 import { parseMention } from "../../shared/mention.js";
 import type { ImplementInput } from "../implement/types.js";
-import { busyRepoNames, emptySlice, isBusyState, shouldLeaveAfterReset, workspaceRepos, type Action, type AppState } from "../state.js";
+import { busyRepoNames, emptySlice, isBusyState, lockedRepoNames, shouldLeaveAfterReset, workspaceRepos, type Action, type AppState } from "../state.js";
 import { bannerFrom } from "./banner.js";
 import type { SessionApi } from "./use-session.js";
 
@@ -27,6 +29,13 @@ export function useChat(options: {
 
   /** Resolves to the failure, or null when the run started. `restoreDraft: false` keeps the failed text out of the chat box. */
   async function sendRepo(repo: string, text: string, sendOptions: { restoreDraft?: boolean } = {}): Promise<Failure | null> {
+    if (!isWorktreeId(repo)) {
+      const locked = lockedRepoNames(stateRef.current);
+      if (locked.includes(repo)) {
+        const holder = stateRef.current.repos.find((row) => row.inPlace === true && row.members?.includes(repo) && isBusyState(row.state));
+        return { code: "conflict", message: inUseMessage(repo, holder?.label ?? "another chat"), retryable: false };
+      }
+    }
     const box = session.bucket(repo);
     box.hold = true;
     dispatch({ type: "sending", repo, text });
@@ -73,6 +82,11 @@ export function useChat(options: {
   async function startReview(repo: string, text: string): Promise<string | null> {
     const running = busyRepoNames(stateRef.current);
     if (running.includes(repo)) return busyRepoMessage(repo);
+    const locked = lockedRepoNames(stateRef.current);
+    if (locked.includes(repo)) {
+      const holder = stateRef.current.repos.find((row) => row.inPlace === true && row.members?.includes(repo));
+      return inUseMessage(repo, holder?.label ?? "another chat");
+    }
     if (running.length >= MAX_BUSY_REPOS) return BUSY_CAP_MESSAGE;
     if (stateRef.current.chats[repo]?.loaded !== true) {
       const loaded = await session.loadRepo(repo);
@@ -98,6 +112,9 @@ export function useChat(options: {
         return;
       }
       const running = busyRepoNames(stateRef.current);
+      const locked = lockedRepoNames(stateRef.current);
+      const useWorktree = stateRef.current.homeUseWorktree;
+      const presetBranch = stateRef.current.homeWorktreeBranch;
       if (parsed.repos.length > 1) {
         if (parsed.repos.length > GROUP_MAX_REPOS) {
           dispatch({ type: "home-notice", notice: `Pick at most ${GROUP_MAX_REPOS} repos.` });
@@ -107,7 +124,20 @@ export function useChat(options: {
           dispatch({ type: "home-notice", notice: BUSY_CAP_MESSAGE });
           return;
         }
-        dispatch({ type: "open-group-prompt", prompt: { repos: parsed.repos, text: parsed.text } });
+        const busyRepo = parsed.repos.find((name) => running.includes(name) || locked.includes(name)) ?? null;
+        if (useWorktree || busyRepo !== null) {
+          dispatch({
+            type: "open-group-prompt",
+            prompt: { repos: parsed.repos, text: parsed.text, busyRepo },
+          });
+          return;
+        }
+        const made = await startInPlace(parsed.repos, parsed.text);
+        if (made !== null) {
+          dispatch({ type: "home-notice", notice: made });
+          return;
+        }
+        handedOff = true;
         return;
       }
       const repo = parsed.repos[0];
@@ -115,20 +145,32 @@ export function useChat(options: {
         dispatch({ type: "home-notice", notice: "Pick a repo with @." });
         return;
       }
-      const blocked = busyRepoMessage(repo);
-      if (running.includes(repo)) {
-        dispatch({ type: "home-notice", notice: blocked });
-        return;
-      }
       if (running.length >= MAX_BUSY_REPOS) {
         dispatch({ type: "home-notice", notice: BUSY_CAP_MESSAGE });
+        return;
+      }
+      const repoBusy = running.includes(repo) || locked.includes(repo);
+      if (presetBranch !== null) {
+        const failed = await startHomeWorktree(repo, presetBranch, parsed.text, true);
+        if (failed !== null) {
+          dispatch({ type: "home-notice", notice: failed });
+          return;
+        }
+        handedOff = true;
+        return;
+      }
+      if (useWorktree || repoBusy) {
+        dispatch({
+          type: "open-worktree-prompt",
+          prompt: { repo, text: parsed.text, busy: repoBusy },
+        });
         return;
       }
       const slice = stateRef.current.chats[repo];
       if (slice?.loaded !== true) {
         const loaded = await session.loadRepo(repo);
         if (loaded !== null && isBusyState(loaded)) {
-          dispatch({ type: "home-notice", notice: blocked });
+          dispatch({ type: "home-notice", notice: busyRepoMessage(repo) });
           return;
         }
       }
@@ -216,6 +258,48 @@ export function useChat(options: {
     }
     dispatch({ type: "close-group-prompt" });
     dispatch({ type: "home-draft", draft: "" });
+    dispatch({ type: "home-use-worktree", on: false });
+    dispatch({ type: "home-worktree-branch", branch: null });
+    await sendRepo(result.value.name, text);
+    return null;
+  }
+
+  /** New chat in-place start. Resolves to an error text, or null when the chat opened (a failed send then shows in its chat). */
+  async function startInPlace(repos: string[], text: string): Promise<string | null> {
+    const made = await window.flow.invoke("flow:worktree.addInPlace", { repos });
+    if (!made.ok) return made.error.message;
+    dispatch({ type: "home-draft", draft: "" });
+    dispatch({ type: "home-use-worktree", on: false });
+    dispatch({ type: "home-worktree-branch", branch: null });
+    await session.refreshRepos();
+    await session.openChat(made.value.name);
+    await sendRepo(made.value.name, text);
+    return null;
+  }
+
+  async function startHomeWorktree(repo: string, branch: string, text: string, reuse: boolean): Promise<string | null> {
+    const result = await window.flow.invoke("flow:worktree.add", {
+      repo,
+      branch,
+      create: true,
+      base: "default",
+      ...(reuse ? { reuse: true } : {}),
+    });
+    if (!result.ok) return result.error.message;
+    try {
+      await session.refreshRepos();
+      await session.openChat(result.value.name);
+    } catch (error) {
+      const detail = error instanceof Error && error.message.trim() !== "" ? error.message : "The worktree chat could not be opened.";
+      const message = `Worktree created, but it could not be opened: ${detail}`;
+      dispatch({ type: "close-worktree-prompt" });
+      dispatch({ type: "home-notice", notice: message });
+      return message;
+    }
+    dispatch({ type: "close-worktree-prompt" });
+    dispatch({ type: "home-draft", draft: "" });
+    dispatch({ type: "home-use-worktree", on: false });
+    dispatch({ type: "home-worktree-branch", branch: null });
     await sendRepo(result.value.name, text);
     return null;
   }
@@ -245,6 +329,29 @@ export function useChat(options: {
     await leaveRow(repo, "flow:worktree.remove");
   }
 
+  async function scanWorktreeCleanup(): Promise<{ id: string; label: string; hasHistory: boolean }[] | string> {
+    const result = await window.flow.invoke("flow:worktree.cleanupScan", {});
+    if (!result.ok) return result.error.message;
+    return result.value.candidates;
+  }
+
+  /** Resolves to an error text, or null when the cleanup call finished. */
+  async function cleanWorktrees(ids: string[]): Promise<string | null> {
+    const open = stateRef.current.view.kind === "repo" ? stateRef.current.view.repo : null;
+    const result = await window.flow.invoke("flow:worktree.cleanup", { ids });
+    if (!result.ok) return result.error.message;
+    const listed = await window.flow.invoke("flow:repos.list", {});
+    if (listed.ok) dispatch({ type: "repos", repos: listed.value.repos });
+    else await session.refreshRepos();
+    if (open === null || !result.value.removed.includes(open)) return null;
+    const viewing = stateRef.current.view.kind === "repo" && stateRef.current.view.repo === open;
+    if (!viewing) return null;
+    const opened = listed.ok ? workspaceRepos(listed.value.repos) : [];
+    if (opened.length === 1 && opened[0] !== undefined) await session.openChat(opened[0].name);
+    else dispatch({ type: "open-home" });
+    return null;
+  }
+
   async function startCustomAgent(id: string): Promise<string | null> {
     const started = await window.flow.invoke("flow:customAgents.start", { id });
     if (!started.ok) return started.error.message;
@@ -267,6 +374,11 @@ export function useChat(options: {
     const { text } = composePrompt(config, fetched.ok ? fetched.value : input.summary);
     if (config.target.kind === "repo") {
       dispatch({ type: "implement-ticket", text });
+      if (config.runIn === "worktree") {
+        const ticket = fetched.ok ? fetched.value : input.summary;
+        dispatch({ type: "home-use-worktree", on: true });
+        dispatch({ type: "home-worktree-branch", branch: ticketBranch(ticket) });
+      }
       if (note !== null) dispatch({ type: "home-notice", notice: note });
       return null;
     }
@@ -364,7 +476,11 @@ export function useChat(options: {
     loadWorktreeBranches,
     addWorktree,
     startGroup,
+    startInPlace,
+    startHomeWorktree,
     removeWorktree,
+    scanWorktreeCleanup,
+    cleanWorktrees,
     startCustomAgent,
     implementTicket,
     reopenAgentChat,

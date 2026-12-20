@@ -106,17 +106,50 @@ export type ImplementTarget = z.infer<typeof ImplementTargetSchema>;
 
 export const DEFAULT_TEMPLATE = "Implement this ticket.\n\n{{ticket}}\n\nWork in {{repo}}";
 
+export const ImplementRunInSchema = z.enum(["current", "worktree"]);
+export type ImplementRunIn = z.infer<typeof ImplementRunInSchema>;
+
 export const ImplementConfigSchema = z
   .object({
     target: ImplementTargetSchema,
     skill: SkillRefSchema.nullable(),
     template: z.string().max(TEMPLATE_MAX),
+    runIn: ImplementRunInSchema.default("current"),
   })
   .strict();
 export type ImplementConfig = z.infer<typeof ImplementConfigSchema>;
 
 export function defaultImplementConfig(): ImplementConfig {
-  return { target: { kind: "repo", folder: null }, skill: null, template: DEFAULT_TEMPLATE };
+  return { target: { kind: "repo", folder: null }, skill: null, template: DEFAULT_TEMPLATE, runIn: "current" };
+}
+
+/** Branch name suggested from a New chat message. Empty slug becomes feature/chat. */
+export function branchFromText(text: string): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50)
+    .replace(/-+$/g, "");
+  return slug === "" ? "feature/chat" : `feature/${slug}`;
+}
+
+const BRANCH_OK = (name: string): boolean =>
+  name.trim() !== "" && name.length <= 250 && !name.includes("\0") && !name.startsWith("-");
+
+/** Branch name for a ticket. Falls back to feature/<key> when the slug is empty or the name is not a valid branch. */
+export function ticketBranch(ticket: Pick<TicketContext, "key" | "title">): string {
+  const key = ticket.key.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "ticket";
+  const slug = ticket.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50)
+    .replace(/-+$/g, "");
+  const named = slug === "" ? `feature/${key}` : `feature/${key}-${slug}`;
+  if (BRANCH_OK(named)) return named;
+  const fallback = `feature/${key}`;
+  return BRANCH_OK(fallback) ? fallback : "feature/ticket";
 }
 
 /** The config plus what changed while main checked it against the agents, skills, and repos that exist now. */

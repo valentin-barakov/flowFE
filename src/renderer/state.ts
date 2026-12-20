@@ -65,7 +65,10 @@ export type ChatSlice = {
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
 
 /** The New chat message that named several repos, waiting for a branch name. */
-export type GroupPrompt = { repos: string[]; text: string };
+export type GroupPrompt = { repos: string[]; text: string; busyRepo: string | null };
+
+/** The New chat message for one repo that needs a worktree, waiting for a branch name. */
+export type WorktreePrompt = { repo: string; text: string; busy: boolean };
 
 /** What the right drawer shows. Add a kind here and one line in DrawerHost to add a drawer. */
 export type DrawerContent = { kind: "implement" };
@@ -96,7 +99,10 @@ export type AppState = {
   watchingRepo: string | null;
   homeDraft: string;
   homeNotice: string | null;
+  homeUseWorktree: boolean;
+  homeWorktreeBranch: string | null;
   groupPrompt: GroupPrompt | null;
+  worktreePrompt: WorktreePrompt | null;
   /** New chat is showing folder buttons for an Implement draft. */
   homePickFolder: boolean;
   /** The right drawer. Null when closed. It stays open while the user moves between ticket panes. */
@@ -201,6 +207,8 @@ export type SidebarRow = {
   worktree: boolean;
   /** True for a worktree chat that covers several repos. */
   group: boolean;
+  /** True when that group edits the real checkouts. */
+  inPlace: boolean;
   /** True for a chat of a custom agent. Those rows stay in the menu with no history, like a worktree. */
   agent: boolean;
   status: "idle" | "running" | "waiting" | "error";
@@ -240,6 +248,7 @@ export function sidebarRows(state: AppState): SidebarRow[] {
       label: row.label,
       worktree: row.worktree,
       group: row.members !== undefined,
+      inPlace: row.inPlace === true,
       agent: row.agent === true,
       status,
       unseen: slice?.unseen === true,
@@ -281,6 +290,16 @@ export function busyRepoNames(state: AppState): string[] {
     if (isBusyState(slice.chatState)) names.push(name);
   }
   return names;
+}
+
+export function lockedRepoNames(state: AppState): string[] {
+  const names = new Set<string>();
+  for (const row of state.repos) {
+    if (row.inPlace !== true || row.members === undefined) continue;
+    if (!isBusyState(shownStatus(row.state, state.chats[row.name]))) continue;
+    for (const member of row.members) names.add(member);
+  }
+  return [...names];
 }
 
 export function anyBusy(state: AppState): boolean {
@@ -358,8 +377,12 @@ export type Action =
     }
   | { type: "home-draft"; draft: string }
   | { type: "home-notice"; notice: string | null }
+  | { type: "home-use-worktree"; on: boolean }
+  | { type: "home-worktree-branch"; branch: string | null }
   | { type: "open-group-prompt"; prompt: GroupPrompt }
   | { type: "close-group-prompt" }
+  | { type: "open-worktree-prompt"; prompt: WorktreePrompt }
+  | { type: "close-worktree-prompt" }
   /** Leave Jira for New chat, with the ticket prompt already in the box. */
   | { type: "implement-ticket"; text: string }
   | { type: "draft"; repo: string; draft: string }
@@ -406,7 +429,10 @@ export const initialState: AppState = {
   watchingRepo: null,
   homeDraft: "",
   homeNotice: null,
+  homeUseWorktree: false,
+  homeWorktreeBranch: null,
   groupPrompt: null,
+  worktreePrompt: null,
   homePickFolder: false,
   drawer: null,
 };
@@ -540,6 +566,8 @@ export function reducer(state: AppState, action: Action): AppState {
         ...NO_PANE,
         drawer: null,
         watchingRepo: null,
+        homeUseWorktree: false,
+        homeWorktreeBranch: null,
         chats: { ...state.chats, [action.repo]: { ...current, unseen: false } },
       };
     }
@@ -602,10 +630,18 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, homeDraft: action.draft };
     case "home-notice":
       return { ...state, homeNotice: action.notice };
+    case "home-use-worktree":
+      return { ...state, homeUseWorktree: action.on };
+    case "home-worktree-branch":
+      return { ...state, homeWorktreeBranch: action.branch };
     case "open-group-prompt":
       return { ...state, groupPrompt: action.prompt, homeNotice: null };
     case "close-group-prompt":
       return { ...state, groupPrompt: null };
+    case "open-worktree-prompt":
+      return { ...state, worktreePrompt: action.prompt, homeNotice: null };
+    case "close-worktree-prompt":
+      return { ...state, worktreePrompt: null };
     case "draft":
       return withSlice(state, action.repo, (slice) => ({ ...slice, draft: action.draft }));
     case "sending": {

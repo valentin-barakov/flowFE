@@ -116,6 +116,7 @@ export type RepoSession = {
   dispose(): Promise<void>;
   shutdown(): Promise<void>;
   whenSettled(runId: string): Promise<RunSettlement>;
+  lastTool(): { runId: string; toolCallId: string; name: string } | null;
 };
 
 export function createRepoSession(options: RepoSessionOptions): RepoSession {
@@ -137,6 +138,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
   const waiters = new Map<string, (result: RunSettlement) => void>();
   let generation = 0;
   let shuttingDown = false;
+  let lastRunningTool: { runId: string; toolCallId: string; name: string } | null = null;
 
   function emitState(): void {
     emit({ type: "chat.state", runId: run?.id ?? "session", state });
@@ -407,6 +409,11 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       return;
     }
     if (event.type === "tool") {
+      if (event.status === "running") {
+        lastRunningTool = { runId: run.id, toolCallId: event.toolCallId, name: event.name };
+      } else if (lastRunningTool?.toolCallId === event.toolCallId) {
+        lastRunningTool = null;
+      }
       let offset = run.toolOffsets.get(event.toolCallId);
       if (offset === undefined) {
         offset = run.text.length;
@@ -681,6 +688,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     dispose,
     shutdown,
     whenSettled,
+    lastTool: () => lastRunningTool,
   };
 }
 

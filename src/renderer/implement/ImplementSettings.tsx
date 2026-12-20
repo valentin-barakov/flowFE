@@ -160,6 +160,29 @@ export function ImplementSettings({ onDirty }: { onDirty: (dirty: boolean) => vo
         </label>
       </fieldset>
       {draft.target.kind === "repo" ? (
+        <fieldset>
+          <legend>Run in</legend>
+          <label className="check">
+            <input
+              type="radio"
+              name="implement-run-in"
+              checked={draft.runIn === "current"}
+              onChange={() => setDraft({ ...draft, runIn: "current" })}
+            />
+            Current checkout
+          </label>
+          <label className="check">
+            <input
+              type="radio"
+              name="implement-run-in"
+              checked={draft.runIn === "worktree"}
+              onChange={() => setDraft({ ...draft, runIn: "worktree" })}
+            />
+            New worktree
+          </label>
+        </fieldset>
+      ) : null}
+      {draft.target.kind === "repo" ? (
         <label>
           Default folder
           <select

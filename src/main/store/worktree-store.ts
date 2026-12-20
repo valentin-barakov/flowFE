@@ -7,24 +7,44 @@ import { writeAtomic } from "./atomic-write.js";
 const MemberSchema = z.object({
   parentName: z.string().min(1),
   parentPath: z.string().min(1),
-  /** The default branch the copy was cut from, without `origin/`. */
-  base: z.string().min(1),
+  /** The default branch the copy was cut from, without `origin/`. Absent on an in-place member. */
+  base: z.string().min(1).optional(),
   path: z.string().min(1),
 });
 
 export type WorktreeMember = z.infer<typeof MemberSchema>;
 
-const RecordSchema = z.object({
-  id: z.string().regex(/^wt_[0-9a-f]{8}$/),
-  parentName: z.string().min(1),
-  parentPath: z.string().min(1),
-  branch: z.string().min(1),
-  path: z.string().min(1),
-  /** Present for a group chat. `path` is then the group folder. */
-  members: z.array(MemberSchema).min(1).max(8).optional(),
-  /** True when `run_group` made this group. `remove_group` removes only these. */
-  fromAgent: z.literal(true).optional(),
-});
+const RecordSchema = z
+  .object({
+    id: z.string().regex(/^wt_[0-9a-f]{8}$/),
+    parentName: z.string().min(1),
+    parentPath: z.string().min(1),
+    branch: z.string(),
+    path: z.string().min(1),
+    members: z.array(MemberSchema).min(1).max(8).optional(),
+    fromAgent: z.literal(true).optional(),
+    base: z.string().min(1).optional(),
+    /** True when this group chat edits the real checkouts. `path` is then an empty container folder. */
+    inPlace: z.literal(true).optional(),
+  })
+  .superRefine((record, ctx) => {
+    if (record.inPlace === true) {
+      if (record.members === undefined) {
+        ctx.addIssue({ code: "custom", message: "An in-place chat needs members.", path: ["members"] });
+      }
+      return;
+    }
+    if (record.branch.trim() === "") {
+      ctx.addIssue({ code: "custom", message: "Bad branch", path: ["branch"] });
+    }
+    if (record.members !== undefined) {
+      for (const [index, member] of record.members.entries()) {
+        if (member.base === undefined) {
+          ctx.addIssue({ code: "custom", message: "A worktree member needs a base.", path: ["members", index, "base"] });
+        }
+      }
+    }
+  });
 
 export type WorktreeRecord = z.infer<typeof RecordSchema>;
 

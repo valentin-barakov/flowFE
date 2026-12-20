@@ -1,6 +1,7 @@
-import type { GroupPrompt } from "../state.js";
+import type { GroupPrompt, WorktreePrompt } from "../state.js";
 import { GroupWorktreeDialog } from "./GroupWorktreeDialog.js";
 import { MentionComposer } from "./MentionComposer.js";
+import { RunInWorktreeDialog } from "./RunInWorktreeDialog.js";
 
 type NewChatProps = {
   repos: readonly string[];
@@ -8,11 +9,19 @@ type NewChatProps = {
   notice: string | null;
   pending: boolean;
   pickFolder: boolean;
+  useWorktree: boolean;
   onDraft: (draft: string) => void;
   onSend: () => void;
+  onUseWorktree: (on: boolean) => void;
   group: GroupPrompt | null;
+  groupBranch: string;
   onGroupCreate: (branch: string) => Promise<string | null>;
   onGroupCancel: () => void;
+  worktree: WorktreePrompt | null;
+  worktreeBranch: string;
+  hideWorktreeBranch: boolean;
+  onWorktreeCreate: (branch: string) => Promise<string | null>;
+  onWorktreeCancel: () => void;
 };
 
 export function NewChat({
@@ -21,11 +30,19 @@ export function NewChat({
   notice,
   pending,
   pickFolder,
+  useWorktree,
   onDraft,
   onSend,
+  onUseWorktree,
   group,
+  groupBranch,
   onGroupCreate,
   onGroupCancel,
+  worktree,
+  worktreeBranch,
+  hideWorktreeBranch,
+  onWorktreeCreate,
+  onWorktreeCancel,
 }: NewChatProps) {
   return (
     <section className="home">
@@ -58,12 +75,37 @@ export function NewChat({
           onChange={onDraft}
           onSend={onSend}
         />
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={useWorktree}
+            disabled={pending}
+            onChange={(event) => onUseWorktree(event.target.checked)}
+          />
+          Run in new worktree
+        </label>
         <button type="submit" className="btn primary" disabled={pending || draft.trim() === ""}>
           Send
         </button>
       </form>
       {group !== null ? (
-        <GroupWorktreeDialog repos={group.repos} onClose={onGroupCancel} onCreate={onGroupCreate} />
+        <GroupWorktreeDialog
+          repos={group.repos}
+          busyRepo={group.busyRepo}
+          initialBranch={groupBranch}
+          onClose={onGroupCancel}
+          onCreate={onGroupCreate}
+        />
+      ) : null}
+      {worktree !== null ? (
+        <RunInWorktreeDialog
+          repo={worktree.repo}
+          busy={worktree.busy}
+          initialBranch={worktreeBranch}
+          hideBranch={hideWorktreeBranch}
+          onClose={onWorktreeCancel}
+          onCreate={onWorktreeCreate}
+        />
       ) : null}
     </section>
   );
