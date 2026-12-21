@@ -1,6 +1,6 @@
 # Worktrees
 
-This document explains how Mango creates, uses, and removes git worktrees. Read it before you change anything in `worktrees.ts`, `worktree-store.ts`, or the worktree parts of `session-manager.ts`.
+This document explains how Mango creates, uses, and removes git worktrees. Read it before you change anything in `worktrees.ts`, `worktree-store.ts`, or the worktree parts of `manager/worktree-ops.ts`, `manager/group-ops.ts`, and `manager/cleanup-ops.ts`.
 
 The decisions behind this design are D-23 (a single worktree), D-30 (a group of worktrees), and D-32 (in-place by default, a worktree when asked) in [decisions.md](decisions.md). The commands are in [ipc-contract.md](ipc-contract.md).
 
@@ -33,9 +33,9 @@ All three kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` i
 | Records | `userData/worktrees.json` | `src/main/store/worktree-store.ts` |
 | Checkouts | `userData/worktrees/<id>/` | Created by git, removed by git |
 | Chat history | `userData/chats/<repoId>.json` | `settings-store`. `repoId` is a hash of the checkout's real path, so each worktree chat has its own file |
-| Orchestration | `src/main/chat/session-manager.ts` | `addWorktree`, `addWorktreeGroup`, `addInPlaceGroup`, `removeWorktree`, `removeGroup`, `removeInPlace`, `cleanupScan`, `cleanup`, `resolve`, `repos` |
-| Prompt lines for a group | `src/main/chat/prompt.ts` (`groupLines`) | Tells the agent the layout |
-| Extra folders for the agent | `src/main/chat/agent-service.ts` (`dirs`) | Passes `local.dirs` to the SDK |
+| Orchestration | `src/main/chat/manager/session-manager.ts`, with the work in `manager/worktree-ops.ts`, `manager/group-ops.ts`, `manager/cleanup-ops.ts`, `manager/resolve.ts`, and `manager/repo-list.ts` | `addWorktree`, `addWorktreeGroup`, `addInPlaceGroup`, `removeWorktree`, `removeGroup`, `removeInPlace`, `cleanupScan`, `cleanup`, `resolve`, `repos` |
+| Prompt lines for a group | `src/main/chat/prompts/prompt.ts` (`groupLines`) | Tells the agent the layout |
+| Extra folders for the agent | `src/main/chat/agent/cursor/cursor-options.ts` (`dirs`) | Passes `local.dirs` to the SDK |
 | Window code | `WorktreeDialog.tsx`, `GroupWorktreeDialog.tsx`, `RunInWorktreeDialog.tsx`, `WorktreeCleanupDialog.tsx`, `NewChat.tsx`, `use-chat.ts`, `RepoSidebar.tsx` (**Clean up worktrees**) | The window never sees a path |
 
 `userData` is Electron's per-app data folder (on macOS, under `~/Library/Application Support/`).
@@ -43,12 +43,12 @@ All three kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` i
 ```mermaid
 flowchart LR
     Window["Window (renderer)"] -->|"flow:worktree.*"| IPC["ipc.ts"]
-    IPC --> Manager["session-manager.ts"]
+    IPC --> Manager["manager/session-manager.ts"]
     Manager --> Git["worktrees.ts: git commands"]
     Manager --> Store["worktree-store.ts: worktrees.json"]
     Manager --> Session["RepoSession per worktree id"]
     Git --> Disk["userData/worktrees/&lt;id&gt;/"]
-    Session --> Agent["agent-service.ts: cwd and dirs"]
+    Session --> Agent["agent/cursor/cursor-agent-service.ts: cwd and dirs"]
 ```
 
 ## Rules that never change
@@ -72,7 +72,7 @@ The user presses **New worktree** in the header and picks a branch or types a ne
 sequenceDiagram
     actor User
     participant Dialog as WorktreeDialog
-    participant Main as session-manager
+    participant Main as manager/worktree-ops
     participant Git as worktrees.ts
     participant Store as worktree-store
     User->>Dialog: Open
@@ -87,7 +87,7 @@ sequenceDiagram
     Main-->>Dialog: { name: id, label }
 ```
 
-`addWorktree` in `session-manager.ts` does this:
+`addWorktree` in `manager/worktree-ops.ts` does this:
 
 1. Refuses when the app is closing.
 2. `parentOf(name)` finds the main checkout. `name` can be a workspace repo or another worktree id. Both use the parent repo. A group id is refused with `invalid_input`.
@@ -182,6 +182,7 @@ One record, one id for the whole group:
 - **Group:** the agent's `cwd` is the group folder, which is not a git repo. Each copy is passed as an extra workspace folder (`local.dirs`), so each repo's own `.cursor` rules and skills load. `groupLines` adds a prompt block that names each repo folder, the branch, and the base, and says to run git commands inside a repo folder.
 - **In-place group:** the agent's `cwd` is the empty container. `dirs` are the real checkouts. `groupLines` says the chat works in the current checkouts.
 - The open agent is reused only while `cwd` and `dirs` both match (`sameDirs`). The architect and reviewer side agents get the same folders.
+- A worktree or group chat is pinned to a provider like any other chat. Its extra folders go to the adapter as `dirs`.
 
 The `local.dirs` behavior with a working folder that is not a git repo is **not yet proven by a manual run**. That check is still open, now for both in-place and worktree group chats. If rules do not load, the fallback is to list each repo's rules and skills in `groupLines`.
 
@@ -203,7 +204,7 @@ A send is refused when another repo chat or in-place chat is busy on the same re
 
 ## How a worktree row is built and kept honest
 
-`resolve(id)` and `repos()` in `session-manager.ts` turn records into rows. They also repair the list:
+`resolve(id)` in `manager/resolve.ts` and `repos()` in `manager/repo-list.ts` turn records into rows. They also repair the list:
 
 | Situation | What happens |
 |---|---|
@@ -248,7 +249,7 @@ Note: step 3 happens before git can refuse in step 4. A refused remove of a dirt
 sequenceDiagram
     actor User
     participant Menu as Left menu
-    participant Main as session-manager
+    participant Main as manager/worktree-ops
     participant Git as git
     User->>Menu: Remove group, confirm
     Menu->>Main: flow:worktree.remove

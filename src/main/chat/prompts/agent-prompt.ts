@@ -1,12 +1,12 @@
 // The text put in front of each message of a custom agent chat. Built on every send,
 // so edits to the agent apply from the next message.
-import type { PromptSkill } from "../../shared/custom-agents.js";
+import type { PromptSkill } from "../../../shared/custom-agents.js";
 import {
   ASK_USER,
   PROJECT_FIRST,
   seedLines,
   type SeedMessage,
-} from "./prompt.js";
+} from "../../../shared/prompt-lines.js";
 
 export type { PromptSkill };
 

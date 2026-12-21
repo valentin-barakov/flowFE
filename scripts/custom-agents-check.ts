@@ -6,12 +6,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import type { AgentService } from "../src/main/chat/agent-service.ts";
-import { buildAgentPrompt } from "../src/main/chat/agent-prompt.ts";
-import { customTools, type Delegates } from "../src/main/chat/custom-tools.ts";
-import { SessionError } from "../src/main/chat/chat-session.ts";
-import { buildPrompt } from "../src/main/chat/prompt.ts";
-import { createSessionManager } from "../src/main/chat/session-manager.ts";
+import type { AgentService } from "../src/main/chat/agent/types.ts";
+import { buildAgentPrompt } from "../src/main/chat/prompts/agent-prompt.ts";
+import { customTools } from "../src/main/chat/tools/custom-tools.ts";
+import type { Delegates } from "../src/main/chat/tools/types.ts";
+import { SessionError } from "../src/main/chat/session/session-error.ts";
+import { buildPrompt } from "../src/main/chat/prompts/prompt.ts";
+import { createSessionManager } from "../src/main/chat/manager/session-manager.ts";
 import { openCursorFile } from "../src/main/cursor/cursor-open.ts";
 import { locateWorkspaceMarkdown } from "../src/main/markdown/read-repo-markdown.ts";
 import { AgentStoreError, createCustomAgentStore } from "../src/main/store/agent-store.ts";
@@ -568,7 +569,7 @@ function say(store: ReturnType<typeof createSettingsStore>, root: string, chatId
     at: `2099-12-1${index}T10:00:00.000Z`,
     ...(index % 2 === 0 ? {} : { status: "done" as const }),
   }));
-  store.writeChat(root, { agentId: null, messages: messages as never, contextTokens: null }, chatId);
+  store.writeChat(root, { agentId: null, messages: messages as never, contextTokens: null, provider: null }, chatId);
 }
 
 test("Close chat hides the row and keeps the conversation, and Open brings it back", async () => {
@@ -700,7 +701,7 @@ test("deleting an agent deletes its closed chats and its memory, and keeps chats
 test("run_repo and ask_agent are added only when their callback is given, and they trim the arguments", async () => {
   const ask = () => Promise.resolve("");
   const runSide = () => Promise.resolve("");
-  const plain = customTools(ask, runSide);
+  const plain = customTools(ask, runSide, {}, "claude-sonnet-5-5");
   assert.equal("run_repo" in plain, false);
   assert.equal("ask_agent" in plain, false);
   assert.deepEqual(Object.keys(plain).sort(), ["ask_user_question", "run_architect", "run_review"]);
@@ -711,7 +712,7 @@ test("run_repo and ask_agent are added only when their callback is given, and th
       seenRepo = branch === undefined ? { repo, prompt } : { repo, prompt, branch };
       return "report";
     },
-  });
+  }, "claude-sonnet-5-5");
   assert.equal("ask_agent" in repoTools, false);
   const repoTool = repoTools["run_repo"];
   assert.ok(repoTool !== undefined);
@@ -728,7 +729,7 @@ test("run_repo and ask_agent are added only when their callback is given, and th
       if (agent === "Gone") throw new Error('No agent is named "Gone". Agents: Triage.');
       return "answer";
     },
-  });
+  }, "claude-sonnet-5-5");
   assert.equal("run_repo" in agentTools, false);
   const agentTool = agentTools["ask_agent"];
   assert.ok(agentTool !== undefined);
@@ -747,9 +748,9 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
   const ask = () => Promise.resolve("");
   const runSide = () => Promise.resolve("");
   for (const name of ["run_group", "remove_group", "clear_repo_chat"]) {
-    assert.equal(name in customTools(ask, runSide), false);
+    assert.equal(name in customTools(ask, runSide, {}, "claude-sonnet-5-5"), false);
     assert.equal(
-      name in customTools(ask, runSide, { runRepo: async () => "" }),
+      name in customTools(ask, runSide, { runRepo: async () => "" }, "claude-sonnet-5-5"),
       false,
     );
   }
@@ -759,7 +760,7 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
     runGroup: async () => "",
     removeGroup: async () => "",
     clearRepo: async () => "",
-  });
+  }, "claude-sonnet-5-5");
   assert.deepEqual(Object.keys(builder).sort(), [
     "ask_user_question",
     "propose_instruction",
@@ -787,7 +788,7 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
       cleared = repo;
       return "cleared";
     },
-  });
+  }, "claude-sonnet-5-5");
   const group = tools["run_group"];
   assert.ok(group !== undefined);
   assert.equal(
@@ -879,8 +880,8 @@ test("run_group, remove_group and clear_repo_chat are added only when their call
 test("remove_worktree is absent without its callback, trims worktree, and refuses a user-made worktree", async () => {
   const ask = () => Promise.resolve("");
   const runSide = () => Promise.resolve("");
-  assert.equal("remove_worktree" in customTools(ask, runSide), false);
-  assert.equal("remove_worktree" in customTools(ask, runSide, { runRepo: async () => "" }), false);
+  assert.equal("remove_worktree" in customTools(ask, runSide, {}, "claude-sonnet-5-5"), false);
+  assert.equal("remove_worktree" in customTools(ask, runSide, { runRepo: async () => "" }, "claude-sonnet-5-5"), false);
 
   let seen: string | null = null;
   const tools = customTools(ask, runSide, {
@@ -889,7 +890,7 @@ test("remove_worktree is absent without its callback, trims worktree, and refuse
       if (worktree === "wt_00000000") throw new Error("run_repo did not make that worktree, so it is not removed.");
       return "removed";
     },
-  });
+  }, "claude-sonnet-5-5");
   const remove = tools["remove_worktree"];
   assert.ok(remove !== undefined);
   assert.equal(await remove.execute({ worktree: " wt_1a2b3c4d " }, {}), "removed");
@@ -1197,6 +1198,7 @@ test("a repo chat gets ask_agent only, and a custom agent chat gets ask_agent, r
       async () => "",
       async () => "",
       agentChat,
+      "claude-sonnet-5-5",
     );
     assert.equal("remove_worktree" in tools, true);
   } finally {
@@ -1728,6 +1730,9 @@ const settings: Settings = {
   mode: "agent",
   theme: "system",
   keySet: true,
+  provider: "cursor",
+  keys: { cursor: true, claude: false },
+  models: { cursor: "composer", claude: null },
   folderMissing: false,
   setupComplete: true,
 };

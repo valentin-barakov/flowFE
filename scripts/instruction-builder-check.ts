@@ -6,11 +6,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync }
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { agentOptions, type AgentService } from "../src/main/chat/agent-service.ts";
-import { SessionError } from "../src/main/chat/chat-session.ts";
-import { customTools, type Delegates } from "../src/main/chat/custom-tools.ts";
-import { createSessionManager } from "../src/main/chat/session-manager.ts";
-import { proposalLabel } from "../src/main/chat/tool-summary.ts";
+import { agentOptions } from "../src/main/chat/agent/cursor/cursor-options.ts";
+import type { AgentService } from "../src/main/chat/agent/types.ts";
+import { SessionError } from "../src/main/chat/session/session-error.ts";
+import { customTools } from "../src/main/chat/tools/custom-tools.ts";
+import type { Delegates } from "../src/main/chat/tools/types.ts";
+import { createSessionManager } from "../src/main/chat/manager/session-manager.ts";
+import { proposalLabel } from "../src/main/chat/agent/tool-summary.ts";
 import { buildBuilderPrompt } from "../src/main/instructions/builder-prompt.ts";
 import { buildInstructionIndex, sharedLines } from "../src/main/instructions/instruction-index.ts";
 import { instructionRoot, markWorkspaceDirty } from "../src/main/instructions/instruction-scope.ts";
@@ -84,7 +86,7 @@ test("rules and skills commands take an optional scope, and builder commands che
 
 test("propose_instruction shows a good draft and answers a bad one with the problem", async () => {
   const drafts: unknown[] = [];
-  const tools = customTools((async () => "") as never, (async () => "") as never, { propose: (draft) => drafts.push(draft) } as Delegates);
+  const tools = customTools((async () => "") as never, (async () => "") as never, { propose: (draft) => drafts.push(draft) } as Delegates, "claude-sonnet-5-5");
   assert.deepEqual(Object.keys(tools).sort(), ["ask_user_question", "propose_instruction"]);
   const propose = tools.propose_instruction;
   assert.ok(propose);
@@ -95,7 +97,7 @@ test("propose_instruction shows a good draft and answers a bad one with the prob
   assert.equal(typeof bad, "object");
   assert.equal((bad as { isError: boolean }).isError, true);
   assert.equal(drafts.length, 1);
-  const normal = customTools((async () => "") as never, (async () => "") as never, {});
+  const normal = customTools((async () => "") as never, (async () => "") as never, {}, "claude-sonnet-5-5");
   assert.equal("propose_instruction" in normal, false);
   assert.equal("run_review" in normal, true);
 });

@@ -15,7 +15,8 @@ import {
 import { isAgentIdOnly } from "../src/main/store/settings-store.ts";
 import { emptySlice, initialState, reducer, type AppState, type ChatSlice } from "../src/renderer/state.ts";
 import type { ChatStateName, RepoListItem } from "../src/shared/ipc.ts";
-import { contextUpdate, emitMessage, modelCallCount, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
+import { contextUpdate, emitMessage, modelCallCount } from "../src/main/chat/agent/cursor/cursor-stream.ts";
+import type { AgentStreamEvent } from "../src/main/chat/agent/types.ts";
 
 function repoRow(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return {
@@ -77,6 +78,8 @@ test("an agent id with no messages is not history, with or without a null token 
   assert.equal(isAgentIdOnly({ agentId: "agent-1", messages: [], contextTokens: null }), true);
   assert.equal(isAgentIdOnly({ agentId: "agent-1", messages: [], contextTokens: 10 }), false);
   assert.equal(isAgentIdOnly({ agentId: null, messages: [], contextTokens: null }), false);
+  assert.equal(isAgentIdOnly({ agentId: "agent-1", messages: [], contextTokens: null, provider: "claude" }), true);
+  assert.equal(isAgentIdOnly({ agentId: "agent-1", messages: [], contextTokens: null, provider: "claude", extra: 1 }), false);
 });
 
 test("chat.context stores the count and does not open an error banner", () => {

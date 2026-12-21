@@ -38,6 +38,9 @@ const settings: Settings = {
   mode: "agent",
   theme: "system",
   keySet: true,
+  provider: "cursor",
+  keys: { cursor: true, claude: false },
+  models: { cursor: "composer", claude: null },
   folderMissing: false,
   setupComplete: true,
 };

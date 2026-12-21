@@ -1,4 +1,4 @@
-// Thrown by the agent service. custom-tools.ts catches these. Neither file imports the SDK.
+// Thrown by an agent service. The tools and the session catch these. This file imports no SDK.
 
 export class Cancelled extends Error {
   constructor() {

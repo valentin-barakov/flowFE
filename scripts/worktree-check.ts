@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { agentOptions, sameDirs } from "../src/main/chat/agent-service.ts";
-import { groupLines } from "../src/main/chat/prompt.ts";
+import { agentOptions, sameDirs } from "../src/main/chat/agent/cursor/cursor-options.ts";
+import { groupLines } from "../src/main/chat/prompts/prompt.ts";
 import {
   WorktreeError,
   commitsAhead,
@@ -24,9 +24,9 @@ import {
   type GitRunner,
 } from "../src/main/git/worktrees.ts";
 import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
-import { SessionError } from "../src/main/chat/chat-session.ts";
-import { createSessionManager } from "../src/main/chat/session-manager.ts";
-import type { AgentService } from "../src/main/chat/agent-service.ts";
+import { SessionError } from "../src/main/chat/session/session-error.ts";
+import { createSessionManager } from "../src/main/chat/manager/session-manager.ts";
+import type { AgentService } from "../src/main/chat/agent/types.ts";
 import { createSettingsStore } from "../src/main/store/settings-store.ts";
 import { createAgentRepoStore } from "../src/main/store/agent-repo-store.ts";
 import { isWorktreeId, type FlowEvent } from "../src/shared/ipc.ts";

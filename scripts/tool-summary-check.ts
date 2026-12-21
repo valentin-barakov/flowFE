@@ -3,14 +3,15 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/tool-summary-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emitMessage, type AgentStreamEvent } from "../src/main/chat/agent-service.ts";
+import { emitMessage } from "../src/main/chat/agent/cursor/cursor-stream.ts";
+import type { AgentStreamEvent } from "../src/main/chat/agent/types.ts";
 import {
   delegateLabel,
   proposalLabel,
   taskActivity,
   taskFields,
   toolDetail,
-} from "../src/main/chat/tool-summary.ts";
+} from "../src/main/chat/agent/tool-summary.ts";
 import { mergeSubagent } from "../src/shared/task.ts";
 
 const cwd = "/w/repo";

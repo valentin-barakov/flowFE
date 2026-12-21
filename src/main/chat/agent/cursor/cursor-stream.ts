@@ -1,4 +1,4 @@
-// Turns one SDK run into Mango events. agent-service.ts owns create, send, and cancel.
+// Turns one Cursor SDK run into Mango events. cursor-agent-service.ts owns create, send, and cancel.
 import {
   AuthenticationError,
   CursorAgentError,
@@ -6,47 +6,24 @@ import {
   type Run,
   type SDKMessage,
 } from "@cursor/sdk";
-import { PLAN_TEXT_MAX, type Subagent } from "../../shared/ipc.js";
-import { isCreatePlan } from "../../shared/plan-markdown.js";
-import { isTask } from "../../shared/task.js";
-import { AgentCallError, Cancelled } from "./agent-errors.js";
+import { PLAN_TEXT_MAX, type Subagent } from "../../../../shared/ipc.js";
+import { isCreatePlan } from "../../../../shared/plan-markdown.js";
+import { isTask } from "../../../../shared/task.js";
+import { normalizeToolName } from "../../../../shared/tool-name.js";
+import { debugContext } from "../debug.js";
+import { AgentCallError, Cancelled } from "../errors.js";
+import type { AgentStreamEvent } from "../types.js";
 import {
   delegateLabel,
   proposalLabel,
   taskFields,
   toolDetail,
-} from "./tool-summary.js";
-
-export type AgentStreamEvent =
-  | { type: "delta"; text: string }
-  | {
-      type: "tool";
-      toolCallId: string;
-      name: string;
-      status: "running" | "ok" | "error";
-      summary: string;
-      plan?: string;
-      truncated?: boolean;
-      subagent?: Subagent;
-    }
-  | { type: "done"; stopReason: "end" | "stopped" }
-  | { type: "error"; code: "auth" | "agent_error"; message: string; retryable: boolean }
-  | { type: "usage"; inputTokens: number; calls?: number }
-  | { type: "usage-delta"; tokens: number }
-  | { type: "contextReset" };
+} from "../tool-summary.js";
 
 type ConsumeResult =
   | { status: "end"; text: string }
   | { status: "stopped" }
   | { status: "error"; message: string; retryable: boolean };
-
-const DEBUG_STARTED = Date.now();
-
-/** Set FLOW_DEBUG_CONTEXT=1 to print every raw context reading while the glass is being tuned. */
-export function debugContext(label: string, detail: Record<string, unknown>): void {
-  if (process.env.FLOW_DEBUG_CONTEXT !== "1") return;
-  console.log(`[context +${Date.now() - DEBUG_STARTED}ms] ${label}`, JSON.stringify(detail));
-}
 
 export async function consume(
   run: Run,
@@ -240,14 +217,14 @@ function readPlan(value: unknown): string | null {
 }
 
 function sideSummary(name: string): string | null {
-  const normalized = name.toLowerCase().replaceAll("-", "_");
+  const normalized = normalizeToolName(name);
   if (normalized.includes("run_review")) return "Review on Sonnet 5.5";
   if (normalized.includes("run_architect")) return "Plan on Sonnet 5.5";
   return null;
 }
 
 function isQuestionTool(name: string, value: unknown): boolean {
-  if (name.toLowerCase().replaceAll("-", "_").includes("ask_user_question")) return true;
+  if (normalizeToolName(name).includes("ask_user_question")) return true;
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   for (const key of ["toolName", "name", "tool"]) {

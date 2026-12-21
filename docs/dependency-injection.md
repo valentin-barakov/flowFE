@@ -1,0 +1,274 @@
+# Dependency injection
+
+How Mango gives a module the things it needs, why it does it this way, and what stops a change from breaking it. Every claim here is taken from the source, the import rules in `.dependency-cruiser.cjs`, and the check scripts in `scripts/`.
+
+There is no container, no decorator, and no injection library. `package.json` has three runtime dependencies: `@cursor/sdk`, `react`, `zod`. Injection here is a plain function that takes what it needs as a parameter, and one file that decides what to pass.
+
+## The pattern
+
+Three rules make the whole pattern.
+
+1. **A service is a factory.** `createJiraService(options)`, `createSettingsStore(options)`, `createSessionManager(options)`. It returns an object of functions. State lives in the closure, not in a module-level variable.
+2. **What a service needs from outside is a parameter.** The parameter is a small type that names only what the service uses. It is not the real thing.
+3. **One file builds everything.** `src/main/index.ts` is the composition root. It is the only file that picks the real implementations and wires them together.
+
+```mermaid
+flowchart TB
+  index["index.ts: the composition root"]
+  index -->|"builds"| store[settings-store]
+  index -->|"builds"| services["jira, clickup, github, rules-skills"]
+  index -->|"builds"| registry[agent/registry]
+  index -->|"passes options and the registry's functions"| manager[manager/session-manager]
+  index -->|"passes the services"| ipc["ipc.ts: registerIpc"]
+  manager -->|"createAgents(ask, delegates, provider)"| adapter["agent/cursor adapter"]
+  manager -->|"builds"| session[session/chat-session]
+```
+
+### Level 1: the composition root
+
+`index.ts` calls the factories in order and hands each one what it needs:
+
+```ts
+const store = createSettingsStore({ userDataDir: app.getPath("userData"), secrets: safeStorage });
+const jira = createJiraService({
+  userDataDir: app.getPath("userData"),
+  secrets: safeStorage,
+  openExternal: (url) => shell.openExternal(url),
+});
+const providers = createProviderRegistry();
+const manager = createSessionManager({
+  store,
+  worktrees,
+  files,
+  emit: (event) => publish(host, event),
+  listModels: (provider, key) => providers.listModels(provider, key),
+  createAgents: (ask, delegates, provider) => providers.create(provider, { ask, ...delegates }),
+  customAgents,
+  index: (root) => buildInstructionIndex(files, root),
+});
+registerIpc(host, manager, files, jira, clickup, github, customAgents, implement);
+```
+
+What gets injected falls into four kinds:
+
+| Kind | Example | Why it is a parameter |
+|------|---------|-----------------------|
+| An Electron API | `secrets: safeStorage`, `openExternal: shell.openExternal` | Only the shell files may import `electron`, so a service takes the function, not the module |
+| A side effect | `emit: (event) => publish(host, event)` | The manager does not know there is a window |
+| A provider | `createAgents(ask, delegates, provider)` | The manager does not know which SDK runs the agent |
+| Another service | `store`, `worktrees`, `files`, `customAgents` | The caller decides which one, so a check can pass a temp-folder one |
+
+`openExternal` is also where a safety rule lives. The comment at each call in `index.ts` says what may reach it, for example "Only `https://app.clickup.com/t/<id>`, built in clickup-service from an id that matches a strict pattern". The service builds the URL, and `index.ts` owns the call that opens it.
+
+`ipc.ts` is the second half of the root. `registerIpc` takes the services it was given, parses each command, and calls one of them. It never builds a service.
+
+### Level 2: a provider behind a contract
+
+The agent is the one thing that changes with the vendor, so it sits behind `AgentService` in `src/main/chat/agent/types.ts`. The file has no SDK import and no I/O.
+
+```ts
+export type AgentService = {
+  prepare(): void;
+  listModels(apiKey: string): Promise<{ id: string; label: string }[]>;
+  ensure(input: EnsureInput): Promise<{ agentId: string; restored: boolean }>;
+  beginSend(input: SendInput): Promise<void>;
+  cancel(): Promise<void>;
+  dispose(): Promise<void>;
+};
+export type AgentHooks = { ask: AskUser } & Delegates;
+```
+
+`agent/registry.ts` maps a `ProviderId` to a factory, `(hooks: AgentHooks) => AgentService`. The factory table is a parameter with a default:
+
+```ts
+export function createProviderRegistry(factories: AgentFactories = FACTORIES) { ... }
+```
+
+`index.ts` passes nothing and gets the real table. A check passes a table of fakes. A provider that has no adapter yet gets `createUnavailableAgentService(message)`. It fails every call with an `AgentCallError` the session already knows how to show, so "not built yet" is a normal state, not a missing key in a map.
+
+The manager never imports the registry. `index.ts` passes it the two functions it needs, `listModels` and `createAgents`. That is why the manager can be built in a check with no SDK at all.
+
+### Level 3: what a chat may do
+
+A chat gets tools such as `run_repo` or `ask_agent`. A tool calls back into the manager, but the tool folder must not import the manager. So the manager hands over functions, not the manager.
+
+`Delegates` in `src/main/chat/tools/types.ts` is that bundle. A missing member means the chat does not get that tool:
+
+```ts
+export type Delegates = {
+  runRepo?: RunRepo;
+  runGroup?: RunGroup;
+  removeWorktree?: RemoveWorktree;
+  removeGroup?: RemoveGroup;
+  clearRepo?: ClearRepoChat;
+  runAgent?: RunAgent;
+  propose?: Propose;
+};
+```
+
+`manager/sessions.ts` builds it per chat. A builder chat gets only `propose`. Every chat gets `runAgent`. Only a custom agent chat gets the repo and group members. The chat name is captured in each closure:
+
+```ts
+const delegates: Delegates = builder
+  ? { propose: (draft) => fn.publishDraft(name, draft) }
+  : { runAgent: (agentName, prompt) => fn.runAgentChat(name, agentName, prompt), ... };
+```
+
+Then it passes `delegates` into `options.createAgents(...)`. The adapter hands them to `customTools(ask, runSide, delegates, ...)`, which builds only the tools whose member is present. Permission to use a tool is therefore a value that was injected, not a check somewhere deeper.
+
+The question tool follows the same shape. A session does not exist yet when its agent is built, so `sessions.ts` creates a `bridge: { ask: AskUser | null }`, passes an `ask` that reads the bridge, then sets `bridge.ask` once the session exists. If a tool asks before that, the question is rejected as cancelled.
+
+### Level 4: modules inside the manager
+
+The manager is 12 modules that all need the same state and call each other. Importing each other would make cycles, so they share a context instead.
+
+- `manager/context.ts` builds one `ManagerContext`: the options, the `sessions` map, the `builders` map, the flags, and a table `fn`.
+- `manager/api.ts` holds the function types each module owns (`LocksApi`, `ResolveApi`, `ChatOpsApi`, ...). `Bound` is the union of all of them. The types live there so that no module imports another module.
+- Each module is `createX(ctx: Ctx<"a" | "b" | ...>)`. `Ctx<K>` is the context with `fn` cut down to the keys `K`. A module can call only the functions it lists.
+- `session-manager.ts` builds every module, then fills `ctx.fn` in one loop:
+
+```ts
+for (const part of parts) {
+  for (const [name, value] of Object.entries(part)) {
+    if (name in table) throw new Error(`Two manager modules export ${name}`);
+    table[name] = value;
+  }
+}
+```
+
+So `fn.send(...)` in the delegation module reaches `chatOps.send` without any import between them.
+
+```mermaid
+flowchart LR
+  delegation["createDelegation(ctx: Ctx of 'send' | 'reset' | ...)"] -->|"ctx.fn.send"| table["ctx.fn (filled once)"]
+  table --> chatOps["createChatOps"]
+  table --> locks["createLocks"]
+  table --> resolve["createResolve"]
+```
+
+One rule follows from this. A factory must not call `fn` while it is being built, because the table is empty until `session-manager.ts` finishes the loop. Calls belong inside the functions a module returns.
+
+## Why
+
+- **A check runs the real code with no Electron, no SDK, and no network.** `scripts/providers-check.ts` builds the real `createSessionManager` with `createAgents` returning a fake `AgentService`. `scripts/jira-check.ts` builds the real Jira service with a fake `fetch`, a fake `secrets` box, and a fake `openExternal`. No mock library is used, because each seam is a small type.
+- **The SDK is a public beta.** Decision D-2 limits its blast radius to `chat/agent/cursor/*`. Injection is what keeps it there: nothing else is handed an SDK type.
+- **A second provider has a place to stand.** A new provider is a folder that implements `agent/types.ts`, one registry entry, and one id in `shared/providers.ts`. No session, tool, or prompt changes.
+- **Authority is explicit.** A service gets `openExternal`, not `shell`. A chat gets `runRepo`, not the manager. What a part can reach is what it was handed.
+- **No import cycles.** The manager modules, the tools, and the sessions depend on types and parameters, so the graph stays a set of layers. See [dependency-graph.md](dependency-graph.md).
+- **It stays plain.** A factory function and an options type need no framework and read the same as any other function. Where a value comes from is visible in `index.ts`.
+
+## The guards
+
+A pattern that is only written in a document stops holding the next time a file is added (D-33). The guards are checked by tools.
+
+### Import rules (`npm run check:boundaries`)
+
+These rules in `.dependency-cruiser.cjs` are what make injection the only way to reach something:
+
+| Rule | What it stops |
+|------|---------------|
+| `electron-only-in-shell` | A service importing `electron`. It must take `secrets` or `openExternal` as a parameter. Only `index.ts`, `ipc.ts`, `window.ts` and `preload/index.ts` may import it |
+| `cursor-sdk-only-in-cursor-provider` | Anything outside `chat/agent/cursor/` importing `@cursor/sdk` |
+| `registry-only-in-index` | Any file but `index.ts` importing the registry. Everyone else gets functions |
+| `only-the-registry-knows-the-adapters` | Anything but the registry reaching into `agent/cursor/` or `agent/claude/` |
+| `session-tools-prompts-use-the-seam` | A session, tool, prompt or the manager importing an adapter or the registry. They use `AgentService` only |
+| `providers-do-not-know-sessions` | An adapter importing a session, the manager or the registry |
+| `agent-core-is-neutral` | `types.ts`, `errors.ts` and `debug.ts` importing a provider, session or manager |
+| `tools-below-sessions` | A tool importing a session, the manager or a prompt. A tool gets what it runs as a delegate |
+| `prompts-are-text` | A prompt file importing a session, the manager or a tool |
+| `session-below-manager` | A session importing the manager |
+| `manager-is-built-in-one-place` | Any file but `index.ts` and the manager folder importing `manager/session-manager.ts`. Everyone else uses the `SessionManager` type |
+| `features-are-leaves` | `clickup`, `jira` and `github` importing chat, IPC or the entry point. They take what they need as options |
+| `shared-is-a-leaf`, `renderer-not-main`, `main-not-renderer` | A layer reaching across a boundary |
+| `no-circular`, `not-to-unresolvable` | A file cycle, and an import the other rules could not check |
+
+Run it after you move a file or add an import. A failure names the rule and the import. Fix the import. Do not edit `.dependency-cruiser.cjs` to make it pass without asking, and a rule change is a decision in [decisions.md](decisions.md).
+
+### Types (`npm run typecheck`)
+
+- `Ctx<K>` makes the list of functions a manager module calls part of its type. A new cross-module call that is not in the list does not compile. A removed call that is still listed shows up in review.
+- `Delegates` has optional members, so a missing tool is a missing value, not a flag.
+- `ManagerOptions` marks `agentRepos`, `customAgents` and `index` optional where the manager has a default or can do without.
+
+### Runtime
+
+- The loop in `session-manager.ts` throws `Two manager modules export <name>` if two modules export the same function name. Without it, the last one would win silently.
+- The registry's `createUnavailableAgentService` fails each call with a plain `AgentCallError` when a provider has no adapter.
+- `ctx.fn` starts as `{} as Bound`. That is the one cast in the pattern, and it is explained in `context.ts`.
+
+### What the guards cannot see
+
+- **A call through `ctx.fn`.** dependency-cruiser sees imports, not property calls. Only the `Ctx<K>` key list keeps "who calls whom" true, so keep each list exact.
+- **A call to `fn` while a factory is being built.** It reaches an empty table and fails at run time. Nothing catches it earlier.
+- **Mutable state in the root.** `index.ts` has a module-level `host` object and a `preview` window variable. They are the two pieces of root state that `openPreview` and `registerIpc` share.
+
+### The check scripts
+
+The `check:*` scripts are the proof that a seam holds. The ones that build a service with fakes:
+
+| Script | What it injects |
+|--------|-----------------|
+| `npm run check:providers` | A fake `AgentService` table into `createProviderRegistry`, and a fake `createAgents` into `createSessionManager` |
+| `npm run check:jira`, `check:clickup`, `check:github` | A fake `fetch`, a fake `secrets` box, and a fake `openExternal` |
+| `npm run check:agents`, `check:worktree`, `check:builder`, `check:repos` | A temp-folder `createSettingsStore` and `createWorktreeStore`, a fake `emit`, and a fake `createAgents` |
+
+## How to
+
+### Add a service that needs Electron
+
+1. Write `createXService(options: XOptions)` in its own folder. Put every Electron thing in `XOptions` as a small function or type, such as `openExternal(url: string): Promise<void>` or `secrets: SecretBox`.
+2. Build it in `index.ts` with the real values. Add a comment that says what may reach `openExternal`.
+3. Pass it to `registerIpc`.
+4. Write `scripts/x-check.ts` that builds it with fakes, and add the script to `package.json`.
+5. Run `npm run check:boundaries`. `features-are-leaves` and `electron-only-in-shell` will fail if the service imported chat, IPC or `electron`.
+
+### Add a provider
+
+1. Create `src/main/chat/agent/<name>/` with a `createXAgentService(hooks: AgentHooks): AgentService`.
+2. Add one entry to `FACTORIES` in `agent/registry.ts` and one id in `src/shared/providers.ts`.
+3. Add the SDK to a rule next to `cursor-sdk-only-in-cursor-provider`.
+4. Nothing else changes. The manager already takes `createAgents`.
+
+### Give a chat a new tool
+
+1. Add the function type and an optional member to `Delegates` in `tools/types.ts`.
+2. Build the tool in `tools/custom-tools.ts`, only when the member is present.
+3. Fill the member in `manager/sessions.ts`, for the kinds of chat that should get it. Capture the chat name in the closure.
+4. Add the manager function it calls to a manager module and to its type in `manager/api.ts`. See [custom-tools.md](custom-tools.md) for the tool side.
+
+### Add a manager module
+
+1. Add `XApi` to `manager/api.ts` and join it into `Bound`.
+2. Write `createX(ctx: Ctx<"a" | "b">)` and list only the functions it calls from other modules.
+3. Add it to `parts` in `session-manager.ts`. Do not import another manager module.
+4. Do not call `ctx.fn` in the factory body. Call it inside the returned functions.
+
+### Test something with a fake
+
+Build the real thing with a fake for each seam. `scripts/providers-check.ts` does this:
+
+```ts
+const manager = createSessionManager({
+  store,
+  worktrees: createWorktreeStore({ userDataDir: data }),
+  files: { seenDirty: () => 0, clearDirty: () => undefined },
+  emit: (event) => events.push(event),
+  listModels: async () => [],
+  createAgents(_ask, _delegates, provider) {
+    return fakeAgents(provider, log);
+  },
+});
+```
+
+Add the check to `package.json`, and run it with the other `check:*` scripts.
+
+## The renderer
+
+The renderer has no injection. State is one reducer in `state.ts`, and the window reaches main only through `window.flow`, which the preload exposes. `AppScreen.tsx` is the renderer's composition root: it mounts the panes. See [dependency-graph.md](dependency-graph.md).
+
+## Related
+
+- [dependency-graph.md](dependency-graph.md): who imports whom, and when the graph has become a tangle
+- [ai-service.md](ai-service.md): how a send runs and how the agent is created
+- [custom-tools.md](custom-tools.md): the tools a chat may get
+- [decisions.md](decisions.md): D-2 for the SDK and D-33 for the chat folders and the import boundaries
