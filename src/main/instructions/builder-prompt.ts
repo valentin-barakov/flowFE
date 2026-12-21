@@ -1,6 +1,6 @@
 // The text put in front of each message of a builder chat. Built on every send.
 import type { InstructionKind } from "../../shared/instruction-draft.js";
-import { ASK_USER, PROJECT_WINS, seedLines, type SeedMessage } from "../chat/prompt.js";
+import { ASK_USER, PROJECT_WINS, seedLines, type SeedMessage } from "../../shared/prompt-lines.js";
 
 export type BuilderPromptInput = {
   kind: InstructionKind;

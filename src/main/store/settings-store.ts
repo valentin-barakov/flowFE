@@ -23,6 +23,12 @@ import {
   type Settings,
   type Theme,
 } from "../../shared/ipc.js";
+import {
+  DEFAULT_PROVIDER,
+  PROVIDERS,
+  ProviderIdSchema,
+  type ProviderId,
+} from "../../shared/providers.js";
 
 export type SecretBox = {
   isEncryptionAvailable(): boolean;
@@ -32,51 +38,103 @@ export type SecretBox = {
 
 type SettingsFile = {
   folder: string | null;
+  /** The Cursor model. The file name keeps the old key so an existing settings.json still reads. */
   model: string | null;
+  claudeModel: string | null;
+  provider: ProviderId;
   mode: AgentMode;
   theme: Theme;
+};
+
+export type SettingsPatch = {
+  folder?: string;
+  /** The model of the provider after this patch is applied: the new `provider` when one is given, else the active one. */
+  model?: string;
+  mode?: AgentMode;
+  theme?: Theme;
+  provider?: ProviderId;
 };
 
 export type ChatFile = {
   agentId: string | null;
   messages: Message[];
   contextTokens: number | null;
+  /** The provider this chat is pinned to. Null until the first message. */
+  provider: ProviderId | null;
 };
 
 const SettingsFileSchema = z.object({
   folder: z.string().nullable(),
   model: z.string().nullable(),
+  claudeModel: z.string().nullable().default(null),
+  // An unknown value (a hand-edited file) falls back to Cursor. It must not reject the whole file: that would quarantine the folder and the model.
+  provider: ProviderIdSchema.catch(DEFAULT_PROVIDER),
   mode: z.enum(["agent", "plan"]).default("agent"),
   theme: z.enum(["system", "light", "dark"]),
 });
 
-const ChatFileSchema = z.object({
-  agentId: z.string().nullable(),
-  messages: z.array(MessageSchema),
-  contextTokens: z.preprocess(
-    (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null),
-    z.number().int().nonnegative().nullable(),
-  ),
-});
+const ChatFileSchema = z
+  .object({
+    agentId: z.string().nullable(),
+    messages: z.array(MessageSchema),
+    contextTokens: z.preprocess(
+      (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null),
+      z.number().int().nonnegative().nullable(),
+    ),
+    // An unknown value reads as absent, so the rule below picks the default and the file is not quarantined.
+    provider: z.preprocess(
+      (value) => (ProviderIdSchema.safeParse(value).success || value === null ? value : undefined),
+      ProviderIdSchema.nullable().optional(),
+    ),
+  })
+  .transform(
+    (chat): ChatFile => ({
+      agentId: chat.agentId,
+      messages: chat.messages,
+      contextTokens: chat.contextTokens,
+      // A file from before providers existed: a chat with history is a Cursor chat, an empty one is not pinned. A null pin is the same as a missing one.
+      provider:
+        chat.provider != null
+          ? chat.provider
+          : chat.agentId !== null || chat.messages.length > 0
+            ? DEFAULT_PROVIDER
+            : null,
+    }),
+  );
 
-const EMPTY_SETTINGS: SettingsFile = { folder: null, model: null, mode: "agent", theme: "system" };
-const EMPTY_CHAT: ChatFile = { agentId: null, messages: [], contextTokens: null };
+const EMPTY_SETTINGS: SettingsFile = { folder: null, model: null, claudeModel: null, provider: DEFAULT_PROVIDER, mode: "agent", theme: "system" };
+export const EMPTY_CHAT: ChatFile = { agentId: null, messages: [], contextTokens: null, provider: null };
+
+const SECRET_FILES: Record<ProviderId, string> = { cursor: "secrets.bin", claude: "anthropic.bin" };
+
+/** The saved provider, unless its adapter is not in this build (a settings file from a newer build). Then Cursor. */
+function activeProvider(file: SettingsFile): ProviderId {
+  return PROVIDERS[file.provider].available ? file.provider : DEFAULT_PROVIDER;
+}
 
 function serialize(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
+/** A null pin is left out of the file, so an empty chat is the same bytes as before providers existed. */
+function chatToDisk(chat: ChatFile): Omit<ChatFile, "provider"> & { provider?: ProviderId } {
+  const { provider, ...rest } = chat;
+  return provider === null ? rest : { ...rest, provider };
+}
+
 // EMPTY_CHAT_BYTES depends on serialize.
-const EMPTY_CHAT_BYTES = Buffer.byteLength(serialize(EMPTY_CHAT));
+const EMPTY_CHAT_BYTES = Buffer.byteLength(serialize(chatToDisk(EMPTY_CHAT)));
 
 export type RepoRecord = { name: string; path: string };
 
 export type SettingsStore = {
   view(): Settings;
-  save(partial: { folder?: string; model?: string; mode?: AgentMode; theme?: Theme }): Settings;
-  setKey(key: string): void;
-  clearKey(): void;
-  readKey(): string | null;
+  save(partial: SettingsPatch): Settings;
+  /** `src` always passes the provider (`settings-ops.ts`). The Cursor default keeps the check scripts' `setKey("test-key")` calls as they are. */
+  setKey(key: string, provider?: ProviderId): void;
+  clearKey(provider?: ProviderId): void;
+  /** The provider is required on purpose: reading the wrong key is the one mistake this type should not allow. */
+  readKey(provider: ProviderId): string | null;
   listRepos(root: string): RepoRecord[];
   readChat(repoPath: string, chatId?: string): ChatFile;
   writeChat(repoPath: string, chat: ChatFile, chatId?: string): void;
@@ -88,8 +146,8 @@ export type SettingsStore = {
 
 export function createSettingsStore(options: { userDataDir: string; secrets: SecretBox }): SettingsStore {
   const settingsPath = path.join(options.userDataDir, "settings.json");
-  const secretsPath = path.join(options.userDataDir, "secrets.bin");
   const chatsDir = path.join(options.userDataDir, "chats");
+  const secretPath = (provider: ProviderId): string => path.join(options.userDataDir, SECRET_FILES[provider]);
 
   function readSettings(): SettingsFile {
     return readJson(settingsPath, SettingsFileSchema, EMPTY_SETTINGS);
@@ -97,24 +155,37 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
 
   function view(): Settings {
     const file = readSettings();
+    const provider = activeProvider(file);
     const folderOk = file.folder !== null && isDirectory(file.folder);
-    const keySet = readKey() !== null;
+    // view() runs on every state refresh. Only the active key is decrypted; the other one counts when its file is not empty.
+    const keys = {
+      cursor: provider === "cursor" ? readKey("cursor") !== null : hasKeyFile("cursor"),
+      claude: provider === "claude" ? readKey("claude") !== null : hasKeyFile("claude"),
+    };
+    const models = { cursor: file.model, claude: file.claudeModel };
     return {
       folder: file.folder,
-      model: file.model,
+      model: models[provider],
       mode: file.mode,
       theme: file.theme,
-      keySet,
+      keySet: keys[provider],
+      provider,
+      keys,
+      models,
       folderMissing: file.folder !== null && !folderOk,
-      setupComplete: keySet && folderOk && file.model !== null,
+      setupComplete: keys[provider] && folderOk && models[provider] !== null,
     };
   }
 
-  function save(partial: { folder?: string; model?: string; mode?: AgentMode; theme?: Theme }): Settings {
+  function save(partial: SettingsPatch): Settings {
     const current = readSettings();
+    const provider = partial.provider === undefined ? activeProvider(current) : partial.provider;
     const next: SettingsFile = {
       folder: partial.folder === undefined ? current.folder : resolveFolder(partial.folder),
-      model: partial.model === undefined ? current.model : partial.model,
+      // `model` is the model of the provider this patch ends on.
+      model: partial.model !== undefined && provider === "cursor" ? partial.model : current.model,
+      claudeModel: partial.model !== undefined && provider === "claude" ? partial.model : current.claudeModel,
+      provider,
       mode: partial.mode === undefined ? current.mode : partial.mode,
       theme: partial.theme === undefined ? current.theme : partial.theme,
     };
@@ -122,27 +193,37 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
     return view();
   }
 
-  function setKey(key: string): void {
+  function setKey(key: string, provider: ProviderId = DEFAULT_PROVIDER): void {
     if (!options.secrets.isEncryptionAvailable()) {
       throw new Error("This Mac cannot encrypt the key right now.");
     }
-    writeBytes(secretsPath, options.secrets.encryptString(key));
+    writeBytes(secretPath(provider), options.secrets.encryptString(key));
   }
 
-  function clearKey(): void {
-    if (!existsSync(secretsPath)) return;
+  function clearKey(provider: ProviderId = DEFAULT_PROVIDER): void {
+    const file = secretPath(provider);
+    if (!existsSync(file)) return;
     try {
-      renameSync(secretsPath, `${secretsPath}.${Date.now()}.cleared`);
+      renameSync(file, `${file}.${Date.now()}.cleared`);
     } catch {
       // A failed rename leaves the old key in place. The next setKey overwrites it.
     }
   }
 
-  function readKey(): string | null {
-    if (!existsSync(secretsPath)) return null;
+  function hasKeyFile(provider: ProviderId): boolean {
+    try {
+      return statSync(secretPath(provider)).size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function readKey(provider: ProviderId): string | null {
+    const file = secretPath(provider);
+    if (!existsSync(file)) return null;
     if (!options.secrets.isEncryptionAvailable()) return null;
     try {
-      const encrypted = readFileSync(secretsPath);
+      const encrypted = readFileSync(file);
       if (encrypted.length === 0) return null;
       const key = options.secrets.decryptString(encrypted).trim();
       return key === "" ? null : key;
@@ -216,7 +297,7 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
   function writeChat(repoPath: string, chat: ChatFile, chatId?: string): void {
     const file = chatPath(repoPath, chatId);
     if (file === null) throw new Error("Choose a folder before saving the chat.");
-    writeJson(file, chat);
+    writeJson(file, chatToDisk(chat));
   }
 
   function hasChatHistory(repoPath: string, chatId?: string): boolean {
@@ -319,7 +400,7 @@ export function isAgentIdOnly(value: unknown): boolean {
   if (typeof record.agentId !== "string") return false;
   if (!Array.isArray(record.messages) || record.messages.length !== 0) return false;
   if (record.contextTokens !== undefined && record.contextTokens !== null) return false;
-  const keys = Object.keys(record).filter((key) => key !== "contextTokens");
+  const keys = Object.keys(record).filter((key) => key !== "contextTokens" && key !== "provider");
   return keys.length === 2 && keys.includes("agentId") && keys.includes("messages");
 }
 

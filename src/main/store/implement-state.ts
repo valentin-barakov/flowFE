@@ -1,6 +1,6 @@
 // Checks a saved Implement config against the repos, agents, and skills that exist now.
 import { reconcileConfig, type ImplementConfig, type ImplementState } from "../../shared/implement.js";
-import type { SessionManager } from "../chat/session-manager.js";
+import type { SessionManager } from "../chat/manager/types.js";
 import type { CustomAgentStore } from "./agent-store.js";
 
 /** A missing workspace folder is not an error here. */

@@ -4,6 +4,12 @@ Never add this line anywhere. That includes commit messages, pull requests, code
 
 
 
+## Import boundaries
+
+After you move a file or add an import, run `npm run check:boundaries`. A failure names the rule and the import. Fix the import. Do not edit `.dependency-cruiser.cjs` to silence a failure without asking.
+
+- A new provider is a new folder `src/main/chat/agent/<name>/` that implements `agent/types.ts`, one entry in `agent/registry.ts`, and one id in `src/shared/providers.ts`. Add its SDK to a rule next to `cursor-sdk-only-in-cursor-provider`.
+
 ## Feature branches and pushes
 
 Feature work stays on a feature branch and lands on `main` through a pull request. Pushing a feature branch to `origin/main` is how the multi-repo worktree commits reached `main` with no PR.

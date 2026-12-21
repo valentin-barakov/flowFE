@@ -24,6 +24,8 @@ flowchart LR
 
 "Local" means the agent runs on this Mac against the folder. The model is still served by Cursor, so a key is required. This is an assumption from the plan, not offline inference.
 
+The chat code does not know which agent provider it talks to. It uses the `AgentService` contract in `chat/agent/types.ts`, and `index.ts` picks the adapter through `chat/agent/registry.ts` (D-33). Cursor is the only adapter in this build. The settings, the chat file and the key storage already have a place for a second provider, so adding one is a new folder under `chat/agent/` and one registry entry.
+
 ## Main-process modules
 
 Main is built in one place, `src/main/index.ts` (the composition root). Each module is a factory that receives what it needs as arguments. A module does not import `electron` or another module's concrete instance, except `index.ts`, `window.ts`, and `ipc.ts`. This keeps modules testable with fakes and keeps the SDK in one file. `settings-store.ts`, `jira-service.ts`, `clickup-service.ts`, `github-store.ts`, and `implement-store.ts` all call `writeAtomic` from `atomic-write.ts` (temp file, mode `0600`, then rename). None of them keeps its own copy.
@@ -44,19 +46,24 @@ flowchart TB
     Ipc --> CursorOpen["cursor-open.ts: launch Cursor.app, a repo or a file at a line"]
     Ipc --> Markdown["read-repo-markdown.ts: .md read inside one repo; locateWorkspaceMarkdown finds a path across the workspace's repos"]
     Ipc --> Policy["sender-policy.ts: which window may call which command"]
-    Index --> Agent["agent-service.ts: create, send, cancel"]
-    Agent --> Stream["stream.ts: SDK messages to Mango events"]
-    Index --> Manager["session-manager.ts: one RepoSession per repo, worktree, or agent chat"]
+    Index --> Registry["agent/registry.ts: one AgentService per provider"]
+    Registry --> CursorAdapter["agent/cursor/*: @cursor/sdk"]
+    Index --> Manager["manager/*: one RepoSession per repo, worktree, or agent chat"]
     Manager --> Worktrees["worktrees.ts: git worktree list, add, remove"]
     Manager --> WorktreeStore["worktree-store.ts: worktrees.json"]
     Manager --> AgentRepoStore["agent-repo-store.ts: agent-repos.json"]
     Ipc --> Manager
-    Manager --> Session["chat-session.ts: one repo's state, run, question"]
+    Manager --> Session["session/*: one repo's state, run, question"]
+    Manager --> Tools["tools/*: the custom tools"]
+    Manager --> Prompts["prompts/*: text of each send"]
+    Session --> Prompts
+    Session --> Seam["agent/types.ts: the AgentService contract"]
+    Tools --> Seam
+    CursorAdapter --> Seam
+    CursorAdapter --> Tools
     Ipc --> Files
-    Session --> Agent
     Session --> Settings
     Session --> Files
-    Session --> Prompt["prompt.ts: text of each send"]
     Session --> AgentStore["agent-store: agents, chat rows, skills"]
     Session --> Events["event emitter: to the window"]
 ```
@@ -84,18 +91,17 @@ flowchart TB
 | `read-repo-markdown.ts` | Resolving a path against one repo's real path, finding a path across the workspace's repos (`locateWorkspaceMarkdown`, from `workspace()`), and reading a regular `.md` file of at most 1 000 000 bytes inside the repo that owns it | Import `electron`, return an absolute path, or read a file outside the repo |
 | `sender-policy.ts` | The commands the preview window may call (`flow:markdown.read`, `flow:settings.get`) and the rule that the main window may call all | Import `electron` |
 | `atomic-write.ts` | The temp-file write used by `settings-store.ts`, `jira-service.ts`, `clickup-service.ts`, and `github-store.ts` | Open a file in place, or write a mode other than `0600` |
-| `agent-service.ts` | `Agent.create`, `Agent.resume`, `send`, cancel, dispose, the side agent | Know about IPC or the UI |
-| `stream.ts` | One run's SDK messages turned into `delta`, `tool`, `usage`, `done`, and `error` events | Know about IPC or the UI |
-| `custom-tools.ts` | The `customTools` map the SDK exposes as the MCP server `custom-user-tools`. The catalog is [custom-tools.md](custom-tools.md) | Import `@cursor/sdk` |
-| `agent-errors.ts` | `Cancelled` and `AgentCallError`, shared by the agent service and the custom tools | Import `@cursor/sdk` |
-| `tool-summary.ts` | The one-line detail for a tool call: a repo-relative path, a command, or a pattern, taken from the call's arguments | Import the SDK or read the result of a call |
-| `session-manager.ts` | The repo map, lazy `AgentService` per repo, global busy checks, shutdown | Call the SDK itself |
-| `chat-session.ts` | One repo's state machine, current run, and pending question | Call Electron APIs |
-| `prompt.ts` | The text of each send: project-wins line, ask-tool line, implement-plan line, pr-review line, side-agent line, optional transcript | Call the SDK, IPC, or the filesystem |
-| `agent-prompt.ts` | Text put in front of each message of an agent chat | Call the SDK, IPC, or the filesystem |
+| `chat/agent/types.ts`, `errors.ts` | The provider-neutral contract: `AgentService`, `EnsureInput`, `SendInput`, `AgentStreamEvent`, `SideUpdate`, `AgentHooks`, and the `Cancelled` and `AgentCallError` classes | Import an SDK |
+| `chat/agent/registry.ts` | One `AgentService` factory and one model catalog for each `ProviderId`. A provider with no adapter answers with a plain "not available in this build yet" message | Import a chat session or the manager |
+| `chat/agent/cursor/*` | `Agent.create`, `Agent.resume`, `send`, cancel, the side agent, the model list, and the Cursor stream. The only place `@cursor/sdk` is imported | Import another adapter |
+| `chat/agent/tool-summary.ts` | The one-line detail for a tool call, from the call's arguments. It reads tool names as the window knows them, so every adapter maps its SDK's names first and then uses it | Import an SDK or read the result of a call |
+| `chat/tools/*` | One file per custom tool and `custom-tools.ts`, which builds the map. The catalog is [custom-tools.md](custom-tools.md) | Import an SDK |
+| `chat/session/*` | One repo's state machine, run, pending question, context meter, and chat file helpers | Call Electron APIs or an adapter |
+| `chat/manager/*` | The repo map, a session per repo, the global busy checks, worktree and group operations, delegation, shutdown. It is built from a `ManagerContext` in `manager/context.ts`. Each module's parameter type (`Ctx<...>`) lists the functions of other modules it calls | Import an adapter or the registry. `index.ts` passes `createAgents` |
+| `chat/prompts/*` | The text of each send, with a table of lines for each provider (Cursor only for now). The agent chat and builder chat lines | Call an SDK, IPC, or the filesystem |
 | `builder-prompt.ts` | Text put in front of each message of a builder chat: the skill or rule file format, the writing rules, the ask-then-propose flow | Call the SDK, IPC, or the filesystem |
 
-`chat-session.ts` is the one place that coordinates; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. `stream.ts` translates SDK messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `done`, `error`). `agent-service.ts` creates and sends. A beta SDK change stays in those two files (the sibling project's spikes S1 to S3 used SDK 1.2.0, which is pinned). How a send runs and how custom tools are attached is [ai-service.md](ai-service.md). The tools themselves, and how to add one, are [custom-tools.md](custom-tools.md). A custom agent chat also has `run_repo`, `run_group`, `remove_worktree`, `remove_group`, and `clear_repo_chat`. `run_repo` sends into one repo's chat and waits, or makes a worktree when `branch` is set. `run_group` without `branch` starts an in-place chat; with `branch` it starts a group worktree. `remove_worktree` removes a single worktree `run_repo` made. The other two remove that group or erase a repo chat the agent used. A repo chat does not have them. Every chat except a builder has `ask_agent`, which opens a new custom agent chat and waits. The `createAgents` hook takes a second argument, `delegates`, that carries `runRepo`, `runGroup`, `removeWorktree`, `removeGroup`, `clearRepo`, and `runAgent`, and `index.ts` passes it to `createAgentService`.
+`session/chat-session.ts` is the one place that coordinates a chat; the others are leaves. `ipc.ts` calls the session manager for settings, the key, the chat, and questions, and calls `rules-skills-service` for files. It does not call the settings store itself. The adapter translates its SDK's messages into Mango's own event type (`delta`, `tool` with status `running`, `ok`, or `error`, `usage`, `contextReset`, `done`, `error`), so an SDK change stays in one folder. How a send runs and how custom tools are attached is [ai-service.md](ai-service.md). The tools themselves, and how to add one, are [custom-tools.md](custom-tools.md). The `createAgents` hook takes the `delegates` and the provider, and `index.ts` passes them to `providers.create(provider, ...)`. A custom agent chat also has `run_repo`, `run_group`, `remove_worktree`, `remove_group`, and `clear_repo_chat`. `run_repo` sends into one repo's chat and waits, or makes a worktree when `branch` is set. `run_group` without `branch` starts an in-place chat; with `branch` it starts a group worktree. `remove_worktree` removes a single worktree `run_repo` made. The other two remove that group or erase a repo chat the agent used. A repo chat does not have them. Every chat except a builder has `ask_agent`, which opens a new custom agent chat and waits.
 
 A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It has no row in the left menu and no rules marker. At most four are open at once. A builder send counts toward `MAX_BUSY_REPOS`. The chat file is deleted when the builder closes or the app quits, so a restart does not bring it back. A builder chat starts on the app model. `flow:builder.model` can give one builder its own model; it is not saved.
 
@@ -104,11 +110,12 @@ A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It 
 | Data | Owner | Stored in | Seen by renderer |
 |------|-------|-----------|------------------|
 | Cursor API key | `settings-store` | `userData/secrets.bin`, encrypted with `safeStorage`, mode `0600` | Only "is set" |
+| Second provider API key | `settings-store` | `userData/anthropic.bin`, encrypted with `safeStorage`, mode `0600`. Nothing in this build reads it for a chat yet | Only "is set" |
 | Jira email, site, API token | `jira-service` | `userData/jira.bin`, encrypted with `safeStorage`, mode `0600` | Email, site origin, and "token is set". Never the token |
 | ClickUp API token, user, workspaces, chosen workspace | `clickup-service` | `userData/clickup.bin`, encrypted with `safeStorage`, mode `0600` | The user name, the workspace list and choice, and "token is set". Never the token |
 | GitHub repos token, Projects token, logins, picked repos and projects | `github-store` | `userData/github.bin`, encrypted with `safeStorage`, mode `0600` | "Token is set" for each, the logins, and the picks. Never a token |
-| Settings (folder, model, mode, theme) | `settings-store` | `userData/settings.json` | Yes. `mode` is `agent` (the default when the field is missing) or `plan`. Theme is `system` (the default), `light`, or `dark` |
-| Chat messages and `agentId` | `settings-store` | `userData/chats/<repoId>.json` | Messages, yes; `agentId`, no |
+| Settings (folder, provider, a model for each provider, mode, theme) | `settings-store` | `userData/settings.json`. The field `model` is the Cursor model and `claudeModel` is reserved for the second provider | Yes. `provider` is `cursor` (the default). A saved provider whose adapter is not in this build reads as `cursor`. The window sees `model` as the active provider's model, and `models` and `keys` for both |
+| Chat messages, `agentId`, and `provider` | `settings-store` | `userData/chats/<repoId>.json`. `provider` is null until the first message, and a null is left out of the file. A file with no `provider`, or with `"provider": null`, reads as `cursor` when it has history | Messages and `provider`, yes; `agentId`, no |
 | Worktree records | `worktree-store` | `userData/worktrees.json`, and the checkouts in `userData/worktrees/<id>/`. A group record has `members`, and its folder holds one checkout per repo. An in-place record has `inPlace: true`, and its member paths are the real checkouts. A group `run_group` made has `fromAgent: true` | The id, the label, `worktree`, `members` (repo names), and `inPlace` when set. Never the path |
 | Repos `run_repo` reached from an agent chat | `agent-repo-store` | `userData/agent-repos.json` | No |
 | Agent definitions | `agent-store` | `userData/custom-agents.json` | Name, prompt, optional model, and picks, through commands |
@@ -117,9 +124,9 @@ A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It 
 | Agent memory | `agent-store` | `userData/agent-memory/<agentId>.md`. The Cursor agent also writes this file | The notes text, through commands |
 | Implement config | `implement-store` | `userData/implement-config.json`: the Implement target, optional skill, prompt template, and `runIn` (`current` or `worktree`) | Yes, through commands. Config only |
 | Rules, skills, `AGENTS.md` | `rules-skills-service` | The user's folder (`.cursor/`), shared with Cursor IDE | Yes, through commands |
-| Current run and pending question | `chat-session` | Memory in main | Through events and `chat.state` |
+| Current run and pending question | `session/chat-session` | Memory in main | Through events and `chat.state` |
 
-`userData` is Electron's path for this app, `~/Library/Application Support/Mango`. On the first launch, if that directory is missing and `~/Library/Application Support/flowfe` exists, main renames the old directory to `Mango`. Clearing the key renames `secrets.bin` aside (`secrets.bin.<time>.cleared`) instead of deleting it in place. A settings or chat file that does not parse is renamed aside (`*.corrupt`) and the empty value is used.
+`userData` is Electron's path for this app, `~/Library/Application Support/Mango`. On the first launch, if that directory is missing and `~/Library/Application Support/flowfe` exists, main renames the old directory to `Mango`. Clearing the key renames `secrets.bin` aside (`secrets.bin.<time>.cleared`) instead of deleting it in place. Clearing the second key does the same to `anthropic.bin`. A settings or chat file that does not parse is renamed aside (`*.corrupt`) and the empty value is used.
 
 `repoId` is a hash of the checkout's real path. The default chat uses the workspace repo path. A worktree chat uses the worktree path, so it has its own file. The workspace folder is `settings.folder`. Changing it disposes every session and switches to the new workspace's chats. It does not delete worktrees or chat files. A group chat uses the group folder's real path, so it has its own chat file, and the repo copies inside it are passed to the agent as extra workspace folders.
 
@@ -127,7 +134,7 @@ A builder chat is a normal chat with id `bld_` plus 8 hex characters (D-27). It 
 
 1. **Main as source of truth.** On start the renderer calls `settings.get`, `chat.history`, and `chat.state`, then subscribes to events. A reload loses nothing main still holds.
 2. **Composition root with dependency injection.** Factories take their dependencies as arguments. A caller can pass a fake instead of Electron or the SDK. The repo has no unit-test suite yet; the checks are `npm run typecheck`, `npm run check:questions`, and `scripts/phase2-files-check.mjs`.
-3. **Anti-corruption layer around the SDK.** Only `agent-service.ts` and `stream.ts` import `@cursor/sdk`. `custom-tools.ts` builds the custom-tool map and does not import the SDK. Everything else sees Mango's own event type.
+3. **Anti-corruption layer around the SDK.** Only `chat/agent/cursor/*` imports `@cursor/sdk`. `chat/tools/*` builds the custom-tool map and imports no SDK. Everything else sees Mango's own contract in `chat/agent/types.ts`. `npm run check:boundaries` enforces this (D-33).
 4. **Command catalog plus one event stream.** Requests use `invoke`; streaming uses one event channel. See [ipc-contract.md](ipc-contract.md).
 5. **State machine for the chat.** One explicit state replaces scattered booleans. See [session-and-questions.md](session-and-questions.md).
 6. **Correlation map for questions.** A pending-promise map keyed by question id bridges the agent's tool call and the user's form answer.
@@ -149,7 +156,7 @@ Who imports whom, and the two folder pairs that already point both ways, is [dep
 - Open a code file in Cursor: `flow:cursor.openFile` takes `{ repo, path, line?, col? }` from agent text, so the path is untrusted (D-22). Main tries it from the workspace folder first and then from the chat's repo, follows symlinks with `realpath`, and requires a real regular file inside one repo of the workspace (the same `isInside` as the markdown reader). It launches Cursor with `--goto <file>:<line>:<col>` (line and column default to 1). The window never receives the real path. `flow:cursor.openFile` is not in `sender-policy.ts`, so only the main window may call it; the preview window cannot.
 - Markdown preview: `flow:markdown.open` and `flow:markdown.read` take `{ repo, path }` from agent text, so the path is untrusted (D-21). For `flow:markdown.open`, main tries the path from the workspace folder first and then from the chat's repo, follows symlinks with `realpath`, and requires a real path inside one repo of the workspace. The preview opens on the repo that owns the file. `flow:markdown.read` resolves the path inside that repo and refuses a real path outside that repo. Both refuse a file that is not a regular `.md` file, a file over 1 000 000 bytes, and a file with a NUL byte. The window gets the text and a repo-relative path, never an absolute one. The preview is a second `BrowserWindow` with the same lock as the main window (`contextIsolation`, no Node, `sandbox`, `window.open`, navigation, and webviews refused), the same preload, and the same page. It receives no events and may call only the two commands above. It closes when the main window closes.
 - Every handler checks the sender with `senderAllowed`, then parses with the command's Zod `input`, then acts. The main window may call every command. The markdown preview window may call only `flow:markdown.read` and `flow:settings.get`. Events are sent only to the main window.
-- The key never leaves main. It is not in logs, in IPC results, or in the agent's prompt. The SDK takes `apiKey` as an explicit option (checked in the 1.2.0 typings), and `agent-service.ts` always passes it. Without it the SDK falls back to `CURSOR_API_KEY` and then to a stored `Cursor.auth.login()` key, which could silently use a different account than the one the user entered.
+- The key never leaves main. It is not in logs, in IPC results, or in the agent's prompt. The SDK takes `apiKey` as an explicit option (checked in the 1.2.0 typings), and `chat/agent/cursor/cursor-agent-service.ts` always passes it. Without it the SDK falls back to `CURSOR_API_KEY` and then to a stored `Cursor.auth.login()` key, which could silently use a different account than the one the user entered.
 - File allowlist: the folder is resolved with `realpath`. Allowed targets are `<folder>/.cursor/rules/*.mdc`, `<folder>/.cursor/skills/<name>/SKILL.md`, and `<folder>/AGENTS.md`. A name must match `^[a-z0-9][a-z0-9-_]{0,63}$` (1 to 64 characters). A file that is a symlink is refused. A directory symlink for `.cursor`, `rules`, or `skills` is followed only when its real path stays inside the folder. A skill folder that is itself a symlink is refused on read and delete. A path that resolves outside the folder is refused before any read or write.
 - The agent runs shell and edit tools **without approval** in headless local mode (Mango spike S3). The setup screen says the agent can run shell commands and edit files without asking first. There is no read-only toggle in v1 (D-12). Plan mode is a conversation mode (D-13), not a tool lock. `settingSources: ["project", "user"]` loads the folder's own hooks, MCP servers, and skills, and the user layer. The app does not write `~/.cursor`. Each send starts with a line that a project instruction wins over a user one, and that a user skill applies when the project has no skill for that request, a line that tells the agent to call `ask_user_question`, a line that says implementing a plan follows the project skill and otherwise `~/.cursor/skills/implement-plan/SKILL.md`, a line that says reviewing a pull request follows the project skill and otherwise `~/.cursor/skills/pr-review/SKILL.md` (D-11), and a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19). The side agent's stream is sent to the window as `side.*` events while `run_review` or `run_architect` runs, shown as a temporary row and a read-only thread, and discarded when the call ends. It is not written to the chat file. Under the folder button, setup says the agent may also see other instruction sources, because the Phase 0 log still loaded 23 skills from outside an empty folder.
 
@@ -175,9 +182,14 @@ No global state library. One reducer in `renderer/state.ts`. After load, the win
 ```text
 src/
   main/       index.ts, window.ts, ipc.ts
-              chat/         session-manager.ts, chat-session.ts, agent-service.ts, stream.ts,
-                            custom-tools.ts, agent-errors.ts, tool-summary.ts, prompt.ts,
-                            agent-prompt.ts
+              chat/         agent/      types.ts, errors.ts, registry.ts, tool-summary.ts, debug.ts
+                                        cursor/  cursor-agent-service.ts, cursor-stream.ts, cursor-models.ts,
+                                                 cursor-options.ts, cursor-resume.ts, cursor-side-agent.ts
+                            tools/      custom-tools.ts, types.ts, errors.ts, one file per tool
+                            session/    chat-session.ts, session-core.ts, question-broker.ts, context-meter.ts,
+                                        run-events.ts, chat-file.ts, session-error.ts, session-types.ts
+                            manager/    session-manager.ts, context.ts, types.ts, api.ts, and one module per area
+                            prompts/    prompt.ts, agent-prompt.ts
               git/          worktrees.ts
               store/        settings-store.ts, worktree-store.ts, agent-repo-store.ts, agent-store.ts, implement-store.ts, atomic-write.ts
               instructions/ rules-skills-service.ts, instruction-scope.ts, instruction-index.ts,
@@ -193,7 +205,8 @@ src/
   preload/    index.ts, bridge.ts
   shared/     ipc.ts, implement.ts, custom-agents.ts, jira.ts, clickup.ts, github.ts, questions.ts, mention.ts, local-markdown.ts, local-code.ts, plan-markdown.ts (exports isCreatePlan only),
               task.ts (exports isTask and mergeSubagent), context.ts (remainingFraction, remainingPercent),
-              instruction-draft.ts (the builder draft schema, scope, and ids)
+              instruction-draft.ts (the builder draft schema, scope, and ids),
+              providers.ts, prompt-lines.ts, tool-name.ts
   renderer/   main.tsx, App.tsx, state.ts, global.d.ts, styles.css
               app/          AppScreen.tsx, RepoPanes.tsx, use-session.ts, use-chat.ts,
                             use-setup.ts, holds.ts, banner.ts
@@ -224,7 +237,8 @@ scripts/      phase0-spike.ts, phase2-files-check.mjs, phase3-questions-check.ts
               context-check.ts, cursor-open-check.ts, markdown-open-check.ts, worktree-check.ts,
               custom-agents-check.ts, instruction-builder-check.ts, fruits-check.ts, implement-check.ts,
               clickup-spike.ts, instruction-sources-spike.ts, repos-check-resolve.mjs,
-              packaged-sdk-check.mjs, after-pack.cjs
+              packaged-sdk-check.mjs, after-pack.cjs, providers-check.ts
+.dependency-cruiser.cjs
 ```
 
 `shared/` holds schemas, types, and question parsing: no I/O. `ipc.ts` is the command and event catalog. `questions.ts` is the ask-tool schema, answer checks, and the JSON returned to the agent. Main, preload, and renderer all import `shared/`.

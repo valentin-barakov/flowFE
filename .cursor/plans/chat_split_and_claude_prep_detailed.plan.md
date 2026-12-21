@@ -4,61 +4,61 @@ overview: "Plan A of two. Splits src/main/chat into agent/, tools/, session/, ma
 todos:
   - id: s1
     content: "Step 1: Create the feature branch and record the typecheck baseline"
-    status: pending
+    status: completed
   - id: s2
     content: "Step 2: The agent contract (agent/types.ts, agent/errors.ts)"
-    status: pending
+    status: completed
   - id: s3
     content: "Step 3: Move the Cursor adapter into agent/cursor/"
-    status: pending
+    status: completed
   - id: s4
     content: "Step 4: Split the custom tools into tools/"
-    status: pending
+    status: completed
   - id: s5
     content: "Step 5: Split the chat session into session/"
-    status: pending
+    status: completed
   - id: s6
     content: "Step 6: Split the session manager into manager/"
-    status: pending
+    status: completed
   - id: s7
     content: "Step 7: Move the prompts into prompts/ and share the prompt lines"
-    status: pending
+    status: completed
   - id: s8
     content: "Step 8: Gate 1 - typecheck, every check, packaged build"
-    status: pending
+    status: completed
   - id: s9
     content: "Step 9: Enforce the import boundaries (dependency-cruiser)"
-    status: pending
+    status: completed
   - id: s10
     content: "Step 10: ProviderId, settings schema, IPC schema"
-    status: pending
+    status: completed
   - id: s11
     content: "Step 11: Settings store - provider, second key, provider in the chat file"
-    status: pending
+    status: completed
   - id: s12
     content: "Step 12: A session and a manager that know their provider"
-    status: pending
+    status: completed
   - id: s13
     content: "Step 13: Prompt text per provider"
-    status: pending
+    status: completed
   - id: a14
     content: "Step A14: Registry with Cursor only"
-    status: pending
+    status: completed
   - id: a15
     content: "Step A15: Capability flags and tool-name hooks"
-    status: pending
+    status: completed
   - id: a16
     content: "Step A16: Provider-neutral rules and skills service"
-    status: pending
+    status: completed
   - id: a17
     content: "Step A17: check:providers with a fake provider"
-    status: pending
+    status: completed
   - id: a18
     content: "Step A18: Gate 2 - verification and the manual smoke list"
-    status: pending
+    status: completed
   - id: a19
     content: "Step A19: Update documentation (D-33)"
-    status: pending
+    status: completed
 isProject: false
 ---
 
@@ -91,7 +91,7 @@ src/main/chat/
 | `session/` and `manager/`  | a chat is built for the provider it is pinned to                                                           | nothing                                             |
 | `agent/registry.ts`        | one `AgentService` factory per provider. `claude` answers "Claude Code is not available in this build yet" | nothing                                             |
 | `prompts/prompt.ts`        | a table of prompt lines per provider (only the Cursor lines)                                               | nothing                                             |
-| `rules-skills-service.ts`  | takes an optional tool tree (only `cursor`)                                                                | nothing                                             |
+| `rules-skills-service.ts`  | still the Cursor tree only (`.cursor`, `.mdc`, `AGENTS.md`)                                                | nothing                                             |
 
 ### Flow 1: what one send does after this plan
 
@@ -122,7 +122,7 @@ sequenceDiagram
 
 ### Flow 2: the pin
 
-A chat has no provider until its first message. The first message writes the provider that Setup had at that moment into the chat file. From then on the chat is built for that provider, whatever Setup says later. **Reset chat** clears the pin. An old chat file that has history and no `provider` reads as Cursor. A saved value that is not a known provider id is treated as no pin, and the file is not moved aside.
+A chat has no provider until its first message. The first message writes the provider that Setup had at that moment into the chat file. From then on the chat is built for that provider, whatever Setup says later. **Reset chat** clears the pin. An old chat file that has history and no `provider`, or `"provider": null`, reads as Cursor. A saved value that is not a known provider id is treated as no pin, and the file is not moved aside.
 
 ```mermaid
 flowchart TD
@@ -179,7 +179,7 @@ Each of Steps 2 to 7 moves one group of code and fixes the imports. Then `npm ru
 1. Split `src/main/chat` into `agent/`, `tools/`, `session/`, `manager/`, `prompts/` (Steps 2 to 7). No behavior change.
 2. Gate 1 (Step 8): typecheck, every `check:*` script and the packaged build give the same result as `main`.
 3. Enforce the import boundaries with `dependency-cruiser` and `npm run check:boundaries` (Step 9). Every rule is written except the one that needs the Claude SDK, which plan B adds as one entry.
-4. Provider plumbing that changes nothing for Cursor users (Steps 10 to A16): `ProviderId`, the settings and IPC schema, a second key slot, `provider` in each chat file, a session and a manager that know their provider, per-provider prompt lines, a registry with Cursor only, capability flags, tool-name hooks, and a rules and skills service that takes a tool tree.
+4. Provider plumbing that changes nothing for Cursor users (Steps 10 to A16): `ProviderId`, the settings and IPC schema, a second key slot, `provider` in each chat file, a session and a manager that know their provider, per-provider prompt lines, a registry with Cursor only, capability flags, and tool-name hooks. The rules and skills service stays on the Cursor tree.
 5. `npm run check:providers` with a fake provider (Step A17).
 6. Gate 2 (Step A18) and the documentation (Step A19, D-33).
 
@@ -271,9 +271,9 @@ reset(name):
 
 ```text
 provider = field "provider" if it is a known id
-         else "cursor" if the file has history or an agentId   // an old file
+         else "cursor" if the file has history or an agentId   // an old file, or "provider": null
          else null                                            // a new chat
-unknown id: treated as the missing case, the file is not moved aside
+unknown id or null: treated as the missing case, the file is not moved aside
 ```
 
 **The registry** (`agent/registry.ts`)
@@ -312,25 +312,25 @@ Read on 2026-12-21 in `/Users/valentinbarakov/Projects/flowFE`. `origin/main` is
 - ✅ `src/main/chat/` has nine files: `agent-errors.ts` (20 lines), `agent-prompt.ts` (94), `agent-service.ts` (410), `chat-session.ts` (735), `custom-tools.ts` (467), `prompt.ts` (84), `session-manager.ts` (1 741, in the tree and on `origin/main`), `stream.ts` (274), `tool-summary.ts` (242).
 - ✅ `agent-service.ts` is the only file that creates and resumes a Cursor agent, and `stream.ts` translates its messages. They already hide the SDK from the rest of the code, which is why the contract (`AgentService`, `AgentStreamEvent`, `SideUpdate`) can move to `agent/types.ts` without a behavior change.
 - ✅ `index.ts` (169 lines) builds the services and passes `createAgents(ask, delegates)` and `listModels(key)` to the manager.
-- ❌ There is no folder structure, no `agent/types.ts`, no registry, and no tool in `custom-tools.ts` is in its own file.
-- ❌ `session-manager.ts` holds the map of sessions, builders, agent chats, worktrees, groups, delegation and shutdown in one closure of about 1 700 lines.
+- ✅ There is no folder structure, no `agent/types.ts`, no registry, and no tool in `custom-tools.ts` is in its own file. COMPLETED in Step A14: `agent/registry.ts` exists; folders, types and per-tool files landed in Steps 2 to 7.
+- ✅ `session-manager.ts` holds the map of sessions, builders, agent chats, worktrees, groups, delegation and shutdown in one closure of about 1 700 lines. COMPLETED in Step 6.
 
 **Providers**
 
-- ❌ No `ProviderId`, no `src/shared/providers.ts`. The word "provider" is not in the settings, the IPC schema or the chat file.
+- ✅ No `ProviderId`, no `src/shared/providers.ts`. The word "provider" is not in the settings, the IPC schema or the chat file. Step 10 added `src/shared/providers.ts` and the settings/IPC fields; the chat file is Step 11. COMPLETED in Step 11.
 - ✅ `src/main/store/settings-store.ts` (336 lines) has one key in `secrets.bin` (`setKey`, `clearKey`, `readKey`), one `model`, and chat files in `userData/chats/<id>.json`. A chat file with a wrong shape is moved aside. This matters for the pin: an unknown value must not trigger that.
-- ✅ `src/shared/ipc.ts` (950 lines) has `SettingsSchema`, `RepoListItemSchema`, `flow:key.set`, `flow:key.clear`, `flow:models.list`, `flow:settings.save`, each with no provider field.
+- ✅ `src/shared/ipc.ts` (950 lines) has `SettingsSchema`, `RepoListItemSchema`, `flow:key.set`, `flow:key.clear`, `flow:models.list`, `flow:settings.save`, each with no provider field. COMPLETED in Step 10: the settings and command schemas now carry the provider fields. `RepoListItemSchema` has no `provider`.
 - ✅ `src/main/chat/prompt.ts` (84 lines) has three exported Cursor-worded constants (`IMPLEMENT_PLAN`, `PR_REVIEW`, `SIDE_AGENT`) that nothing outside the file imports.
-- ✅ `src/main/instructions/rules-skills-service.ts` (558 lines) hard-codes `.cursor`, `rules`, `skills` and `AGENTS.md`. `src/shared/instruction-draft.ts` (76 lines) has `draftFile` with no tool argument.
-- ❌ No capability flags and no tool-name normalization. `tool-summary.ts` and `stream.ts` compare tool names as they come from the Cursor SDK.
+- ✅ `src/main/instructions/rules-skills-service.ts` (558 lines) hard-codes `.cursor`, `rules`, `skills` and `AGENTS.md`. `src/shared/instruction-draft.ts` (76 lines) has `draftFile` with no tool argument. Review fixes left both files on that Cursor-only shape; plan B adds the second tree.
+- ✅ No capability flags and no tool-name normalization. `tool-summary.ts` and `stream.ts` compare tool names as they come from the Cursor SDK. COMPLETED in Step A15: `PROVIDER_CAPABILITIES` and `normalizeToolName`.
 
 **Checks and tooling**
 
 - ✅ `package.json` has `check:questions` to `check:builder` (eighteen scripts), `typecheck`, `build`, `dist`. Scripts import with the `.ts` suffix and run with `--experimental-strip-types`.
 - ✅ `tsconfig.json` has `noUnusedLocals`, `noUnusedParameters`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `exactOptionalPropertyTypes`. A moved file with an unused import fails typecheck.
 - ✅ `npm run typecheck` has two errors on `main`, both in `scripts/` (`custom-agents-check.ts` line 770, `sidebar-check.ts` line 455).
-- ❌ No `.dependency-cruiser.cjs`, no `check:boundaries`, no `check:providers`, no CI, no unit-test runner.
-- ✅ `AGENTS.md` has the branch and push rules and nothing about imports.
+- ❌ No `.dependency-cruiser.cjs`, no `check:boundaries`, no `check:providers`, no CI, no unit-test runner. COMPLETED in Step 9 for `.dependency-cruiser.cjs` and `check:boundaries`; `check:providers` is Step A17.
+- ✅ `AGENTS.md` has the branch and push rules and nothing about imports. COMPLETED in Step 9: the Import boundaries section is there.
 
 **Docs**
 
@@ -350,7 +350,9 @@ Read on 2026-12-21 in `/Users/valentinbarakov/Projects/flowFE`. `origin/main` is
 - Never add the line `AGENTS.md` forbids to a commit message, a pull request, code, a comment or a document.
 - Imports: `src/` files import with the `.js` suffix, `scripts/` files with `.ts`.
 
-### Step 1: Create the feature branch
+### ✅ Step 1: Create the feature branch
+
+Stayed on feature/worktree-opt-in-followup by user decision; typecheck baseline is 0 errors (the two old scripts/ errors are gone).
 
 **Files:** none (git only)
 
@@ -387,7 +389,9 @@ Never run a bare `git push`, `git push origin main`, `git push origin HEAD:main`
 
 **Depends on:** none
 
-### Step 2: The agent contract (`agent/types.ts`, `agent/errors.ts`)
+### ✅ Step 2: The agent contract (`agent/types.ts`, `agent/errors.ts`)
+
+Landed: `agent/types.ts` holds the shared contract, `agent-errors.ts` moved to `agent/errors.ts`, and the old chat files import from those paths. `agent-service.ts` still re-exports `AgentService`, `SideUpdate`, `AgentCallError`, `Cancelled`, and `AgentStreamEvent`.
 
 **Files:** `src/main/chat/agent/types.ts` (new), `src/main/chat/agent/errors.ts` (moved), `src/main/chat/agent-service.ts`, `src/main/chat/stream.ts`, `src/main/chat/custom-tools.ts`, `src/main/chat/chat-session.ts`, `src/main/chat/session-manager.ts`
 
@@ -536,7 +540,9 @@ Run `npm run typecheck`. Run `npm run check:repos`, `npm run check:context`, `np
 
 **Depends on:** Step 1
 
-### Step 3: Move the Cursor adapter into `agent/cursor/`
+### ✅ Step 3: Move the Cursor adapter into `agent/cursor/`
+
+Landed: Cursor adapter split into `agent/cursor/` (`createCursorAgentService`), `tool-summary.ts` and `stream.ts` moved, `agent-service.ts` deleted, and `index.ts` plus the scripts import the new paths. Temporary `customTools` imports stayed on `../../custom-tools.js` until Step 4. `SONNET_MODEL` is exported from `cursor-options.ts`.
 
 **Files:** `src/main/chat/agent/tool-summary.ts` (moved), `src/main/chat/agent/cursor/cursor-stream.ts` (moved from `stream.ts`), `cursor-models.ts`, `cursor-options.ts`, `cursor-resume.ts`, `cursor-side-agent.ts`, `cursor-agent-service.ts` (new), `src/main/chat/agent-service.ts` (deleted)
 
@@ -696,6 +702,9 @@ import { customTools } from "../../tools/custom-tools.js";
 import type { Delegates } from "../../tools/types.js";
 import type { EnsureInput } from "../types.js";
 
+/** The model the reviewer and the architect run on, as the Cursor catalog names it. */
+export const SONNET_MODEL = "claude-sonnet-5-5";
+
 /** A builder chat only reads. The list leaves "mcp" out, so its custom tools still work. */
 export const BUILDER_DENIED: ToolName[] = [
   "shell",
@@ -793,10 +802,9 @@ import {
   type ToolName,
 } from "@cursor/sdk";
 import type { SideRole } from "../../../../shared/ipc.js";
-import { SONNET_MODEL } from "../../tools/side-tool.js";
 import { AgentCallError, Cancelled } from "../errors.js";
 import type { SideUpdate } from "../types.js";
-import { dirsOption } from "./cursor-options.js";
+import { dirsOption, SONNET_MODEL } from "./cursor-options.js";
 import { consume, translate } from "./cursor-stream.js";
 
 const REVIEW_TOOLS: ToolName[] = ["read", "grep", "glob", "ls", "shell"];
@@ -1217,17 +1225,19 @@ import { proposalLabel } from "../src/main/chat/agent/tool-summary.ts";
 import type { AgentService } from "../src/main/chat/agent/types.ts";
 ```
 
-`agentOptions` now imports `customTools` from `../../tools/custom-tools.js`, which Step 4 creates. To keep this step green, do Step 4 first in the same working tree, or keep `customTools` imported from the old `../../custom-tools.js` until Step 4. Use the second: in `cursor-options.ts` and `cursor-agent-service.ts` write `from "../../custom-tools.js"` for `customTools` and `Delegates`, and `from "../../custom-tools.js"` for `SONNET_MODEL` in `cursor-side-agent.ts`. Step 4 changes those three lines. The `AgentHooks` type used above is added in Step 4, so in this step write `type AgentHooks = { ask: AskUser } & Delegates` locally at the top of `cursor-agent-service.ts` and delete it in Step 4.
+`agentOptions` now imports `customTools` from `../../tools/custom-tools.js`, which Step 4 creates. To keep this step green, do Step 4 first in the same working tree, or keep `customTools` imported from the old `../../custom-tools.js` until Step 4. Use the second: in `cursor-options.ts` and `cursor-agent-service.ts` write `from "../../custom-tools.js"` for `customTools` and `Delegates`. `SONNET_MODEL` is exported from `cursor-options.ts`. Step 4 changes the `customTools` import lines. The `AgentHooks` type used above is added in Step 4, so in this step write `type AgentHooks = { ask: AskUser } & Delegates` locally at the top of `cursor-agent-service.ts` and delete it in Step 4.
 
 Run `npm run typecheck`, `npm run check:repos`, `npm run check:context`, `npm run check:tools`, `npm run check:worktree`, `npm run check:builder`, `npm run check:agents`.
 
 **Depends on:** Step 2
 
-### Step 4: Split the custom tools into `tools/`
+### ✅ Step 4: Split the custom tools into `tools/`
+
+Landed: one file per tool under `tools/`, `customTools()` in `tools/custom-tools.ts` with a required `sideModel`, `AgentHooks` on `agent/types.ts`, old `custom-tools.ts` deleted, and Cursor/session-manager/script imports pointed at the new paths. Review fixes moved `SONNET_MODEL` to `agent/cursor/cursor-options.ts`.
 
 **Files:** `src/main/chat/tools/types.ts`, `errors.ts`, `delegate-tool.ts`, `question-tool.ts`, `side-tool.ts`, `agent-tool.ts`, `repo-tool.ts`, `group-tool.ts`, `worktree-tools.ts`, `propose-tool.ts`, `custom-tools.ts` (new), `src/main/chat/custom-tools.ts` (deleted), `src/main/chat/agent/types.ts`, `agent/cursor/*` (import lines)
 
-**Change:** One file per tool, each with its description and schema next to its function. `customTools()` stays the only function the providers call. The side tool takes the side model as a parameter with the Cursor id as default, so Step 13 can pass the provider's own.
+**Change:** One file per tool, each with its description and schema next to its function. `customTools()` stays the only function the providers call. The side tool takes the side model as a required parameter.
 
 **Code**
 
@@ -1456,9 +1466,6 @@ import { delegateTool } from "./delegate-tool.js";
 import { toolError } from "./errors.js";
 import type { CustomTool, Json, RunSideAgent } from "./types.js";
 
-/** The model the reviewer and the architect run on, as the Cursor catalog names it. */
-export const SONNET_MODEL = "claude-sonnet-5-5";
-
 const SIDE_INPUT_SCHEMA: { [key: string]: Json } = {
   type: "object",
   additionalProperties: false,
@@ -1475,7 +1482,7 @@ const SIDE_INPUT_SCHEMA: { [key: string]: Json } = {
 export function sideTool(
   role: SideRole,
   runSide: RunSideAgent,
-  sideModel: string = SONNET_MODEL,
+  sideModel: string,
 ): CustomTool {
   const name = role === "review" ? "reviewer" : "architect";
   return delegateTool({
@@ -1865,7 +1872,7 @@ import { groupTool } from "./group-tool.js";
 import { proposeTool } from "./propose-tool.js";
 import { questionTool } from "./question-tool.js";
 import { repoTool } from "./repo-tool.js";
-import { SONNET_MODEL, sideTool } from "./side-tool.js";
+import { sideTool } from "./side-tool.js";
 import type { CustomTool, Delegates, RunSideAgent } from "./types.js";
 import {
   clearRepoTool,
@@ -1877,7 +1884,7 @@ export function customTools(
   ask: AskUser,
   runSide: RunSideAgent,
   delegates: Delegates = {},
-  sideModel: string = SONNET_MODEL,
+  sideModel: string,
 ): Record<string, CustomTool> {
   // A builder chat only asks and proposes. It gets no side agent, because the architect can edit files.
   if (delegates.propose !== undefined) {
@@ -1943,7 +1950,7 @@ import type {
   SendInput,
 } from "../types.js";
 // cursor-side-agent.ts
-import { SONNET_MODEL } from "../../tools/side-tool.js";
+import { dirsOption, SONNET_MODEL } from "./cursor-options.js";
 ```
 
 Scripts (edit the imports):
@@ -1960,7 +1967,9 @@ Run `npm run typecheck`, `npm run check:builder`, `npm run check:agents`, `npm r
 
 **Depends on:** Step 3
 
-### Step 5: Split the chat session into `session/`
+### ✅ Step 5: Split the chat session into `session/`
+
+Landed: `createRepoSession` split into `session/` (`core.live` holds the old `let`s), `debugContext` moved to `agent/debug.ts`, old `chat-session.ts` deleted, and `ipc.ts`, `session-manager.ts`, plus the four scripts import the new paths.
 
 **Files:** `src/main/chat/agent/debug.ts`, `src/main/chat/session/session-error.ts`, `session-types.ts`, `chat-file.ts`, `session-core.ts`, `question-broker.ts`, `context-meter.ts`, `run-events.ts`, `chat-session.ts` (all new), `src/main/chat/chat-session.ts` (deleted), `src/main/chat/agent/cursor/cursor-stream.ts`, `src/main/ipc.ts`, `src/main/chat/session-manager.ts`, scripts
 
@@ -2141,9 +2150,7 @@ export type RepoSession = {
   path(): string;
   isBusy(): boolean;
   reset(): Promise<void>;
-  send(
-    text: string,
-  ): Promise<{
+  send(text: string): Promise<{
     runId: string;
     userMessageId: string;
     agentMessageId: string;
@@ -2855,9 +2862,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     return body;
   }
 
-  async function send(
-    text: string,
-  ): Promise<{
+  async function send(text: string): Promise<{
     runId: string;
     userMessageId: string;
     agentMessageId: string;
@@ -3177,7 +3182,9 @@ Run `npm run typecheck`, then `npm run check:repos`, `check:sidebar`, `check:con
 
 **Depends on:** Step 3
 
-### Step 6: Split the session manager into `manager/`
+### ✅ Step 6: Split the session manager into `manager/`
+
+Landed: `createSessionManager` split into `manager/` on one `ManagerContext` and `ctx.fn`, old `session-manager.ts` deleted, and `index.ts`, type importers, plus the four scripts import the new paths. `watchWaitingAnswer` stayed in `delegation.ts` from the checkout; the plan's inlined interval was not used.
 
 **Files:** `src/main/chat/manager/types.ts`, `api.ts`, `context.ts`, `text.ts`, `locks.ts`, `resolve.ts`, `settings-ops.ts`, `repo-list.ts`, `builders.ts`, `agent-chats.ts`, `sessions.ts`, `chat-ops.ts`, `worktree-ops.ts`, `group-ops.ts`, `cleanup-ops.ts`, `delegation.ts`, `session-manager.ts` (all new), `src/main/chat/session-manager.ts` (deleted), importers
 
@@ -3299,9 +3306,7 @@ export type SessionManager = {
   }>;
   stop(repo: string): Promise<void>;
   reset(repo: string): Promise<void>;
-  branches(
-    repo: string,
-  ): Promise<{
+  branches(repo: string): Promise<{
     head: string | null;
     branches: { name: string; checkedOut: boolean }[];
   }>;
@@ -3593,9 +3598,7 @@ export type ChatOpsApi = {
 };
 
 export type WorktreeOpsApi = {
-  branches(
-    name: string,
-  ): Promise<{
+  branches(name: string): Promise<{
     head: string | null;
     branches: { name: string; checkedOut: boolean }[];
   }>;
@@ -5166,9 +5169,7 @@ type WorktreeOpsCalls =
 export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
   const { store, worktrees, sessions, removing, flags, fn } = ctx;
 
-  async function branches(
-    name: string,
-  ): Promise<{
+  async function branches(name: string): Promise<{
     head: string | null;
     branches: { name: string; checkedOut: boolean }[];
   }> {
@@ -6333,7 +6334,9 @@ Run `npm run typecheck`, then every check script, in this order: `check:repos`, 
 
 **Depends on:** Step 5
 
-### Step 7: Move the prompts into `prompts/` and share the prompt lines
+### ✅ Step 7: Move the prompts into `prompts/` and share the prompt lines
+
+Landed: `prompt.ts` and `agent-prompt.ts` moved into `prompts/` with `git mv`, shared lines (`ASK_USER`, `PROJECT_WINS`, `PROJECT_FIRST`, `seedLines`, `SeedMessage`) moved to `src/shared/prompt-lines.ts`, and every importer updated. Prompt text is unchanged. `rules-skills-service.ts` was not edited (Step 7 lists no change there). Checks not run.
 
 **Files:** `src/main/chat/prompts/prompt.ts` (moved from `src/main/chat/prompt.ts`), `src/main/chat/prompts/agent-prompt.ts` (moved from `src/main/chat/agent-prompt.ts`), `src/shared/prompt-lines.ts` (new), `src/main/instructions/builder-prompt.ts`, `src/main/chat/session/session-types.ts`, `src/main/chat/session/chat-session.ts`, `src/main/chat/manager/types.ts`, `api.ts`, `resolve.ts`, `sessions.ts`, `agent-chats.ts`, `scripts/worktree-check.ts`, `scripts/custom-agents-check.ts`
 
@@ -6465,7 +6468,9 @@ The command must print nothing. Then `npm run typecheck`, `npm run check:agents`
 
 **Depends on:** Step 6
 
-### Step 8: Gate 1: typecheck, every check, and the packaged build
+### ✅ Step 8: Gate 1: typecheck, every check, and the packaged build
+
+✅ Gate 1 run by the orchestrator outside the sandbox: `npm run typecheck` 0 errors, all 18 `check:*` scripts pass, `npm run build` passes, `ls src/main/chat` shows only `agent manager prompts session tools`, and the old-path `rg` prints nothing. `npm run dist` and the manual `npm start` run were not run here. Files over 300 lines after the split, kept as one cohesive unit each (the plan says not to split to meet a number): `manager/group-ops.ts` 389, `session/chat-session.ts` 384, `manager/delegation.ts` 350.
 
 **Files:** none (verification only)
 
@@ -6511,7 +6516,9 @@ If any of these differ from `main`, find the moved function with the line tables
 
 **Depends on:** Step 7
 
-### Step 9: Enforce the import boundaries (dependency-cruiser)
+### ✅ Step 9: Enforce the import boundaries (dependency-cruiser)
+
+Installed `dependency-cruiser` 18.9.1 (`pnpm add -D -E` and `npm install --package-lock-only --ignore-scripts`), wrote `.dependency-cruiser.cjs`, added `check:boundaries`, and added the Import boundaries section to `AGENTS.md`. `npm run check:boundaries` and the probe files were not run here (orchestrator).
 
 **Files:** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `.dependency-cruiser.cjs` (new), `AGENTS.md`
 
@@ -6830,7 +6837,9 @@ If the first `check:boundaries` run reports a violation in the split tree, read 
 
 **Depends on:** Step 8
 
-### Step 10: `ProviderId`, the settings schema, and the IPC schema
+### ✅ Step 10: `ProviderId`, the settings schema, and the IPC schema
+
+Added `src/shared/providers.ts`, the settings and IPC provider fields, the four command inputs, `use-session.ts` and five script `Settings` literals, and the manager `SettingsPatch` / optional-`provider` signatures. `instruction-draft.ts` was listed and left unchanged (Step A16). Typecheck not run; Steps 10 to 12 stay red until 11 and 12.
 
 **Files:** `src/shared/providers.ts` (new), `src/shared/ipc.ts`, `src/shared/instruction-draft.ts`, `src/main/ipc.ts`, `src/renderer/app/use-session.ts`, `scripts/github-check.ts`, `scripts/jira-check.ts`, `scripts/clickup-check.ts`, `scripts/sidebar-check.ts`, `scripts/custom-agents-check.ts`
 
@@ -6847,16 +6856,11 @@ import { z } from "zod";
 export const ProviderIdSchema = z.enum(["cursor", "claude"]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
-export const PROVIDER_IDS: readonly ProviderId[] = ProviderIdSchema.options;
-
 /** The provider every chat used before Claude existed. A chat file with history and no provider belongs to it. */
 export const DEFAULT_PROVIDER: ProviderId = "cursor";
 
 export type ProviderFacts = {
   label: string;
-  keyLabel: string;
-  keyPlaceholder: string;
-  keyHelp: string;
   /** False while the adapter is not in this build. The settings never pick such a provider and a chat on it gets a plain message. */
   available: boolean;
 };
@@ -6864,38 +6868,27 @@ export type ProviderFacts = {
 export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
   cursor: {
     label: "Cursor",
-    keyLabel: "Cursor API key",
-    keyPlaceholder: "Paste your Cursor API key",
-    keyHelp:
-      "Create one in the Cursor dashboard under Integrations. It is stored encrypted on this Mac.",
     available: true,
   },
   claude: {
     label: "Claude Code",
-    keyLabel: "Anthropic API key",
-    keyPlaceholder: "Paste your Anthropic API key",
-    keyHelp:
-      "Create one in the Anthropic Console. It is stored encrypted on this Mac. A Claude subscription login is not used.",
-    // Plan B turns this on when the Claude adapter is registered.
+    // Turned on when the Claude adapter is registered.
     available: false,
   },
 };
 
-export function otherProvider(provider: ProviderId): ProviderId {
-  return provider === "cursor" ? "claude" : "cursor";
+/** The message a chat or the settings show when a provider's adapter is not in this build. */
+export function unavailableProviderMessage(provider: ProviderId): string {
+  return `${PROVIDERS[provider].label} is not available in this build yet`;
 }
 ```
 
-`src/shared/ipc.ts` (edit the import block, `RepoListItemSchema`, `SettingsSchema` and three commands)
+Step A15 adds `ProviderCapabilities` and `PROVIDER_CAPABILITIES` at the end of this file.
+
+`src/shared/ipc.ts` (edit the import block, `SettingsSchema` and three commands)
 
 ```ts
 import { ProviderIdSchema } from "./providers.js";
-```
-
-```ts
-// RepoListItemSchema: add after `agentModel`
-  /** The provider this chat is pinned to. Absent for a chat that is not pinned (never sent, or reset): it uses the active provider. */
-  provider: ProviderIdSchema.optional(),
 ```
 
 ```ts
@@ -7024,11 +7017,13 @@ Run `npm run typecheck`. It will report `settings-store.ts` and `settings-ops.ts
 
 **Depends on:** Step 9
 
-### Step 11: The settings store: provider, a second key, and the provider in each chat file
+### ✅ Step 11: The settings store: provider, a second key, and the provider in each chat file
+
+Settings store now keeps `provider`/`claudeModel`, a second key in `anthropic.bin`, and a chat-file pin (`chatToDisk` omits a null pin). `SettingsPatch` is exported. Checks not run.
 
 **Files:** `src/main/store/settings-store.ts`, `src/main/chat/session/chat-file.ts`, `src/main/chat/manager/types.ts`, `scripts/custom-agents-check.ts`, `scripts/context-check.ts`
 
-**Change:** The settings file keeps `model` as the Cursor model and gains `provider` and `claudeModel`. A second encrypted file, `anthropic.bin`, holds the Anthropic key. Every chat file gains `provider`. A file written before this change has no `provider`: it reads as `cursor` when it has an `agentId` or messages, and as `null` when it is empty. The side effects the old code had around chat files are handled here: `keepChat`, `EMPTY_CHAT_BYTES` and `isAgentIdOnly`.
+**Change:** The settings file keeps `model` as the Cursor model and gains `provider` and `claudeModel`. A second encrypted file, `anthropic.bin`, holds the Anthropic key. Every chat file gains `provider`. A file written before this change has no `provider`, or `"provider": null`: it reads as `cursor` when it has an `agentId` or messages, and as `null` when it is empty. The side effects the old code had around chat files are handled here: `keepChat`, `EMPTY_CHAT_BYTES` and `isAgentIdOnly`.
 
 **Code**
 
@@ -7110,9 +7105,9 @@ const ChatFileSchema = z
       agentId: chat.agentId,
       messages: chat.messages,
       contextTokens: chat.contextTokens,
-      // A file from before providers existed: a chat with history is a Cursor chat, an empty one is not pinned.
+      // A file from before providers existed: a chat with history is a Cursor chat, an empty one is not pinned. A null pin is the same as a missing one.
       provider:
-        chat.provider !== undefined
+        chat.provider != null
           ? chat.provider
           : chat.agentId !== null || chat.messages.length > 0
             ? DEFAULT_PROVIDER
@@ -7128,12 +7123,7 @@ const EMPTY_SETTINGS: SettingsFile = {
   mode: "agent",
   theme: "system",
 };
-const EMPTY_CHAT: ChatFile = {
-  agentId: null,
-  messages: [],
-  contextTokens: null,
-  provider: null,
-};
+export const EMPTY_CHAT: ChatFile = { agentId: null, messages: [], contextTokens: null, provider: null };
 
 const SECRET_FILES: Record<ProviderId, string> = {
   cursor: "secrets.bin",
@@ -7186,8 +7176,6 @@ export type SettingsStore = {
   listRepos(root: string): RepoRecord[];
   readChat(repoPath: string, chatId?: string): ChatFile;
   writeChat(repoPath: string, chat: ChatFile, chatId?: string): void;
-  /** The provider this chat is pinned to, or null for a chat with no history. Cached by file time and size. */
-  chatProvider(repoPath: string, chatId?: string): ProviderId | null;
   /** True when the chat file is larger than an empty chat and is not only an agentId with no messages. */
   hasChatHistory(repoPath: string, chatId?: string): boolean;
   /** Deletes the chat file of an agent chat or a builder chat. Does nothing when the file is already gone. Throws for an id that is not an `agc_` or `bld_` id. */
@@ -7200,10 +7188,6 @@ Inside `createSettingsStore`: replace `secretsPath`, `view`, `save`, `setKey`, `
 ```ts
 const secretPath = (provider: ProviderId): string =>
   path.join(options.userDataDir, SECRET_FILES[provider]);
-const providerCache = new Map<
-  string,
-  { mtimeMs: number; size: number; provider: ProviderId | null }
->();
 
 function view(): Settings {
   const file = readSettings();
@@ -7299,51 +7283,13 @@ function readKey(provider: ProviderId): string | null {
 
 `createSettingsStore` no longer needs the `secretsPath` constant: delete line `const secretsPath = path.join(options.userDataDir, "secrets.bin");`.
 
-Add `chatProvider` next to `hasChatHistory`, and include it in the returned object:
+The returned object:
 
 ```ts
-function chatProvider(repoPath: string, chatId?: string): ProviderId | null {
-  let file: string | null;
-  try {
-    file = chatPath(repoPath, chatId);
-  } catch {
-    return null;
-  }
-  if (file === null) return null;
-  let info: ReturnType<typeof statSync>;
-  try {
-    info = statSync(file);
-  } catch {
-    return null;
-  }
-  const hit = providerCache.get(file);
-  if (
-    hit !== undefined &&
-    hit.mtimeMs === info.mtimeMs &&
-    hit.size === info.size
-  )
-    return hit.provider;
-  const provider = readChat(repoPath, chatId).provider;
-  providerCache.set(file, { mtimeMs: info.mtimeMs, size: info.size, provider });
-  return provider;
-}
-
-return {
-  view,
-  save,
-  setKey,
-  clearKey,
-  readKey,
-  listRepos,
-  readChat,
-  writeChat,
-  chatProvider,
-  hasChatHistory,
-  deleteChat,
-};
+return { view, save, setKey, clearKey, readKey, listRepos, readChat, writeChat, hasChatHistory, deleteChat };
 ```
 
-The cache key is the file's modification time and size. `"cursor"` and `"claude"` have the same length, so a rewrite that only changes the pin keeps the size. The time still changes: every write is `writeAtomic` (a new file renamed over the old one), which gives a new `mtimeMs`. A hand edit within the same millisecond could be missed until the next write, which is acceptable for a cache that only picks the provider of an idle chat.
+The pin is `readChat(...).provider`.
 
 `isAgentIdOnly` ignores the new key, so an agent id with no messages still counts as no history:
 
@@ -7395,15 +7341,14 @@ export function keepChat(
 }
 ```
 
-`src/main/chat/manager/types.ts` (edit `EMPTY_CHAT`)
+`src/main/chat/manager/types.ts` (re-export `EMPTY_CHAT` from the settings store)
 
 ```ts
-export const EMPTY_CHAT = {
-  agentId: null,
-  messages: [],
-  contextTokens: null,
-  provider: null,
-};
+import { EMPTY_CHAT, type RepoRecord, type SettingsPatch, type SettingsStore } from "../../store/settings-store.js";
+```
+
+```ts
+export { EMPTY_CHAT };
 ```
 
 `scripts/custom-agents-check.ts` line 570
@@ -7449,9 +7394,11 @@ Run `npm run check:context`. The rest of the typecheck still reports the session
 
 **Depends on:** Step 10
 
-### Step 12: A session and a manager that know their provider
+### ✅ Step 12: A session and a manager that know their provider
 
-**Files:** `src/main/chat/session/session-types.ts`, `session-core.ts`, `chat-session.ts`, `src/main/chat/manager/types.ts`, `api.ts`, `settings-ops.ts`, `sessions.ts`, `chat-ops.ts`, `repo-list.ts`, `src/main/index.ts`
+Sessions are built for one provider; the manager pins from the chat file or Setup, reset clears the pin, and settings-ops takes a provider. `index.ts` still wires Cursor only. `buildPrompt` is called with a fourth `provider` argument; Step 13 adds that parameter. Checks not run.
+
+**Files:** `src/main/chat/session/session-types.ts`, `session-core.ts`, `chat-session.ts`, `src/main/chat/manager/types.ts`, `api.ts`, `settings-ops.ts`, `sessions.ts`, `chat-ops.ts`, `src/main/index.ts`
 
 Steps 10, 11 and 12 are one commit. Step 10 changes the `Settings` type, and the typecheck stays red until Step 12 has updated the session and the manager. This is the one place where "a step is one commit" does not hold.
 
@@ -7476,7 +7423,7 @@ provider: ProviderId;
   provider(): ProviderId;
 ```
 
-`src/main/chat/session/session-core.ts` (edit: the setup check depends on the session's provider, not the active one)
+`src/main/chat/session/session-core.ts` (edit: the setup check depends on the session's provider, not the active one; add `import { PROVIDERS } from "../../../shared/providers.js";`)
 
 ```ts
 export type SessionCore = {
@@ -7488,7 +7435,7 @@ export type SessionCore = {
   writeChat(chat: ChatFile): void;
   emit(event: EventWithoutRepo): void;
   emitState(): void;
-  /** The folder is a directory and this session's provider has a key and a model. */
+  /** The folder is a directory. An available provider also needs a key and a model. */
   setupDone(): boolean;
   /** An idle chat is "ready" or "needsSetup", depending on whether setup is complete. A busy chat stays as it is. */
   refreshIdle(): void;
@@ -7501,12 +7448,10 @@ Inside `createSessionCore`, add before `const core`:
 ```ts
 const setupDone = (): boolean => {
   const view = store.view();
-  return (
-    view.folder !== null &&
-    !view.folderMissing &&
-    view.keys[options.provider] &&
-    view.models[options.provider] !== null
-  );
+  if (view.folder === null || view.folderMissing) return false;
+  // Setup cannot add an adapter. A chat on a provider that is not in this build stays ready and answers with that message.
+  if (!PROVIDERS[options.provider].available) return true;
+  return view.keys[options.provider] && view.models[options.provider] !== null;
 };
 ```
 
@@ -7554,13 +7499,20 @@ const {
 In `reset`:
 
 ```ts
-writeChat({ agentId: null, messages: [], contextTokens: null, provider: null });
+writeChat(EMPTY_CHAT);
 ```
 
-In `send`, replace the block from `const current = store.view();` through the second `needsSetup` guard with:
+In `send`, throw for an unavailable provider before the key and model checks, then replace the block from `const current = store.view();` through the second `needsSetup` guard with:
 
 ```ts
 const provider = options.provider;
+if (!PROVIDERS[provider].available) {
+  throw new SessionError("agent_error", unavailableProviderMessage(provider), false);
+}
+refreshIdle();
+if (isBusy()) {
+  throw new SessionError("conflict", busyRepoMessage(repoName), false);
+}
 const current = store.view();
 const key = store.readKey(provider);
 const model = current.models[provider];
@@ -7624,7 +7576,7 @@ The `return` object gets the new member:
     provider: () => options.provider,
 ```
 
-Add the import: `import { PROVIDERS } from "../../../shared/providers.js";`. The `store.view().setupComplete` calls are gone from this file now.
+Add the imports: `import { PROVIDERS, unavailableProviderMessage } from "../../../shared/providers.js";` and `import { EMPTY_CHAT } from "../../store/settings-store.js";`. The `store.view().setupComplete` calls are gone from this file now.
 
 `src/main/chat/manager/types.ts` (edit `ManagerOptions`)
 
@@ -7729,8 +7681,7 @@ async function sessionFor(name: string): Promise<RepoSession> {
   const repo = fn.resolve(name);
   const chatId = fn.hasOwnChat(name) ? name : undefined;
   // A chat with history keeps its provider. A new chat takes the active one.
-  const provider =
-    store.chatProvider(repo.path, chatId) ?? store.view().provider;
+  const provider = store.readChat(repo.path, chatId).provider ?? store.view().provider;
   const current = sessions.get(repo.name);
   if (
     current &&
@@ -7796,7 +7747,7 @@ async function sessionFor(name: string): Promise<RepoSession> {
       ? {
           shared: () => [
             ...(group === undefined ? [] : groupLines(group)),
-            ...sharedBlock(repo.path, provider),
+            ...sharedBlock(repo.path),
           ],
         }
       : { agent }),
@@ -7807,7 +7758,7 @@ async function sessionFor(name: string): Promise<RepoSession> {
 }
 ```
 
-`isBusy()` is the session's own check from Step 5, so a running chat is never replaced. The body from `const builder` down is the old lines 644 to 687 of `session-manager.ts`; the `fn.` prefixes are the ones Step 6's "Who calls whom" table lists, and the edits are `provider`, the third argument of `createAgents`, and `sharedBlock(repo.path, provider)`.
+`isBusy()` is the session's own check from Step 5, so a running chat is never replaced. The body from `const builder` down is the old lines 644 to 687 of `session-manager.ts`; the `fn.` prefixes are the ones Step 6's "Who calls whom" table lists, and the edits are `provider` and the third argument of `createAgents`.
 
 `sessionFor` now calls `fn.hasOwnChat`, which Step 6's `sessions` row does not have. Add `| "hasOwnChat"` to `SessionsCalls` in `sessions.ts`, and `hasOwnChat` to the `sessions` row of the table in Step 6's text if you keep the plan in sync.
 
@@ -7837,31 +7788,7 @@ async function reset(name: string): Promise<void> {
 
 `reset` now calls `fn.disposeSession`. Add `| "disposeSession"` to `ChatOpsCalls` in `chat-ops.ts`.
 
-`src/main/chat/manager/repo-list.ts` (add inside `createRepoList`, and spread it into each of the four rows that carry `hasHistory`)
-
-```ts
-/** `{ provider }` for a chat that is pinned, `{}` for one that is not. */
-function pinned(repoPath: string, chatId?: string): { provider?: ProviderId } {
-  const provider = store.chatProvider(repoPath, chatId);
-  return provider === null ? {} : { provider };
-}
-```
-
-```ts
-// rowFor (old line 609)
-      hasHistory: store.hasChatHistory(repo.path),
-      ...pinned(repo.path),
-
-// worktree and group rows (old lines 780 and 799)
-          hasHistory: store.hasChatHistory(record.path),
-          ...pinned(record.path),
-
-// agent chat rows (old line 816)
-          hasHistory: store.hasChatHistory(root, record.id),
-          ...pinned(root, record.id),
-```
-
-Import `type ProviderId` from `../../../shared/providers.js` there.
+`src/main/chat/manager/repo-list.ts` is unchanged: a repo row has no `provider`.
 
 `src/main/index.ts` (edit; this keeps Cursor working until Step A14 adds the registry)
 
@@ -7870,23 +7797,15 @@ Import `type ProviderId` from `../../../shared/providers.js` there.
     createAgents: (ask, delegates) => createCursorAgentService({ ask, ...delegates }),
 ```
 
-`src/main/chat/manager/sessions.ts` and `manager/api.ts` (edit `sharedBlock`: the `sessionFor` call above passes the provider, so the function takes it)
-
-```ts
-  // sessions.ts. Both providers get the same lines today. Plan B orders the `.claude` and `.cursor` content by provider.
-  function sharedBlock(repoPath: string, _provider: ProviderId): string[] {
-```
-
-```ts
-  // api.ts, in SessionsApi
-  sharedBlock(repoPath: string, provider: ProviderId): string[];
-```
+`src/main/chat/manager/sessions.ts` `sharedBlock` stays `sharedBlock(repoPath: string)`. Both providers get the same workspace lines today.
 
 Run `npm run typecheck`, then every `check:*` script. `check:repos` and `check:worktree` build a manager with `createAgents: () => ...` and `listModels: async () => ...`, which still fit the new types. Fix any script that calls `store.readKey()` without an argument: there is none today.
 
 **Depends on:** Step 11
 
-### Step 13: Prompt text that is right for the provider
+### ✅ Step 13: Prompt text that is right for the provider
+
+Landed `ProviderLines`, Cursor-only `PROVIDER_LINES`, `linesFor`, and a 4-arg `buildPrompt` in `src/main/chat/prompts/prompt.ts`; the three exported constants are gone and Cursor prompt text is unchanged. Checks not run.
 
 **Files:** `src/main/chat/prompts/prompt.ts`
 
@@ -7951,7 +7870,9 @@ Run `npm run check:agents` (it calls `buildPrompt("hello", null)` with two argum
 
 **Depends on:** Step 12
 
-### Step A14: The registry with Cursor only
+### ✅ Step A14: The registry with Cursor only
+
+Landed `src/main/chat/agent/registry.ts` (Cursor factory plus Claude unavailable stub), wired `index.ts` through `createProviderRegistry`, and tightened `only-the-registry-knows-the-adapters` so `index.ts` can no longer import an adapter. Boundary probe, `check:boundaries`, typecheck, and other checks not run.
 
 **Files:** `src/main/chat/agent/registry.ts` (new), `src/main/index.ts`, `.dependency-cruiser.cjs`
 
@@ -8085,7 +8006,9 @@ Run `npm run typecheck`, every `check:*`, `npm run check:boundaries`, then start
 
 **Depends on:** Step 13
 
-### Step A15: Capability flags and tool-name hooks (Cursor values)
+### ✅ Step A15: Capability flags and tool-name hooks (Cursor values)
+
+Landed `PROVIDER_CAPABILITIES` (Cursor and Claude both `planMode`/`sideAgent` true), `normalizeToolName`, a fifth `capabilities` arg on `customTools`, Cursor adapter calls with all five args, and a Plan-mode refusal when a provider lacks `planMode`. Checks not run.
 
 **Files:** `src/shared/providers.ts`, `src/shared/tool-name.ts` (new), `src/main/chat/agent/tool-summary.ts`, `src/main/chat/agent/cursor/cursor-stream.ts`, `cursor-options.ts`, `cursor-agent-service.ts`, `src/main/chat/agent/types.ts`, `src/main/chat/tools/custom-tools.ts`, `src/main/chat/session/chat-session.ts`
 
@@ -8109,7 +8032,7 @@ export type ProviderCapabilities = {
 
 export const PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities> = {
   cursor: { planMode: true, sideAgent: true },
-  // Plan B confirms these two after its spike.
+  // Starting values until a spike confirms them.
   claude: { planMode: true, sideAgent: true },
 };
 ```
@@ -8180,7 +8103,7 @@ export function customTools(
   ask: AskUser,
   runSide: RunSideAgent,
   delegates: Delegates = {},
-  sideModel: string = SONNET_MODEL,
+  sideModel: string,
   capabilities: ProviderCapabilities = PROVIDER_CAPABILITIES.cursor,
 ): Record<string, CustomTool> {
   // A builder chat only asks and proposes. It gets no side agent, because the architect can edit files.
@@ -8222,7 +8145,7 @@ export function customTools(
 
 The key order of the returned object is the same as before for Cursor (`ask_user_question`, `run_review`, `run_architect`, then the delegates).
 
-The defaults on `delegates`, `sideModel` and `capabilities` are for the check scripts, which call `customTools(ask, runSide)` and `customTools(ask, runSide, { ... })`. No call in `src` relies on them: a provider that forgot its arguments would silently get Cursor's model id and flags, the kind of mistake plan B must not be able to make. So the Cursor adapter passes all five arguments (`SONNET_MODEL` comes from `tools/side-tool.ts`, as in Step 4):
+The defaults on `delegates` and `capabilities` are for the check scripts. `sideModel` has no default. No call in `src` relies on a default: a provider that forgot its arguments would silently get Cursor's flags, the kind of mistake plan B must not be able to make. So the Cursor adapter passes all five arguments (`SONNET_MODEL` comes from `agent/cursor/cursor-options.ts`):
 
 ```ts
 // agent/cursor/cursor-options.ts: the customTools call in agentOptions
@@ -8232,7 +8155,7 @@ customTools: customTools(ask, runSide, delegates, SONNET_MODEL, PROVIDER_CAPABIL
 local: { customTools: customTools(ask, side.run, delegates, SONNET_MODEL, PROVIDER_CAPABILITIES.cursor) },
 ```
 
-Add to both files: `import { PROVIDER_CAPABILITIES } from "../../../../shared/providers.js";` and `import { SONNET_MODEL } from "../../tools/side-tool.js";`. To confirm that no `src` call uses a default, run `rg -n "customTools\(" src`: every call must show five arguments.
+Add to both files: `import { PROVIDER_CAPABILITIES } from "../../../../shared/providers.js";`. `cursor-options.ts` already exports `SONNET_MODEL`; `cursor-agent-service.ts` imports it with `import { SONNET_MODEL } from "./cursor-options.js";`. To confirm that no `src` call uses a default, run `rg -n "customTools\(" src`: every call must show five arguments.
 
 `src/main/chat/session/chat-session.ts` (edit `send`: add right after the setup guard that ends with `throw new SessionError("not_ready", "Finish setup first", false);` and its closing brace; add `PROVIDER_CAPABILITIES` to the import from `../../../shared/providers.js`)
 
@@ -8252,399 +8175,25 @@ Run `npm run typecheck`, `npm run check:tools`, `npm run check:builder`, `npm ru
 
 **Depends on:** Step A14
 
-### Step A16: Provider-neutral rules and skills service (no `.claude` behavior)
+### ✅ Step A16: Provider-neutral rules and skills service (no `.claude` behavior)
 
-**Files:** `src/shared/instruction-draft.ts`, `src/main/instructions/rules-skills-service.ts`
+Landed Cursor-only `rules-skills-service.ts` and `instruction-draft.ts` (`draftFile(draft)`). Review fixes dropped the unused `tool?` plumbing; plan B adds the second tree. Checks not run.
 
-**Change:** Today the files service hard-codes `.cursor`, `.mdc` and `AGENTS.md`. Plan B adds a second tool (`.claude`, `.md`, `CLAUDE.md`). This step does the neutral part of that change now, in the service only: a tree descriptor, and an optional last parameter `tool` on each method. Only the Cursor tree exists, an omitted `tool` means Cursor, and no `.claude` path is reachable. The window, the IPC schema and the builder do not change. The allowlist (`ensureInside`), the symlink checks, `assertContained`, the size limits and the name check stay exactly as they are; only the folder names they accept come from the tree.
+**Files:** none. `src/shared/instruction-draft.ts` and `src/main/instructions/rules-skills-service.ts` stay as they are.
 
-The names are the ones plan B's Step 22 uses (`InstructionTool`, `InstructionTree`, `INSTRUCTION_TREES`, `treeOf`), so plan B only widens the type and adds the `claude` entry.
+**Change:** The rules service and `instruction-draft.ts` are left unchanged. They stay on the Cursor tree (`.cursor`, `.mdc`, `AGENTS.md`), with `ensureInside(root, parts)` and `draftFile(draft)`. Plan B adds the tool parameter, the second tree, and the names it needs.
 
 **Code**
 
-`src/shared/instruction-draft.ts` (add after `InstructionScopeSchema`)
-
-```ts
-/** Which tool's files an editor reads and writes. Only Cursor exists in this build. */
-export type InstructionTool = "cursor";
-
-export type InstructionTree = {
-  /** The folder in a repo or the workspace. */
-  dir: string;
-  /** The ending of a rule file. */
-  ruleExt: string;
-  /** The project instructions file at the folder root. */
-  agentsFile: string;
-  label: string;
-};
-
-export const INSTRUCTION_TREES: Record<InstructionTool, InstructionTree> = {
-  cursor: {
-    dir: ".cursor",
-    ruleExt: ".mdc",
-    agentsFile: "AGENTS.md",
-    label: "Cursor",
-  },
-};
-```
-
-`src/shared/instruction-draft.ts` (replace `draftFile`, lines 61 to 64; `draftChip` stays)
-
-```ts
-export function draftFile(
-  draft: Pick<InstructionDraftShape, "kind" | "name">,
-  tool: InstructionTool = "cursor",
-): string {
-  const tree = INSTRUCTION_TREES[tool];
-  const name = draft.name === "" ? "<name>" : draft.name;
-  return draft.kind === "skill"
-    ? `${tree.dir}/skills/${name}/SKILL.md`
-    : `${tree.dir}/rules/${name}${tree.ruleExt}`;
-}
-```
-
-`src/main/instructions/rules-skills-service.ts` (edit; add `INSTRUCTION_TREES, type InstructionTool, type InstructionTree` to a new import from `../../shared/instruction-draft.js`)
-
-The type (lines 23 to 34, only the signatures change):
-
-```ts
-export type RulesSkills = {
-  listRules(repoPath: string, tool?: InstructionTool): RuleSummary[];
-  readRule(repoPath: string, name: string, tool?: InstructionTool): Rule;
-  writeRule(repoPath: string, rule: Rule, tool?: InstructionTool): Rule;
-  deleteRule(repoPath: string, name: string, tool?: InstructionTool): void;
-  listSkills(repoPath: string, tool?: InstructionTool): SkillSummary[];
-  readSkill(repoPath: string, name: string, tool?: InstructionTool): Skill;
-  writeSkill(repoPath: string, skill: Skill, tool?: InstructionTool): Skill;
-  deleteSkill(repoPath: string, name: string, tool?: InstructionTool): void;
-  readAgents(repoPath: string, tool?: InstructionTool): { body: string };
-  writeAgents(
-    repoPath: string,
-    body: string,
-    tool?: InstructionTool,
-  ): { body: string };
-  seenDirty(folder: string): number;
-  clearDirty(folder: string, seen: number): void;
-  /** Marks each folder, so its next chat message starts a new agent. A folder that is gone is skipped. */
-  markDirty(folders: readonly string[]): void;
-};
-```
-
-The rule functions (lines 77 to 124). `readRule`, `writeRule` and `deleteRule` change in the same way, so all four are shown in full:
-
-```ts
-function listRules(repoPath: string, tool?: InstructionTool): RuleSummary[] {
-  const tree = treeOf(tool);
-  const root = projectRoot(repoPath);
-  const dir = existingDir(root, [tree.dir, "rules"]);
-  if (dir === null) return [];
-  const summaries: RuleSummary[] = [];
-  for (const name of listFiles(dir, tree.ruleExt)) {
-    try {
-      const rule = parseRule(
-        name,
-        readText(root, dir, `${name}${tree.ruleExt}`),
-      );
-      summaries.push({
-        name,
-        description: rule.description,
-        alwaysApply: rule.alwaysApply,
-      });
-    } catch {
-      // One unreadable file stays out of the list. Opening it by name still reports the error.
-    }
-  }
-  return summaries;
-}
-
-function readRule(
-  repoPath: string,
-  name: string,
-  tool?: InstructionTool,
-): Rule {
-  const tree = treeOf(tool);
-  assertName(name);
-  const root = projectRoot(repoPath);
-  const dir = existingDir(root, [tree.dir, "rules"]);
-  if (dir === null) throw new FilesError("not_found", "That rule is missing");
-  return parseRule(name, readText(root, dir, `${name}${tree.ruleExt}`));
-}
-
-function writeRule(repoPath: string, rule: Rule, tool?: InstructionTool): Rule {
-  const tree = treeOf(tool);
-  assertName(rule.name);
-  assertSize(rule.description, rule.globs, rule.body);
-  const root = projectRoot(repoPath);
-  const dir = ensureInside(root, tree.dir, [tree.dir, "rules"]);
-  const stored: Rule = {
-    name: rule.name,
-    description: rule.description.trim(),
-    alwaysApply: rule.alwaysApply,
-    globs: rule.globs.trim(),
-    body: rule.body,
-  };
-  commitFile(
-    root,
-    dir,
-    `${rule.name}${tree.ruleExt}`,
-    renderRule(stored),
-    touch,
-  );
-  return parseRule(
-    rule.name,
-    readText(root, dir, `${rule.name}${tree.ruleExt}`),
-  );
-}
-
-function deleteRule(
-  repoPath: string,
-  name: string,
-  tool?: InstructionTool,
-): void {
-  const tree = treeOf(tool);
-  assertName(name);
-  const root = projectRoot(repoPath);
-  const dir = existingDir(root, [tree.dir, "rules"]);
-  if (dir === null) throw new FilesError("not_found", "That rule is missing");
-  removeFile(root, dir, `${name}${tree.ruleExt}`, "That rule is missing");
-  touch(root);
-}
-```
-
-The skill functions (lines 126 to 190). `readSkill` changes in one line; the other three change in their first lines and in the `[".cursor", ...]` folder lists. All four are shown in full:
-
-```ts
-function listSkills(repoPath: string, tool?: InstructionTool): SkillSummary[] {
-  const tree = treeOf(tool);
-  const root = projectRoot(repoPath);
-  const dir = existingDir(root, [tree.dir, "skills"]);
-  if (dir === null) return [];
-  const summaries: SkillSummary[] = [];
-  for (const name of listDirs(dir)) {
-    try {
-      const skill = parseSkill(
-        name,
-        readText(root, path.join(dir, name), "SKILL.md"),
-      );
-      summaries.push({ name, description: skill.description });
-    } catch {
-      // A skill folder without a readable SKILL.md is not listed.
-    }
-  }
-  return summaries;
-}
-
-function readSkill(
-  repoPath: string,
-  name: string,
-  tool?: InstructionTool,
-): Skill {
-  assertName(name);
-  const root = projectRoot(repoPath);
-  const dir = skillDir(root, treeOf(tool), name);
-  return parseSkill(name, readText(root, dir, "SKILL.md"));
-}
-
-function writeSkill(
-  repoPath: string,
-  skill: Skill,
-  tool?: InstructionTool,
-): Skill {
-  const tree = treeOf(tool);
-  assertName(skill.name);
-  assertSize(skill.description, "", skill.body);
-  const root = projectRoot(repoPath);
-  const dir = ensureInside(root, tree.dir, [tree.dir, "skills", skill.name]);
-  const stored: Skill = {
-    name: skill.name,
-    description: skill.description.trim(),
-    body: skill.body,
-  };
-  commitFile(root, dir, "SKILL.md", renderSkill(stored), touch);
-  return parseSkill(skill.name, readText(root, dir, "SKILL.md"));
-}
-
-function deleteSkill(
-  repoPath: string,
-  name: string,
-  tool?: InstructionTool,
-): void {
-  const tree = treeOf(tool);
-  assertName(name);
-  const root = projectRoot(repoPath);
-  const skillsRoot = existingDir(root, [tree.dir, "skills"]);
-  if (skillsRoot === null)
-    throw new FilesError("not_found", "That skill is missing");
-  const dir = path.join(skillsRoot, name);
-  let info: ReturnType<typeof lstatSync>;
-  try {
-    info = lstatSync(dir);
-  } catch {
-    throw new FilesError("not_found", "That skill is missing");
-  }
-  if (info.isSymbolicLink())
-    throw new FilesError("not_allowed", "That path is a symlink");
-  if (!info.isDirectory())
-    throw new FilesError("not_found", "That skill is missing");
-  const real = realpathSync(dir);
-  assertContained(root, real);
-  if (path.relative(skillsRoot, real) !== name) {
-    throw new FilesError(
-      "not_allowed",
-      "That path is outside the skills folder",
-    );
-  }
-  const skillFile = path.join(real, "SKILL.md");
-  let skillInfo: ReturnType<typeof lstatSync>;
-  try {
-    skillInfo = lstatSync(skillFile);
-  } catch {
-    throw new FilesError("not_found", "That skill is missing");
-  }
-  if (skillInfo.isSymbolicLink())
-    throw new FilesError("not_allowed", "That path is a symlink");
-  if (!skillInfo.isFile())
-    throw new FilesError("not_found", "That skill is missing");
-  assertContained(root, realpathSync(skillFile));
-  rmSync(real, { recursive: true });
-  touch(root);
-}
-```
-
-The project file (lines 192 to 212):
-
-```ts
-function readAgents(
-  repoPath: string,
-  tool?: InstructionTool,
-): { body: string } {
-  const file = treeOf(tool).agentsFile;
-  const root = projectRoot(repoPath);
-  const target = path.join(root, file);
-  try {
-    const info = lstatSync(target);
-    if (info.isSymbolicLink())
-      throw new FilesError("not_allowed", "That path is a symlink");
-    if (!info.isFile()) return { body: "" };
-  } catch (error) {
-    if (error instanceof FilesError) throw error;
-    return { body: "" };
-  }
-  return { body: stripFinalNewline(readText(root, root, file)) };
-}
-
-function writeAgents(
-  repoPath: string,
-  body: string,
-  tool?: InstructionTool,
-): { body: string } {
-  if (body.length > MAX_BODY)
-    throw new FilesError("io_error", "That file is too large to edit here");
-  const file = treeOf(tool).agentsFile;
-  const root = projectRoot(repoPath);
-  const contents = body.length === 0 ? "" : `${stripFinalNewline(body)}\n`;
-  commitFile(root, root, file, contents, touch);
-  return readAgents(repoPath, tool);
-}
-```
-
-The module-level helpers (replace `ensureInside`, lines 293 to 334, and `skillDir`, lines 336 to 354; add `treeOf`):
-
-```ts
-function treeOf(tool: InstructionTool | undefined): InstructionTree {
-  return INSTRUCTION_TREES[tool ?? "cursor"];
-}
-
-function ensureInside(
-  root: string,
-  treeDir: string,
-  parts: readonly string[],
-): string {
-  let current = root;
-  for (const part of parts) {
-    if (
-      part !== treeDir &&
-      part !== "rules" &&
-      part !== "skills" &&
-      !isName(part)
-    ) {
-      throw new FilesError(
-        "not_allowed",
-        "That path is outside the project folder",
-      );
-    }
-    const next = path.join(current, part);
-    let info: ReturnType<typeof lstatSync> | null = null;
-    try {
-      info = lstatSync(next);
-    } catch {
-      info = null;
-    }
-    if (info === null) {
-      try {
-        mkdirSync(next, { mode: 0o755 });
-      } catch (error) {
-        throw new FilesError("io_error", ioMessage(error));
-      }
-    } else if (info.isSymbolicLink()) {
-      let real: string;
-      try {
-        real = realpathSync(next);
-      } catch {
-        throw new FilesError("not_allowed", "That path is a symlink");
-      }
-      assertContained(root, real);
-      if (!statSync(real).isDirectory())
-        throw new FilesError("conflict", "That name is not a folder");
-      current = real;
-      continue;
-    } else if (!info.isDirectory()) {
-      throw new FilesError("conflict", "That name is not a folder");
-    }
-    try {
-      current = realpathSync(next);
-    } catch (error) {
-      throw new FilesError("io_error", ioMessage(error));
-    }
-    assertContained(root, current);
-  }
-  return current;
-}
-
-function skillDir(root: string, tree: InstructionTree, name: string): string {
-  const skillsRoot = existingDir(root, [tree.dir, "skills"]);
-  if (skillsRoot === null)
-    throw new FilesError("not_found", "That skill is missing");
-  const dir = path.join(skillsRoot, name);
-  let info: ReturnType<typeof lstatSync>;
-  try {
-    info = lstatSync(dir);
-  } catch {
-    throw new FilesError("not_found", "That skill is missing");
-  }
-  if (info.isSymbolicLink())
-    throw new FilesError("not_allowed", "That path is a symlink");
-  if (!info.isDirectory())
-    throw new FilesError("not_found", "That skill is missing");
-  const real = realpathSync(dir);
-  assertContained(root, real);
-  if (path.relative(skillsRoot, real) !== name) {
-    throw new FilesError(
-      "not_allowed",
-      "That path is outside the skills folder",
-    );
-  }
-  return real;
-}
-```
-
-No caller changes: every call in `ipc.ts`, `instruction-index.ts`, `instruction-scope.ts`, `agent-store.ts` and the scripts passes no `tool`, so it means Cursor. `instruction-index.ts` types its source as `Pick<RulesSkills, "listRules" | "listSkills">`, and a method with an extra optional parameter still fits.
+No file is edited in this step.
 
 Run `npm run typecheck`, `npm run check:builder` (it writes and reads rules and skills through the service) and `npm run check:agents`.
 
 **Depends on:** Step A15
 
-### Step A17: `check:providers` with a fake provider
+### ✅ Step A17: `check:providers` with a fake provider
+
+Landed: `scripts/providers-check.ts` and `package.json` `check:providers`. The script passes `SONNET_MODEL` as `customTools`'s fourth argument because the current signature types `sideModel` as `string`. Checks were not run (orchestrator Gate 2).
 
 **Files:** `scripts/providers-check.ts` (new), `package.json`
 
@@ -8688,6 +8237,7 @@ import { createSessionManager } from "../src/main/chat/manager/session-manager.t
 import { buildPrompt, linesFor } from "../src/main/chat/prompts/prompt.ts";
 import { SessionError } from "../src/main/chat/session/session-error.ts";
 import { customTools } from "../src/main/chat/tools/custom-tools.ts";
+import { SONNET_MODEL } from "../src/main/chat/agent/cursor/cursor-options.ts";
 import { createRulesSkills } from "../src/main/instructions/rules-skills-service.ts";
 import {
   createSettingsStore,
@@ -8700,6 +8250,7 @@ import {
   DEFAULT_PROVIDER,
   PROVIDERS,
   PROVIDER_CAPABILITIES,
+  unavailableProviderMessage,
 } from "../src/shared/providers.ts";
 import { normalizeToolName } from "../src/shared/tool-name.ts";
 
@@ -8818,6 +8369,22 @@ test("chat files from before providers: history reads as Cursor, an empty file s
   assert.equal(store.hasChatHistory(repoPath), true);
 });
 
+test("a null provider in a chat file with history reads as Cursor", () => {
+  const store = freshStore();
+  const hello = {
+    id: "m1",
+    role: "user",
+    text: "hi",
+    at: "2026-12-16T10:00:00.000Z",
+  };
+  writeRaw({ agentId: null, messages: [hello], contextTokens: null, provider: null });
+  assert.equal(store.readChat(repoPath).provider, "cursor");
+  writeRaw({ agentId: "agent-1", messages: [], contextTokens: null, provider: null });
+  assert.equal(store.readChat(repoPath).provider, "cursor");
+  writeRaw({ agentId: null, messages: [], contextTokens: null, provider: null });
+  assert.equal(store.readChat(repoPath).provider, null);
+});
+
 test("an unknown provider in a chat file reads as the default and the file is not moved aside", () => {
   const store = freshStore();
   writeRaw({
@@ -8858,7 +8425,7 @@ test("an unpinned chat is written with the same bytes as before providers existe
     contextTokens: null,
     provider: "claude",
   });
-  assert.equal(store.chatProvider(repoPath), "claude");
+  assert.equal(store.readChat(repoPath).provider, "claude");
   assert.equal(store.hasChatHistory(repoPath), false);
 });
 
@@ -8885,14 +8452,14 @@ test("the Cursor prompt is the old prompt, and a provider with no lines gets the
 test("a provider without a side agent gets no review or architect tool", () => {
   const ask = () => Promise.resolve("{}");
   const run = () => Promise.resolve("");
-  const withSide = Object.keys(customTools(ask, run, {}));
+  const withSide = Object.keys(customTools(ask, run, {}, SONNET_MODEL));
   assert.deepEqual(withSide.slice(0, 3), [
     "ask_user_question",
     "run_review",
     "run_architect",
   ]);
   const without = Object.keys(
-    customTools(ask, run, {}, undefined, {
+    customTools(ask, run, {}, SONNET_MODEL, {
       ...PROVIDER_CAPABILITIES.cursor,
       sideAgent: false,
     }),
@@ -8908,7 +8475,7 @@ test("tool names compare the same way for every spelling", () => {
   );
 });
 
-test("the rules service treats an omitted tool as Cursor", () => {
+test("the rules service writes the Cursor tree", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "flowfe-rules-"));
   try {
     const files = createRulesSkills();
@@ -8920,19 +8487,8 @@ test("the rules service treats an omitted tool as Cursor", () => {
       body: "b",
     };
     files.writeRule(folder, rule);
-    files.writeRule(folder, { ...rule, name: "named" }, "cursor");
-    assert.equal(
-      existsSync(path.join(folder, ".cursor", "rules", "plain.mdc")),
-      true,
-    );
-    assert.equal(
-      existsSync(path.join(folder, ".cursor", "rules", "named.mdc")),
-      true,
-    );
-    assert.deepEqual(
-      files.listRules(folder).map((item) => item.name),
-      files.listRules(folder, "cursor").map((item) => item.name),
-    );
+    assert.equal(existsSync(path.join(folder, ".cursor", "rules", "plain.mdc")), true);
+    assert.deepEqual(files.listRules(folder).map((item) => item.name), ["plain"]);
     assert.equal(existsSync(path.join(folder, ".claude")), false);
     files.writeAgents(folder, "x");
     assert.equal(readFileSync(path.join(folder, "AGENTS.md"), "utf8"), "x\n");
@@ -8995,6 +8551,33 @@ test("the registry routes by provider, and an unavailable provider fails with a 
   await assert.rejects(() => stub.listModels("k"), AgentCallError);
   await stub.cancel();
   await stub.dispose();
+
+  const builtIn = createProviderRegistry();
+  const unavailable = unavailableProviderMessage("claude");
+  await assert.rejects(
+    () =>
+      builtIn.create("claude", hooks).ensure({
+        apiKey: "k",
+        modelId: "m",
+        cwd: "/",
+        agentId: null,
+        fresh: false,
+        mode: "agent",
+      }),
+    (error) =>
+      error instanceof AgentCallError &&
+      error.code === "agent_error" &&
+      error.message === unavailable &&
+      error.retryable === false,
+  );
+  await assert.rejects(
+    () => builtIn.listModels("claude", "k"),
+    (error) =>
+      error instanceof AgentCallError &&
+      error.code === "agent_error" &&
+      error.message === unavailable &&
+      error.retryable === false,
+  );
 });
 
 async function settled(read: () => string, want: string): Promise<void> {
@@ -9037,11 +8620,11 @@ test("a chat is pinned to the provider it started with, and a reset clears the p
     await manager.send("api", "hello");
     await settled(() => manager.state("api").state, "ready");
     assert.deepEqual(seen, ["cursor"]);
-    assert.equal(store.chatProvider(repoPath), DEFAULT_PROVIDER);
+    assert.equal(store.readChat(repoPath).provider, DEFAULT_PROVIDER);
 
     // A chat pinned to another provider keeps it, even when Setup says Cursor.
     await manager.reset("api");
-    assert.equal(store.chatProvider(repoPath), null);
+    assert.equal(store.readChat(repoPath).provider, null);
     store.setKey("anthropic-key", "claude");
     store.save({ provider: "claude", model: "claude-model" });
     store.save({ provider: "cursor" });
@@ -9051,19 +8634,57 @@ test("a chat is pinned to the provider it started with, and a reset clears the p
       contextTokens: null,
       provider: "claude",
     });
-    await manager.send("api", "again");
-    await settled(() => manager.state("api").state, "ready");
+    await assert.rejects(
+      () => manager.send("api", "again"),
+      (error) =>
+        error instanceof SessionError &&
+        error.message === unavailableProviderMessage("claude"),
+    );
     assert.equal(seen[seen.length - 1], "claude");
-    assert.equal(store.chatProvider(repoPath), "claude");
-    assert.equal(log[log.length - 1], "claude");
+    assert.equal(store.readChat(repoPath).provider, "claude");
 
     // A reset clears the pin. The next message is a Cursor chat again, on a new session.
     await manager.reset("api");
-    assert.equal(store.chatProvider(repoPath), null);
+    assert.equal(store.readChat(repoPath).provider, null);
     await manager.send("api", "third");
     await settled(() => manager.state("api").state, "ready");
     assert.equal(seen[seen.length - 1], "cursor");
-    assert.equal(store.chatProvider(repoPath), "cursor");
+    assert.equal(store.readChat(repoPath).provider, "cursor");
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("a chat pinned to claude answers that Claude Code is not available", async () => {
+  const store = freshStore();
+  store.save({ folder: box.root, model: "composer" });
+  store.setKey("cursor-key");
+  store.writeChat(repoPath, {
+    agentId: "claude-agent",
+    messages: [],
+    contextTokens: null,
+    provider: "claude",
+  });
+  const registry = createProviderRegistry();
+  const events: FlowEvent[] = [];
+  const manager = createSessionManager({
+    store,
+    worktrees: createWorktreeStore({ userDataDir: data }),
+    files: { seenDirty: () => 0, clearDirty: () => undefined },
+    emit: (event) => events.push(event),
+    listModels: (provider, key) => registry.listModels(provider, key),
+    createAgents: (ask, delegates, provider) => registry.create(provider, { ask, ...delegates }),
+  });
+  try {
+    await assert.rejects(
+      () => manager.send("api", "hello"),
+      (error) =>
+        error instanceof SessionError &&
+        error.code === "agent_error" &&
+        error.message === unavailableProviderMessage("claude"),
+    );
+    assert.equal(manager.state("api").state, "ready");
+    assert.equal(store.readChat(repoPath).provider, "claude");
   } finally {
     await manager.shutdown();
   }
@@ -9095,7 +8716,9 @@ Run `npm run check:providers`. This script was written while planning and has no
 
 **Depends on:** Step A16
 
-### Step A18: Gate 2: verification and the manual smoke list
+### ✅ Step A18: Gate 2: verification and the manual smoke list
+
+✅ Gate 2 run by the orchestrator outside the sandbox: `npm run typecheck` 0 errors, `check:boundaries` and `check:providers` (15 of 15) pass, all 18 older `check:*` scripts pass, `npm run build` passes, `npm run dist` prints `native-ok` and `app-ok`, and `rg "anthropic-ai|claude-agent-sdk" src package.json .dependency-cruiser.cjs` prints nothing. The manual smoke list needs a real Cursor key and was not run: it is left for the user. `git log origin/main..HEAD` is empty until the commits are made in the PR step.
 
 **Files:** none (verification only)
 
@@ -9151,7 +8774,11 @@ If a line differs from `main`, find the function with the tables in Steps 5 and 
 
 **Depends on:** Step A17
 
-### Step A19: Update documentation
+### ✅ Step A19: Update documentation
+
+Landed: docs now name the chat folders, the provider pin, the second key slot, `check:boundaries`, `check:providers`, and D-33.
+
+**Review fixes.** Repo rows no longer carry `provider`. `chatProvider` and `providerCache` are gone; `sessionFor` reads the pin from `readChat`. `PROVIDERS` keeps `label` and `available` only. `PROVIDER_IDS`, `otherProvider`, and the key help fields are gone. `sharedBlock` takes only the repo path. A chat file with `"provider": null` and history reads as Cursor. A send on an unavailable provider throws that provider's "not available in this build yet" message before the key and model checks, and does not flip to `needsSetup`. One typed `EMPTY_CHAT` lives in `settings-store.ts`. `SONNET_MODEL` lives in `agent/cursor/cursor-options.ts`; `customTools` takes `sideModel` with no default. The rules service and `instruction-draft.ts` stay on the Cursor tree, with no `tool?` parameter. Pre-existing files keep the repo's long-line style. `check:providers` covers the default registry's Claude stub, a hand-pinned Claude chat, and a null provider.
 
 **Files:** `docs/architecture.md`, `docs/ai-service.md`, `docs/custom-tools.md`, `docs/worktrees.md`, `docs/dependency-graph.md`, `docs/project-graph.md`, `docs/session-and-questions.md`, `docs/ipc-contract.md`, `docs/decisions.md`, `docs/README.md`, `README.md`, `AGENTS.md`
 
@@ -9289,7 +8916,7 @@ Replace the sentence (line 76) `` `index.ts` also builds an agent service that o
 
 **`docs/custom-tools.md`**
 
-Apply the rename table (the file table at the top and every sentence that names `custom-tools.ts`). In the paragraph about the signature, write: `customTools(ask, runSide, delegates, sideModel, capabilities)`: `sideModel` is the model id the side tools run on and `capabilities` is the provider's `ProviderCapabilities`. Every adapter passes both. The defaults (`SONNET_MODEL`, the Cursor flags) are only for the check scripts. A provider without `sideAgent` does not get `run_review` or `run_architect`. The adapter builds this map, so `agent/<provider>/` imports `tools/`; `tools/` never imports an adapter.` In "Add a tool", leave the steps and add the new file path (`tools/<name>-tool.ts`).
+Apply the rename table (the file table at the top and every sentence that names `custom-tools.ts`). In the paragraph about the signature, write: `customTools(ask, runSide, delegates, sideModel, capabilities)`: `sideModel` is the model id the side tools run on and `capabilities` is the provider's `ProviderCapabilities`. Every adapter passes both. `sideModel` has no default. The Cursor flags default is only for the check scripts. A provider without `sideAgent` does not get `run_review` or `run_architect`. The adapter builds this map, so `agent/<provider>/` imports `tools/`; `tools/` never imports an adapter.` In "Add a tool", leave the steps and add the new file path (`tools/<name>-tool.ts`).
 
 **`docs/worktrees.md`**
 
@@ -9373,7 +9000,7 @@ Replace the rows at lines 42 to 45 and 47:
 | `flow:models.list` | `{ provider? }` | `{ models: { id, label }[] }` | Needs that provider's key. Each catalog id is listed. A variant with one parameter value is also listed as `<id>-<value>` |
 ```
 
-Keep the existing wording of lines 43 and 47 after the parts shown for anything this block does not replace. In the repo-list row add `provider?`: the provider a chat with history is pinned to. A command with no `provider` means the active one, so every existing call is still valid.
+Keep the existing wording of lines 43 and 47 after the parts shown for anything this block does not replace. Repo rows do not carry `provider`. A command with no `provider` means the active one, so every existing call is still valid.
 
 **`docs/decisions.md`**
 
@@ -9382,7 +9009,7 @@ Change D-2's second paragraph (line 15) to say `Only `chat/agent/cursor/\*` impo
 ```markdown
 ### D-33: The chat code is split into folders, the boundaries are checked, and the provider plumbing is in place (accepted)
 
-`src/main/chat` was four files of 400 to 1 800 lines each. It is now five folders: `agent` (the provider-neutral contract, the registry, and one adapter folder for each SDK), `tools`, `session`, `manager`, and `prompts`. The behavior did not change; each step of the move kept `npm run typecheck` and every `check:*` script as green as on `main`. The manager is built from one `ManagerContext` in `manager/context.ts`. A module takes the context and calls another module through `fn`, and its parameter type (`Ctx<...>`) names the functions it may call, so a new cross-module call shows up in the diff and in typecheck. `.dependency-cruiser.cjs` states the import rules and `npm run check:boundaries` enforces them: the layers, one folder for the SDK, and the seam `agent/types.ts` as the only thing sessions, tools and prompts know about a provider. The same change added the plumbing for a second provider with Cursor as the only one: `ProviderId` and `PROVIDERS` in `shared/providers.ts`, a `provider` in the settings and in each chat file (a chat is pinned at its first message, and an old chat with history reads as Cursor), a second encrypted key slot, a registry, capability flags, and a files service that can take a second folder tree.
+`src/main/chat` was four files of 400 to 1 800 lines each. It is now five folders: `agent` (the provider-neutral contract, the registry, and one adapter folder for each SDK), `tools`, `session`, `manager`, and `prompts`. The behavior did not change; each step of the move kept `npm run typecheck` and every `check:*` script as green as on `main`. The manager is built from one `ManagerContext` in `manager/context.ts`. A module takes the context and calls another module through `fn`, and its parameter type (`Ctx<...>`) names the functions it may call, so a new cross-module call shows up in the diff and in typecheck. `.dependency-cruiser.cjs` states the import rules and `npm run check:boundaries` enforces them: the layers, one folder for the SDK, and the seam `agent/types.ts` as the only thing sessions, tools and prompts know about a provider. The same change added the plumbing for a second provider with Cursor as the only one: `ProviderId` and `PROVIDERS` in `shared/providers.ts`, a `provider` in the settings and in each chat file (a chat is pinned at its first message, and an old chat with history reads as Cursor), a second encrypted key slot, a registry, capability flags, and a files service that stays on the Cursor tree.
 **Reason:** Valentin, 2026-12-20. A second provider needs a place to stand, and a rule that is only written in a document stops holding the next time a file is added.
 **Rejected:** barrel `index.ts` files (they hide who imports what and make the graph circular); splitting by feature instead of by layer; a unit-test suite as the guard instead of an import check; an ESLint import plugin (it does not read the folder-level rules we need); one pull request for the split and the new provider (the split is a move, so a regression points at one change).
 **Accepted trade-off:** a rule change needs a decision here. There is no CI in this repo yet, so the check runs by hand and before a pull request is opened.
@@ -9425,6 +9052,7 @@ There is no new screen and no changed screen. This is a promise of the plan, and
 | An old chat file with history and no `provider`                             | Reads as `cursor`. It gets `"provider": "cursor"` after its next message                                                                                  | Step 11, `check:providers`                |
 | An old chat file with no history                                            | Reads as no pin. The file stays byte for byte the same, because a null pin is left out                                                                    | Step 11 (`chatToDisk`), `check:providers` |
 | A chat file with `"provider": "gemini"` (hand-edited or from a newer build) | Treated as no pin. The file is not moved aside                                                                                                            | Step 11, `check:providers`                |
+| A chat file with `"provider": null` and history                             | Reads as `cursor`, the same as a missing pin                                                                                                              | Step 11, `check:providers`                |
 | `settings.json` with `"provider": "claude"`                                 | The active provider falls back to `cursor` while Claude is not available. The file is not rewritten until the next save                                   | Step 11                                   |
 | `settings.json` with no `provider`, no `claudeModel`                        | Loads as before, `provider` is `cursor`                                                                                                                   | Step 11                                   |
 | A chat pinned to `claude` while only Cursor is built                        | A send answers "Claude Code is not available in this build yet". It never uses the Cursor key                                                             | Steps 12, A14                             |
@@ -9467,7 +9095,7 @@ The repo has no unit-test runner. The guards are the `check:*` scripts, `check:b
 
 **Gate 2 (Step A18)**
 
-- [ ] `npm run check:providers` passes. It covers: old settings and chat files, an unknown provider id, the two key slots, the empty-chat bytes, the Cursor prompt equal to the old text, `customTools` with and without the side agent, `normalizeToolName`, the rules service default tool, the registry and its Claude stub, and a manager that pins and unpins a chat with fake agents.
+- [ ] `npm run check:providers` passes. It covers: old settings and chat files, an unknown provider id, a null provider, the two key slots, the empty-chat bytes, the Cursor prompt equal to the old text, `customTools` with and without the side agent, `normalizeToolName`, the Cursor rules tree, the registry and its Claude stub (including the default factory), a manager that pins and unpins a chat with fake agents, and a hand-pinned Claude chat that answers the unavailable message.
 - [ ] `rg -n "anthropic-ai|claude-agent-sdk" src package.json .dependency-cruiser.cjs` prints nothing.
 - [ ] `git log origin/main..HEAD --oneline` lists the commits.
 
@@ -9488,46 +9116,78 @@ The repo has no unit-test runner. The guards are the `check:*` scripts, `check:b
 
 | Path                                                                                                                                                                                                                                                                                        | Step      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `src/main/chat/agent/types.ts`, `debug.ts`, `registry.ts`                                                                                                                                                                                                                                   | 2, 5, A14 |
-| `src/main/chat/agent/cursor/cursor-agent-service.ts`, `cursor-models.ts`, `cursor-options.ts`, `cursor-resume.ts`, `cursor-side-agent.ts`                                                                                                                                                   | 3         |
-| `src/main/chat/tools/types.ts`, `errors.ts`, `delegate-tool.ts`, `question-tool.ts`, `side-tool.ts`, `agent-tool.ts`, `repo-tool.ts`, `group-tool.ts`, `worktree-tools.ts`, `propose-tool.ts`, `custom-tools.ts`                                                                            | 4         |
-| `src/main/chat/session/session-error.ts`, `session-types.ts`, `chat-file.ts`, `session-core.ts`, `question-broker.ts`, `context-meter.ts`, `run-events.ts`, `chat-session.ts`                                                                                                               | 5         |
-| `src/main/chat/manager/types.ts`, `api.ts`, `context.ts`, `text.ts`, `locks.ts`, `resolve.ts`, `settings-ops.ts`, `repo-list.ts`, `builders.ts`, `agent-chats.ts`, `sessions.ts`, `chat-ops.ts`, `worktree-ops.ts`, `group-ops.ts`, `cleanup-ops.ts`, `delegation.ts`, `session-manager.ts` | 6         |
-| `src/shared/prompt-lines.ts`                                                                                                                                                                                                                                                                | 7         |
-| `.dependency-cruiser.cjs`                                                                                                                                                                                                                                                                   | 9         |
-| `src/shared/providers.ts`                                                                                                                                                                                                                                                                   | 10        |
-| `src/shared/tool-name.ts`                                                                                                                                                                                                                                                                   | A15       |
-| `scripts/providers-check.ts`                                                                                                                                                                                                                                                                | A17       |
+| `src/main/chat/agent/types.ts` ✅, `debug.ts` ✅, `registry.ts` ✅                                                                                                                                                                                                                                   | 2, 5, A14 |
+| ✅ `src/main/chat/agent/cursor/cursor-agent-service.ts`, `cursor-models.ts`, `cursor-options.ts`, `cursor-resume.ts`, `cursor-side-agent.ts`                                                                                                                                                   | 3         |
+| ✅ `src/main/chat/tools/types.ts`, `errors.ts`, `delegate-tool.ts`, `question-tool.ts`, `side-tool.ts`, `agent-tool.ts`, `repo-tool.ts`, `group-tool.ts`, `worktree-tools.ts`, `propose-tool.ts`, `custom-tools.ts`                                                                            | 4         |
+| ✅ `src/main/chat/session/session-error.ts`, `session-types.ts`, `chat-file.ts`, `session-core.ts`, `question-broker.ts`, `context-meter.ts`, `run-events.ts`, `chat-session.ts`                                                                                                               | 5         |
+| ✅ `src/main/chat/manager/types.ts`, `api.ts`, `context.ts`, `text.ts`, `locks.ts`, `resolve.ts`, `settings-ops.ts`, `repo-list.ts`, `builders.ts`, `agent-chats.ts`, `sessions.ts`, `chat-ops.ts`, `worktree-ops.ts`, `group-ops.ts`, `cleanup-ops.ts`, `delegation.ts`, `session-manager.ts` | 6         |
+| ✅ `src/shared/prompt-lines.ts`                                                                                                                                                                                                                                                              | 7         |
+| ✅ `.dependency-cruiser.cjs`                                                                                                                                                                                                                                                                 | 9         |
+| ✅ `src/shared/providers.ts`                                                                                                                                                                                                                                                                 | 10        |
+| ✅ `src/shared/tool-name.ts`                                                                                                                                                                                                                                                                 | A15       |
+| ✅ `scripts/providers-check.ts`                                                                                                                                                                                                                                                              | A17       |
 
 **Moved (`git mv`)**
 
 | From                                         | To                                                   | Step |
 | -------------------------------------------- | ---------------------------------------------------- | ---- |
-| `src/main/chat/agent-errors.ts`              | `src/main/chat/agent/errors.ts`                      | 2    |
-| `src/main/chat/tool-summary.ts`              | `src/main/chat/agent/tool-summary.ts`                | 3    |
-| `src/main/chat/stream.ts`                    | `src/main/chat/agent/cursor/cursor-stream.ts`        | 3    |
-| `src/main/chat/prompt.ts`, `agent-prompt.ts` | `src/main/chat/prompts/prompt.ts`, `agent-prompt.ts` | 7    |
+| `src/main/chat/agent-errors.ts` ✅            | `src/main/chat/agent/errors.ts` ✅                    | 2    |
+| `src/main/chat/tool-summary.ts` ✅            | `src/main/chat/agent/tool-summary.ts` ✅              | 3    |
+| `src/main/chat/stream.ts` ✅                  | `src/main/chat/agent/cursor/cursor-stream.ts` ✅      | 3    |
+| `src/main/chat/prompt.ts` ✅, `agent-prompt.ts` ✅ | `src/main/chat/prompts/prompt.ts` ✅, `agent-prompt.ts` ✅ | 7    |
 
 **Deleted**
 
-`src/main/chat/agent-service.ts` (Step 3), `custom-tools.ts` (Step 4), `chat-session.ts` (Step 5), `session-manager.ts` (Step 6).
+`src/main/chat/agent-service.ts` ✅ (Step 3), `custom-tools.ts` ✅ (Step 4), `chat-session.ts` ✅ (Step 5), `session-manager.ts` ✅ (Step 6).
 
 **Edited**
 
 | Path                                                                                                                                                                                                                | Step            |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `src/main/index.ts`                                                                                                                                                                                                 | 2 to 6, 12, A14 |
-| `src/main/ipc.ts`                                                                                                                                                                                                   | 5, 10           |
-| `src/shared/ipc.ts`, `src/shared/instruction-draft.ts`                                                                                                                                                              | 10, A16         |
-| `src/main/store/settings-store.ts`                                                                                                                                                                                  | 11              |
-| `src/main/instructions/rules-skills-service.ts`, `builder-prompt.ts`                                                                                                                                                | 7, A16          |
-| `src/renderer/app/use-session.ts`                                                                                                                                                                                   | 10              |
-| `scripts/github-check.ts`, `jira-check.ts`, `clickup-check.ts`, `sidebar-check.ts`, `custom-agents-check.ts`, `context-check.ts` and other scripts that import a moved file                                         | 5, 6, 10, 11    |
-| `package.json`, `package-lock.json`, `pnpm-lock.yaml`                                                                                                                                                               | 9, A17          |
-| `AGENTS.md`                                                                                                                                                                                                         | 9, A19          |
-| `docs/architecture.md`, `ai-service.md`, `custom-tools.md`, `worktrees.md`, `dependency-graph.md`, `project-graph.md`, `session-and-questions.md`, `ipc-contract.md`, `decisions.md`, `docs/README.md`, `README.md` | A19             |
+| ✅ `src/main/index.ts`                                                                                                                                                                                                 | 2 to 6, 12, A14 |
+| ✅ `src/main/ipc.ts`                                                                                                                                                                                                 | 5, 10           |
+| ✅ `src/shared/ipc.ts`                                                                                                                                                                                                 | 10              |
+| ✅ `src/main/store/settings-store.ts`                                                                                                                                                                                | 11              |
+| ✅ `src/main/instructions/rules-skills-service.ts`, `builder-prompt.ts` ✅                                                                                                                                            | 7               |
+| ✅ `src/renderer/app/use-session.ts`                                                                                                                                                                                 | 10              |
+| `scripts/github-check.ts` ✅, `jira-check.ts` ✅, `clickup-check.ts` ✅, `sidebar-check.ts` ✅, `custom-agents-check.ts` ✅, `context-check.ts` ✅ and other scripts that import a moved file                                         | 5, 6, 10, 11    |
+| ✅ `package.json`, ✅ `package-lock.json`, ✅ `pnpm-lock.yaml`                                                                                                                                                         | 9, A17          |
+| `AGENTS.md` ✅                                                                                                                                                                                                       | 9, A19          |
+| ✅ `docs/architecture.md`, ✅ `ai-service.md`, ✅ `custom-tools.md`, ✅ `worktrees.md`, ✅ `dependency-graph.md`, ✅ `project-graph.md`, ✅ `session-and-questions.md`, ✅ `ipc-contract.md`, ✅ `decisions.md`, ✅ `docs/README.md`, ✅ `README.md` | A19             |
 
 Each step's own "Files" line is the exact list for that step. If the lists disagree, the step wins.
+
+Step 2 files: ✅ `src/main/chat/agent/types.ts`, ✅ `src/main/chat/agent/errors.ts`, ✅ `src/main/chat/agent-service.ts`, ✅ `src/main/chat/stream.ts`, ✅ `src/main/chat/custom-tools.ts`, ✅ `src/main/chat/chat-session.ts`, ✅ `src/main/chat/session-manager.ts`.
+
+Step 3 files: ✅ `src/main/chat/agent/tool-summary.ts`, ✅ `src/main/chat/agent/cursor/cursor-stream.ts`, ✅ `cursor-models.ts`, ✅ `cursor-options.ts`, ✅ `cursor-resume.ts`, ✅ `cursor-side-agent.ts`, ✅ `cursor-agent-service.ts`, ✅ `src/main/chat/agent-service.ts` (deleted), ✅ `src/main/chat/chat-session.ts`, ✅ `src/main/index.ts`, ✅ scripts.
+
+Step 4 files: ✅ `src/main/chat/tools/types.ts`, ✅ `errors.ts`, ✅ `delegate-tool.ts`, ✅ `question-tool.ts`, ✅ `side-tool.ts`, ✅ `agent-tool.ts`, ✅ `repo-tool.ts`, ✅ `group-tool.ts`, ✅ `worktree-tools.ts`, ✅ `propose-tool.ts`, ✅ `custom-tools.ts`, ✅ `src/main/chat/custom-tools.ts` (deleted), ✅ `src/main/chat/agent/types.ts`, ✅ `agent/cursor/*` import lines, ✅ `src/main/chat/session-manager.ts`, ✅ scripts.
+
+Step 5 files: ✅ `src/main/chat/agent/debug.ts`, ✅ `src/main/chat/session/session-error.ts`, ✅ `session-types.ts`, ✅ `chat-file.ts`, ✅ `session-core.ts`, ✅ `question-broker.ts`, ✅ `context-meter.ts`, ✅ `run-events.ts`, ✅ `chat-session.ts`, ✅ `src/main/chat/chat-session.ts` (deleted), ✅ `src/main/chat/agent/cursor/cursor-stream.ts`, ✅ `src/main/ipc.ts`, ✅ `src/main/chat/session-manager.ts`, ✅ scripts.
+
+Step 6 files: ✅ `src/main/chat/manager/types.ts`, ✅ `api.ts`, ✅ `context.ts`, ✅ `text.ts`, ✅ `locks.ts`, ✅ `resolve.ts`, ✅ `settings-ops.ts`, ✅ `repo-list.ts`, ✅ `builders.ts`, ✅ `agent-chats.ts`, ✅ `sessions.ts`, ✅ `chat-ops.ts`, ✅ `worktree-ops.ts`, ✅ `group-ops.ts`, ✅ `cleanup-ops.ts`, ✅ `delegation.ts`, ✅ `session-manager.ts`, ✅ `src/main/chat/session-manager.ts` (deleted), ✅ `src/main/index.ts`, ✅ `src/main/ipc.ts`, ✅ `src/main/store/implement-state.ts`, ✅ `src/main/instructions/instruction-scope.ts`, ✅ scripts.
+
+Step 7 files: ✅ `src/main/chat/prompts/prompt.ts`, ✅ `src/main/chat/prompts/agent-prompt.ts`, ✅ `src/shared/prompt-lines.ts`, ✅ `src/main/instructions/builder-prompt.ts`, ✅ `src/main/chat/session/session-types.ts`, ✅ `src/main/chat/session/chat-session.ts`, ✅ `src/main/chat/manager/types.ts`, ✅ `api.ts`, ✅ `resolve.ts`, ✅ `sessions.ts`, ✅ `agent-chats.ts`, ✅ `scripts/worktree-check.ts`, ✅ `scripts/custom-agents-check.ts`.
+
+Step 9 files: ✅ `package.json`, ✅ `package-lock.json`, ✅ `pnpm-lock.yaml`, ✅ `.dependency-cruiser.cjs`, ✅ `AGENTS.md`.
+
+Step 10 files: ✅ `src/shared/providers.ts`, ✅ `src/shared/ipc.ts`, `src/shared/instruction-draft.ts` (listed, no edit in this step), ✅ `src/main/ipc.ts`, ✅ `src/renderer/app/use-session.ts`, ✅ `scripts/github-check.ts`, ✅ `scripts/jira-check.ts`, ✅ `scripts/clickup-check.ts`, ✅ `scripts/sidebar-check.ts`, ✅ `scripts/custom-agents-check.ts`, ✅ `src/main/chat/manager/types.ts`, ✅ `src/main/chat/manager/api.ts`.
+
+Step 11 files: ✅ `src/main/store/settings-store.ts`, ✅ `src/main/chat/session/chat-file.ts`, ✅ `src/main/chat/manager/types.ts`, ✅ `scripts/custom-agents-check.ts`, ✅ `scripts/context-check.ts`.
+
+Step 12 files: ✅ `src/main/chat/session/session-types.ts`, ✅ `session-core.ts`, ✅ `chat-session.ts`, ✅ `src/main/chat/manager/types.ts`, ✅ `api.ts`, ✅ `settings-ops.ts`, ✅ `sessions.ts`, ✅ `chat-ops.ts`, ✅ `src/main/index.ts`.
+
+Step 13 files: ✅ `src/main/chat/prompts/prompt.ts`.
+
+Step A14 files: ✅ `src/main/chat/agent/registry.ts`, ✅ `src/main/index.ts`, ✅ `.dependency-cruiser.cjs`.
+
+Step A15 files: ✅ `src/shared/providers.ts`, ✅ `src/shared/tool-name.ts`, ✅ `src/main/chat/agent/tool-summary.ts`, ✅ `src/main/chat/agent/cursor/cursor-stream.ts`, ✅ `cursor-options.ts`, ✅ `cursor-agent-service.ts`, ✅ `src/main/chat/agent/types.ts`, ✅ `src/main/chat/tools/custom-tools.ts`, ✅ `src/main/chat/session/chat-session.ts`.
+
+Step A16 files: none. `src/shared/instruction-draft.ts` and `src/main/instructions/rules-skills-service.ts` stay as they are.
+
+Step A17 files: ✅ `scripts/providers-check.ts`, ✅ `package.json`.
+
+Step A19 files: ✅ `docs/architecture.md`, ✅ `docs/ai-service.md`, ✅ `docs/custom-tools.md`, ✅ `docs/worktrees.md`, ✅ `docs/dependency-graph.md`, ✅ `docs/project-graph.md`, ✅ `docs/session-and-questions.md`, ✅ `docs/ipc-contract.md`, ✅ `docs/decisions.md`, ✅ `docs/README.md`, ✅ `README.md`, ✅ `AGENTS.md`.
 
 ## Implementation Order
 
@@ -9548,7 +9208,7 @@ Each step's own "Files" line is the exact list for that step. If the lists disag
 | 13  | Prompt lines per provider                                | 12    | Prompt lines per provider                 |
 | A14 | Registry with Cursor only                                | 13    | Add the provider registry                 |
 | A15 | Capability flags and tool-name hooks                     | A14   | Add capability flags                      |
-| A16 | Rules and skills service takes a tool tree               | A15   | Parameterize the rules service            |
+| A16 | Rules and skills service stays on the Cursor tree        | A15   | none                                      |
 | A17 | `check:providers` with a fake provider                   | A16   | Add check:providers                       |
 | A18 | Gate 2: verification and the manual list                 | A17   | none                                      |
 | A19 | Documentation (D-33)                                     | A18   | Document the chat folders and providers   |
@@ -9575,6 +9235,13 @@ Plan B documents only what it changes, and writes D-34.
 
 Only questions that are still open for plan A. The decided one: plan A and plan B are two pull requests, A first.
 
+**Answers (2026-12-21, from the user).**
+
+- Question 1: yes, the worktree follow-up landed. PR #7 is merged into `origin/main` (`257e055`), and the tree on `feature/worktree-opt-in-followup` is identical to `origin/main`.
+- Questions 2 to 6: accept the defaults written above (no CI in this plan, D-33 is this plan, the Claude values and wording are plan B's).
+- Question 3 (typecheck): the user asked for a clean gate. On this tree `npm run typecheck` already prints no error (the two `scripts/` errors are gone). So "green" in every step now means zero errors. Any error fails the step.
+- Branch (Step 1): the user chose to stay on `feature/worktree-opt-in-followup` instead of creating `feature/chat-split-and-provider-prep`. Its upstream is `origin/feature/worktree-opt-in-followup`, not `origin/main`. Push with `git push -u origin HEAD` only, and open the pull request into `main`.
+
 1. **The follow-up work on the tree.** The checkout used to write this plan has uncommitted changes on top of `origin/main` (`05053fc`): a 4-line change in `session-manager.ts`, edits in `scripts/custom-agents-check.ts`, `sidebar-check.ts`, `worktree-check.ts`, `implement-check.ts`, `tool-summary-check.ts`, `AppScreen.tsx`, `use-chat.ts` (removes two helpers), and nine docs, among them the D-32 entry in `docs/decisions.md`. The `session-manager.ts` change adds the `callerName === undefined` guard to the third delegation watch, the one in `runGroupChat` (old lines 1505 to 1507). The other two watches, in `runRepoChat`, already have it on `origin/main`. Step 6's `manager/delegation.ts` has the guard in all three, which is the follow-up's version. Does that work land before plan A starts? The plan assumes yes: merge it, then branch (Step 1), and the plan is exact. If no, take the `runGroupChat` watch from `git show origin/main:src/main/chat/session-manager.ts` (no guard there) so Step 6 stays a pure move, and the line numbers of the scripts and docs in Steps 10, 11 and A19 can shift by a few lines. Blocks Step 1.
 2. **No CI.** `check:boundaries` and `check:providers` run by hand. Should the repo get a GitHub Actions job (typecheck, every `check:*`, `check:boundaries`) before or with this pull request? This plan adds none. Does not block the steps.
 3. **The two typecheck errors on `main`** (`scripts/custom-agents-check.ts` line 770, `scripts/sidebar-check.ts` line 455). Fix them in a separate small pull request first, so the gate reads "typecheck passes" with no exception? This plan leaves them alone. Does not block the steps.
@@ -9592,21 +9259,21 @@ Plan B is `/Users/valentinbarakov/Projects/flowFE/.cursor/plans/claude_code_prov
 
 | File                                            | Exports and signatures                                                                                                                                                                                                                                                                                                                                                                                               |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/shared/providers.ts`                       | `ProviderIdSchema` (`z.enum(["cursor","claude"])`), `type ProviderId`, `PROVIDER_IDS`, `DEFAULT_PROVIDER = "cursor"`, `type ProviderFacts = { label, keyLabel, keyPlaceholder, keyHelp, available }`, `PROVIDERS: Record<ProviderId, ProviderFacts>`, `otherProvider(p)`, `type ProviderCapabilities = { planMode: boolean; sideAgent: boolean }`, `PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities>` |
+| `src/shared/providers.ts`                       | `ProviderIdSchema` (`z.enum(["cursor","claude"])`), `type ProviderId`, `DEFAULT_PROVIDER = "cursor"`, `type ProviderFacts = { label, available }`, `PROVIDERS: Record<ProviderId, ProviderFacts>`, `unavailableProviderMessage(p)`, `type ProviderCapabilities = { planMode: boolean; sideAgent: boolean }`, `PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities>` |
 | `src/shared/tool-name.ts`                       | `normalizeToolName(name): string` (lower case, `-` becomes `_`)                                                                                                                                                                                                                                                                                                                                                      |
 | `src/shared/prompt-lines.ts`                    | `PROJECT_FIRST`, `PROJECT_WINS`, `ASK_USER`, `seedLines(seed)`, `type SeedMessage`                                                                                                                                                                                                                                                                                                                                   |
-| `src/shared/instruction-draft.ts`               | `type InstructionTool = "cursor"`, `type InstructionTree = { dir, ruleExt, agentsFile, label }`, `INSTRUCTION_TREES`, `draftFile(draft, tool = "cursor")`                                                                                                                                                                                                                                                            |
-| `src/shared/ipc.ts`                             | `SettingsSchema` with `provider`, `keys: { cursor, claude }`, `models: { cursor, claude }`; `RepoListItemSchema.provider?`; `flow:key.set { key, provider? }`, `flow:key.clear { provider? }`, `flow:models.list { provider? }`, `flow:settings.save { provider? }`                                                                                                                                                  |
+| `src/shared/instruction-draft.ts`               | `draftFile(draft)` (Cursor paths). No `InstructionTool` or `INSTRUCTION_TREES` |
+| `src/shared/ipc.ts`                             | `SettingsSchema` with `provider`, `keys: { cursor, claude }`, `models: { cursor, claude }`; `flow:key.set { key, provider? }`, `flow:key.clear { provider? }`, `flow:models.list { provider? }`, `flow:settings.save { provider? }` |
 | `src/main/chat/agent/types.ts`                  | `EnsureInput`, `SendInput`, `AgentStreamEvent`, `SideUpdate`, `AgentService { prepare, listModels, ensure, beginSend, cancel, dispose }`, `AgentHooks = { ask: AskUser } & Delegates`                                                                                                                                                                                                                                |
 | `src/main/chat/agent/errors.ts`                 | `class Cancelled`, `class AgentCallError(code: "auth" \| "agent_error", message, retryable)`                                                                                                                                                                                                                                                                                                                         |
 | `src/main/chat/agent/tool-summary.ts`           | `delegateLabel`, `proposalLabel`, `taskFields`, `toolDetail(args, cwd, toolName = "")`, `taskActivity`, `TaskActivity`                                                                                                                                                                                                                                                                                               |
 | `src/main/chat/agent/registry.ts`               | `type AgentFactories`, `createUnavailableAgentService(message)`, `createProviderRegistry(factories = FACTORIES)` returning `{ create(provider, hooks), listModels(provider, apiKey) }`. `FACTORIES` is private to the file                                                                                                                                                                                           |
-| `src/main/chat/agent/cursor/*`                  | `cursor-agent-service.ts` (`createCursorAgentService(hooks)`), `cursor-stream.ts`, `cursor-models.ts`, `cursor-options.ts`, `cursor-resume.ts`, `cursor-side-agent.ts`. `SideContext` is still in `cursor-side-agent.ts`                                                                                                                                                                                             |
-| `src/main/chat/tools/custom-tools.ts`           | `customTools(ask, runSide, delegates = {}, sideModel = SONNET_MODEL, capabilities = PROVIDER_CAPABILITIES.cursor): Record<string, CustomTool>`; `tools/types.ts`: `CustomTool`, `Json`, `Delegates`; `SONNET_MODEL`                                                                                                                                                                                                  |
-| `src/main/store/settings-store.ts`              | `readKey(provider)`, `setKey(key, provider = "cursor")`, `clearKey(provider = "cursor")`, `chatProvider(repoPath, chatId?): ProviderId \| null`, `view()` with `provider`, `keys`, `models`, `keySet`, `model` (`keys` decrypts only the active provider's key; the other counts when its file is not empty); `SettingsPatch` accepts `provider` and `model` (the model goes to the provider the patch ends on)      |
-| `src/main/chat/session/*`, `manager/*`          | `RepoSession.provider()`; `createAgents(ask, delegates, provider)`; `listModels(provider, key)`; `sharedBlock(repoPath, provider)` in `manager/sessions.ts`; the pin is written by `session/chat-session.ts` with the first message and cleared by `manager/chat-ops.ts` `reset`                                                                                                                                     |
+| `src/main/chat/agent/cursor/*`                  | `cursor-agent-service.ts` (`createCursorAgentService(hooks)`), `cursor-stream.ts`, `cursor-models.ts`, `cursor-options.ts` (`SONNET_MODEL`), `cursor-resume.ts`, `cursor-side-agent.ts`. `SideContext` is still in `cursor-side-agent.ts` |
+| `src/main/chat/tools/custom-tools.ts`           | `customTools(ask, runSide, delegates = {}, sideModel: string, capabilities = PROVIDER_CAPABILITIES.cursor): Record<string, CustomTool>`; `tools/types.ts`: `CustomTool`, `Json`, `Delegates` |
+| `src/main/store/settings-store.ts`              | `readKey(provider)`, `setKey(key, provider = "cursor")`, `clearKey(provider = "cursor")`, `EMPTY_CHAT`, `readChat` (the pin is `readChat(...).provider`), `view()` with `provider`, `keys`, `models`, `keySet`, `model` (`keys` decrypts only the active provider's key; the other counts when its file is not empty); `SettingsPatch` accepts `provider` and `model` (the model goes to the provider the patch ends on) |
+| `src/main/chat/session/*`, `manager/*`          | `RepoSession.provider()`; `createAgents(ask, delegates, provider)`; `listModels(provider, key)`; `sharedBlock(repoPath)` in `manager/sessions.ts`; the pin is written by `session/chat-session.ts` with the first message and cleared by `manager/chat-ops.ts` `reset`. A send on an unavailable provider throws before the key and model checks |
 | `src/main/chat/prompts/prompt.ts`               | `type ProviderLines = { implementPlan, prReview, sideAgent }`, `linesFor(provider)`, `buildPrompt(userText, seed, shared = [], provider = "cursor")`                                                                                                                                                                                                                                                                 |
-| `src/main/instructions/rules-skills-service.ts` | every method has a trailing optional `tool?: InstructionTool`. Private helpers `treeOf(tool?)`, `ensureInside(root, treeDir, parts)`, `skillDir(root, tree, name)`                                                                                                                                                                                                                                                   |
+| `src/main/instructions/rules-skills-service.ts` | Cursor tree only. Methods take no `tool`. `ensureInside(root, parts)`, `skillDir(root, name)` |
 | `.dependency-cruiser.cjs`, `package.json`       | `check:boundaries`; rules including `cursor-sdk-only-in-cursor-provider`, `cursor-and-claude-are-separate`, `claude-does-not-import-cursor`, `session-tools-prompts-use-the-seam`, `only-the-registry-knows-the-adapters`, `registry-only-in-index`, `session-below-manager`, `tools-below-sessions`, `prompts-are-text`, `not-to-unresolvable`                                                                      |
 | `src/main/chat/manager/context.ts`              | `ManagerContext`, `Ctx<K>` (a module's context with only the `fn` names it calls), `createContext(options)`                                                                                                                                                                                                                                                                                                          |
 | `scripts/providers-check.ts`, `package.json`    | `check:providers` with a fake provider                                                                                                                                                                                                                                                                                                                                                                               |
@@ -9616,13 +9283,13 @@ Plan B is `/Users/valentinbarakov/Projects/flowFE/.cursor/plans/claude_code_prov
 
 1. **`PROVIDERS` has an extra field `available`.** `claude.available` is `false`. Plan B must set it to `true` in the same change that registers the Claude factory. The settings refuse a provider whose `available` is false (the `flow:settings.save` guard in `manager/settings-ops.ts`) and `activeProvider` in the settings store falls back to Cursor.
 2. **The prompt table is `PROVIDER_LINES` plus `linesFor`, not `LINES`.** `PROVIDER_LINES` is a private `Partial<Record<ProviderId, ProviderLines>>` in `prompts/prompt.ts`. Plan B adds a `claude` entry to it in place. A provider with no entry gets the Cursor lines.
-3. **`customTools` has a fifth parameter `capabilities`.** A four-argument call still compiles, because it defaults to the Cursor flags, but the defaults are for the check scripts only. The Cursor adapter passes all five arguments, and plan B's Claude service must too: its own side model and `PROVIDER_CAPABILITIES.claude`.
+3. **`customTools` has a fifth parameter `capabilities`.** `sideModel` is required. A four-argument call still compiles for `capabilities`, which defaults to the Cursor flags for the check scripts. The Cursor adapter passes all five arguments, and plan B's Claude service must too: its own side model and `PROVIDER_CAPABILITIES.claude`. `SONNET_MODEL` is in `agent/cursor/cursor-options.ts`, not in `tools/`.
 4. **Capability flags exist** (`planMode`, `sideAgent`). Plan B's table said "assumed". The `claude` row is a starting guess (`true`, `true`). The session refuses Plan mode for a provider with `planMode: false`, and `customTools` leaves out `run_review` and `run_architect` for `sideAgent: false`. Plan B's spike confirms the values.
 5. **The tool-name hook is `normalizeToolName`** in `src/shared/tool-name.ts`. `tool-summary.ts` and `cursor-stream.ts` use it. Plan B maps Claude's names in `claude-tool-names.ts` and may call it too.
 6. **The registry's Claude stub is an `AgentService`, not a throwing factory.** `createUnavailableAgentService(message)` returns a service whose `listModels`, `ensure` and `beginSend` reject with `AgentCallError("agent_error", "Claude Code is not available in this build yet", false)`. Plan B replaces the `claude` entry in `FACTORIES` with `createClaudeAgentService`. `createProviderRegistry(factories)` takes the map as an optional argument so a check can pass a fake.
-7. **`InstructionTool` is `"cursor"` only.** Plan B widens it to `ProviderId`, adds the `claude` entry to `INSTRUCTION_TREES` (`dir: ".claude"`, `ruleExt: ".md"`, `agentsFile: "CLAUDE.md"`), and adds the Claude parse and render. Until then, `treeOf` accepts only `cursor`. No IPC command, schema or window code carries `tool` yet: plan B adds `tool?` to the `flow:rules.*`, `flow:skills.*`, `flow:agentsmd.*` and `flow:builder.start` schemas.
+7. **The rules service and `instruction-draft.ts` stay Cursor-only.** Plan B adds `InstructionTool`, `InstructionTree`, `INSTRUCTION_TREES` (including the `claude` entry: `dir: ".claude"`, `ruleExt: ".md"`, `agentsFile: "CLAUDE.md"`), a `tool` argument on `draftFile` and on the service methods, and the Claude parse and render. No IPC command, schema or window code carries `tool` yet: plan B adds `tool?` to the `flow:rules.*`, `flow:skills.*`, `flow:agentsmd.*` and `flow:builder.start` schemas.
 8. **The SDK rule for Claude is written in Step 9's text, not in the config file.** Plan B's Step 14 adds the `claude-sdk-only-in-claude-provider` entry shown there, once `node_modules/@anthropic-ai/claude-agent-sdk/` exists.
-9. **`check:providers` has plan A's cases already** (settings, chat file, prompt lines, registry, manager pin and reset, rules service default tool, capabilities, `normalizeToolName`). Plan B appends its Claude cases to the same file. The script was written but not run while planning.
+9. **`check:providers` has plan A's cases already** (settings, chat file, a null provider, prompt lines, registry including the default Claude stub, manager pin and reset, a hand-pinned Claude chat, the Cursor rules tree, capabilities, `normalizeToolName`). Plan B appends its Claude cases to the same file.
 10. **D-33 is plan A. D-34 is plan B.** D-32 comes with the worktree follow-up (Open Questions 1 and 4).
 11. **`index.ts`** builds `const providers = createProviderRegistry()` and passes `listModels: (provider, key) => providers.listModels(provider, key)` and `createAgents: (ask, delegates, provider) => providers.create(provider, { ask, ...delegates })` to the manager. Plan B's Step 19 edits only `registry.ts`.
 12. **The adapter rule is tight.** After Step A14 only `agent/registry.ts` may import `agent/cursor/` or `agent/claude/`. Plan B's Claude folder is covered by the same rules without edits; it only adds the Claude SDK rule.
@@ -9632,3 +9299,5 @@ Plan B is `/Users/valentinbarakov/Projects/flowFE/.cursor/plans/claude_code_prov
 - That a Claude key is read anywhere. `anthropic.bin` is written by `setKey(key, "claude")` and read by `readKey("claude")`, and `keys.claude` is in the settings. Nothing else uses it.
 - That the window sends `provider` or `tool`. No window code does.
 - That the settings accept `provider: "claude"`. They refuse it until `PROVIDERS.claude.available` is `true`.
+- That `PROVIDERS` has `keyLabel`, `keyPlaceholder` or `keyHelp`, that `PROVIDER_IDS` or `otherProvider` exist, that repo rows carry `provider`, or that `chatProvider` exists. Plan B adds the names it needs.
+- That the rules service takes `tool?`. Plan B adds that plumbing.

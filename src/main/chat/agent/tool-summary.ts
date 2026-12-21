@@ -1,5 +1,6 @@
 // Turns the arguments of an SDK tool call into the one short line the chat shows.
-// No SDK import, no I/O. agent-service.ts calls it.
+// No SDK import, no I/O. The provider streams call it.
+import { normalizeToolName } from "../../../shared/tool-name.js";
 
 /** First key found wins. Shell commands come first, then searches, then paths. */
 const KEYS = [
@@ -43,7 +44,9 @@ export function toolDetail(args: unknown, cwd: string, toolName = ""): string {
 export function proposalLabel(toolName: string, args: unknown): string | null {
   const record = flatten(asRecord(args));
   const wrapped = record === null ? "" : textAt(record, ["toolName", "tool"]);
-  const isPropose = [toolName, wrapped].some((value) => value.toLowerCase().replaceAll("-", "_").includes("propose_instruction"));
+  const isPropose = [toolName, wrapped].some((value) =>
+    normalizeToolName(value).includes("propose_instruction"),
+  );
   if (!isPropose) return null;
   const kind = record === null ? "" : textAt(record, ["kind"]);
   if (kind !== "skill" && kind !== "rule") return "Draft";
@@ -67,9 +70,7 @@ function toolNames(
 ): string[] {
   const wrapped =
     record === null ? "" : textAt(record, ["toolName", "tool", "name"]);
-  return [toolName, wrapped].map((value) =>
-    value.toLowerCase().replaceAll("-", "_"),
-  );
+  return [toolName, wrapped].map((value) => normalizeToolName(value));
 }
 
 /** The detail line for run_group, remove_worktree, run_repo, remove_group, and clear_repo_chat. Any other call gives null. */

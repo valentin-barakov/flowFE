@@ -4,8 +4,9 @@ import { ZodError } from "zod";
 import { isAgentChatId } from "../shared/custom-agents.js";
 import { isBuilderId } from "../shared/instruction-draft.js";
 import { COMMANDS, failure, isWorktreeId, type CommandChannel, type FlowEvent, type InputOf, type OutputOf, type Result } from "../shared/ipc.js";
-import type { SessionManager } from "./chat/session-manager.js";
-import { SessionError } from "./chat/chat-session.js";
+import type { SessionManager } from "./chat/manager/types.js";
+import type { SettingsPatch } from "./store/settings-store.js";
+import { SessionError } from "./chat/session/session-error.js";
 import { AgentStoreError, type CustomAgentStore } from "./store/agent-store.js";
 import { implementState } from "./store/implement-state.js";
 import { ImplementStoreError, type ImplementStore } from "./store/implement-store.js";
@@ -92,15 +93,15 @@ async function run<C extends CommandChannel>(
     case "flow:settings.save":
       return manager.save(saveInput(input as InputOf<"flow:settings.save">)) as Promise<OutputOf<C>>;
     case "flow:key.set":
-      await manager.setKey((input as InputOf<"flow:key.set">).key);
+      await manager.setKey((input as InputOf<"flow:key.set">).key, (input as InputOf<"flow:key.set">).provider);
       return {} as OutputOf<C>;
     case "flow:key.clear":
-      await manager.clearKey();
+      await manager.clearKey((input as InputOf<"flow:key.clear">).provider);
       return {} as OutputOf<C>;
     case "flow:folder.pick":
       return pickFolder(host) as Promise<OutputOf<C>>;
     case "flow:models.list":
-      return { models: await manager.listModels() } as OutputOf<C>;
+      return { models: await manager.listModels((input as InputOf<"flow:models.list">).provider) } as OutputOf<C>;
     case "flow:repos.list":
       return { repos: manager.repos() } as OutputOf<C>;
     case "flow:worktree.branches":
@@ -437,12 +438,13 @@ function issueMessage(error: ZodError): string {
   return error.issues[0]?.message ?? "Invalid input";
 }
 
-function saveInput(input: InputOf<"flow:settings.save">): { folder?: string; model?: string; mode?: "agent" | "plan"; theme?: "system" | "light" | "dark" } {
-  const partial: { folder?: string; model?: string; mode?: "agent" | "plan"; theme?: "system" | "light" | "dark" } = {};
+function saveInput(input: InputOf<"flow:settings.save">): SettingsPatch {
+  const partial: SettingsPatch = {};
   if (input.folder !== undefined) partial.folder = input.folder;
   if (input.model !== undefined) partial.model = input.model;
   if (input.mode !== undefined) partial.mode = input.mode;
   if (input.theme !== undefined) partial.theme = input.theme;
+  if (input.provider !== undefined) partial.provider = input.provider;
   return partial;
 }
 

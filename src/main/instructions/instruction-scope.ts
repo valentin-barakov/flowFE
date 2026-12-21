@@ -1,6 +1,6 @@
 // Which folder a rules or skills command uses, and which chats a workspace write refreshes.
 import type { InstructionScope } from "../../shared/instruction-draft.js";
-import type { SessionManager } from "../chat/session-manager.js";
+import type { SessionManager } from "../chat/manager/types.js";
 import type { RulesSkills } from "./rules-skills-service.js";
 
 /** The folder a rules or skills command works in: the repo, or the workspace folder every repo shares. */

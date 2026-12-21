@@ -7,9 +7,9 @@ import path from "node:path";
 import test from "node:test";
 import type { FlowEvent } from "../src/shared/ipc.ts";
 import type { AskUser } from "../src/shared/questions.ts";
-import type { AgentService } from "../src/main/chat/agent-service.ts";
-import { SessionError } from "../src/main/chat/chat-session.ts";
-import { createSessionManager } from "../src/main/chat/session-manager.ts";
+import type { AgentService } from "../src/main/chat/agent/types.ts";
+import { SessionError } from "../src/main/chat/session/session-error.ts";
+import { createSessionManager } from "../src/main/chat/manager/session-manager.ts";
 import { createSettingsStore, type SecretBox } from "../src/main/store/settings-store.ts";
 import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
 

@@ -12,7 +12,13 @@ flowchart TB
     mIndex[index]
     mWindow[window]
     mIpc[ipc]
-    mChat[chat]
+    subgraph chatBox [main/chat]
+      mAgent[agent]
+      mTools[tools]
+      mSession[session]
+      mManager[manager]
+      mPrompts[prompts]
+    end
     mInstr[instructions]
     mStore[store]
     mGit[git]
@@ -44,14 +50,16 @@ flowchart TB
 
   mIndex --> mWindow
   mIndex --> mIpc
-  mIndex --> mChat
+  mIndex --> mManager
+  mIndex --> mAgent
   mIndex --> mInstr
   mIndex --> mStore
   mIndex --> mGh
   mIndex --> mJira
   mIndex --> mClick
   mIndex --> shared
-  mIpc --> mChat
+  mIpc --> mManager
+  mIpc --> mSession
   mIpc --> mInstr
   mIpc --> mStore
   mIpc --> mGh
@@ -61,11 +69,25 @@ flowchart TB
   mIpc --> mMd
   mIpc --> mSender
   mIpc --> shared
-  mChat --> mInstr
-  mChat --> mStore
-  mChat --> mGit
-  mChat --> shared
-  mInstr -.-> mChat
+  mManager --> mSession
+  mManager --> mTools
+  mManager --> mPrompts
+  mManager --> mAgent
+  mManager --> mInstr
+  mManager --> mStore
+  mManager --> mGit
+  mManager --> shared
+  mSession --> mAgent
+  mSession --> mStore
+  mSession --> mPrompts
+  mSession --> mInstr
+  mSession --> shared
+  mTools --> mAgent
+  mTools --> shared
+  mAgent --> mTools
+  mAgent --> shared
+  mPrompts --> shared
+  mInstr -.-> mManager
   mInstr --> shared
   mStore -.-> mInstr
   mStore --> shared

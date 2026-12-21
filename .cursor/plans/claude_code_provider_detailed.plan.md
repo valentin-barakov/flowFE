@@ -120,6 +120,42 @@ Example: the user asks for a plan in Plan mode. Claude reads files, writes the p
 2. `after-pack.cjs` sets the executable bit. `claudeBinaryPath()` points the SDK at the unpacked file.
 3. `npm run dist` then runs `claude --version` from that exact path, so a wrong path fails the build and not the user.
 
+### Flow 5: which agent answers a chat
+
+Plan A pins a chat to a provider at its first message, and says the pin comes from Setup. This plan gives the user two more ways to decide it, and a fixed order:
+
+1. **The pin.** A chat that already has an agent keeps it. Nothing below can change it, except Reset chat.
+2. **A custom agent chat** follows its custom agent: the agent has an optional `provider` (set on the Agents screen). No `provider` on the agent means the Setup agent.
+3. **A repo, worktree or group chat** takes the agent the user picked for it: the **Agent** select in the chat header, or on New chat before the message that opens the chat. The window sends it as `provider` on the first `flow:chat.send`.
+4. **Otherwise the Setup agent.** This is the default, so a user who never touches a select gets the same behavior as before.
+
+```mermaid
+flowchart TD
+    A["first message of a chat"] --> B{"chat has a pin?"}
+    B -- yes --> P["use the pin"]
+    B -- no --> C{"custom agent chat?"}
+    C -- yes --> D{"agent has a provider?"}
+    D -- yes --> E["use the agent's provider"]
+    D -- no --> S["use the Setup agent"]
+    C -- no --> F{"window sent a provider?"}
+    F -- yes --> G["use the one the user picked"]
+    F -- no --> S
+    P --> W["session built for it"]
+    E --> W
+    G --> W
+    S --> W
+    W --> H["the message writes the pin"]
+```
+
+Examples, with Setup on Cursor:
+
+- The user opens `api`, picks **Claude Code** in the header, and sends. `api` runs on Claude and stays on Claude. `web`, which the user did not touch, runs on Cursor.
+- The user types `@api fix the login` on New chat, picks **Claude Code** in the select next to "Run in new worktree", and sends. The worktree chat that opens runs on Claude.
+- The agent "Triage" is set to Claude Code on the Agents screen. Every chat started from it runs on Claude. The agent "Reviewer" has "Use the app agent", so it runs on whatever Setup says when the chat starts.
+- A custom agent chat on Claude calls `run_repo` for `api`. The tool sends into `api`'s chat as it is: its pin if it has one, else Setup. A tool has no select.
+
+Chats that no select reaches use the Setup agent: a worktree or group chat opened by `run_repo` with a branch or by `run_group`, and the Create with AI builder chat (the For switch of Step 22 chooses the file format of the builder, not who answers it). `ask_agent` opens a new chat of a custom agent, so it follows that agent.
+
 ## Overview
 
 **In scope.**
@@ -131,7 +167,8 @@ Example: the user asks for a plan in Plan mode. Claude reads files, writes the p
 - Step 17: `claude-stream.ts`.
 - Step 18: `claude-side-agent.ts` and `claude-agent-service.ts`.
 - Step 19: the `claude` entry in `agent/registry.ts` (replacing plan A's "not available" stub), the Claude entry of `PROVIDER_LINES`, and turning Claude on (`PROVIDERS.claude.available = true`, capability values confirmed from the spike). `index.ts` is not edited.
-- Steps 20 and 21: Setup screen and the header badge.
+- Steps 20 and 21: the Setup default agent, the Agent select in a chat's header and on New chat, and the note on a pinned chat.
+- Steps 20a, 20b and 21a: a `provider` on each custom agent, the first message that picks the agent of a repo chat, and the Agent select on the Agents screen. The user can run one repo chat on Cursor and another on Claude, and one custom agent on each.
 - Step 22: rules, skills and the project file for both trees.
 - Step 23: packaging. Step 24: checks and an opt-in real-API smoke script. Step 25: documentation of what this plan changes.
 
@@ -140,7 +177,10 @@ Example: the user asks for a plan in Plan mode. Claude reads files, writes the p
 - Everything in plan A: the folder split, the dependency-cruiser setup, `ProviderId`, the settings and IPC schema, the second key slot, `ChatFile.provider`, `createAgents(..., provider)`, the `PROVIDER_LINES` table and `linesFor` (this plan only adds the Claude entry, Step 19), `PROVIDER_CAPABILITIES` and `normalizeToolName` (this plan confirms the Claude values and uses the helper), the `available` flag (this plan turns it on, Step 19), and the registry with `createUnavailableAgentService`.
 - A Claude login with a subscription (OAuth). API key only.
 - Per-model context windows. The glass keeps the fixed 200 000 tokens.
-- Changing the custom agent store. A custom agent's private skills stay in the `.cursor` format.
+- Changing how a custom agent keeps its skills and memory. Its private skills stay in the `.cursor` format. The agent store gains one optional field, `provider` (Step 20a), and nothing else.
+- A model choice for one chat. A chat on an agent that is not the Setup agent uses that agent's model from Setup, read-only in the header. A custom agent keeps its own model (Step 21a).
+- Showing both agents' keys and models in Setup at once. See Open Question 11, which this feature makes more pressing.
+- Moving a started chat to the other agent without Reset chat.
 - A Windows or Intel build. `electron-builder.yml` stays arm64 only.
 - Running a real-API check in CI. There is no CI config in this repo.
 - Implementing anything. This file is the only deliverable of the planning task.
@@ -174,6 +214,8 @@ Example: the user asks for a plan in Plan mode. Claude reads files, writes the p
 - The context glass uses a fixed 200 000 window, so a Claude model with a bigger window reads low early.
 - A Claude rule has no description, so a rule copied from Cursor loses it.
 - The spike needs a real Anthropic key and costs a few cents. Nobody can run it in CI today.
+- A custom agent that has a `provider` cannot be read by an older build. The agent file is read with a strict schema, and a strict schema rejects an unknown key. The older build then moves the whole file aside as `agents.json.<time>.corrupt` and shows no agents. Plan A's settings and chat files do not have this problem (their schemas strip unknown keys). The data is not lost: renaming the `.corrupt` file back restores it. Only agents that were saved after the user picked an agent for them carry the key.
+- To use an agent that is not the Setup agent, its key and model must already be saved, and Setup shows only the default agent's key. The user saves the other key by making it the default for a moment (Open Question 11).
 
 **Rejected**
 
@@ -230,6 +272,31 @@ beginSend(input): one query() per send; cancel = abort(); dispose = abort + forg
 rules tree (Step 22):
   tool = cursor | claude -> dir .cursor | .claude, rule ext .mdc | .md, project file AGENTS.md | CLAUDE.md
   Claude rule = optional `paths` list, no description; no paths means always on
+```
+
+```text
+WHICH AGENT ANSWERS A CHAT (Steps 20a, 20b, 21, 21a)
+
+sessionFor(name, requested?):                                  // main, manager/sessions.ts
+  pin    = chat file's provider for this chat                  // plan A
+  wanted = custom agent chat ? agent.provider ?? none : requested ?? none
+  provider = pin ?? wanted ?? Setup's provider
+  rebuild the idle session when it was built for another provider
+
+send(name, text, requested?):                                  // main, manager/chat-ops.ts
+  if requested and the chat has a pin and they differ: refuse "conflict"
+  session = sessionFor(name, requested)
+  started = session.send(text)                                 // writes the pin with the first message
+  return { ...started, provider: session.provider() }          // the window learns which agent answered
+
+chatAgent(row, choice, setup):                                 // window, chat/chat-agent.ts
+  row.provider set            -> that provider, fixed          // pinned
+  row is a custom agent chat  -> row.agentProvider ?? setup, fixed
+  otherwise                   -> choice ?? setup, can be picked
+
+sendRepo(repo, text, { provider }):                            // window, app/use-chat.ts
+  send a provider only when the row has no pin and is not an agent chat
+  provider = the option, else the chat's choice               // never the Setup agent: main knows that one
 ```
 
 ## What this plan assumes from plan A
@@ -297,6 +364,8 @@ Verified against the code in `/Users/valentinbarakov/Projects/flowFE` on 2026-12
 - `src/renderer/setup/Setup.tsx` (235 lines) has a "Cursor key" section with `showKeyField = !settings.keySet || replacing`, the notes text, and `ModeSwitch`. `app/use-setup.ts` (232 lines): `saveKey` and `clearKey` call `flow:key.set { key }` and `flow:key.clear {}`; the models effect depends on `[keySet, modelsScreen, modelEpoch]`. `app/RepoPanes.tsx` (154 lines): `agentModelLock`, `ChatPane`, `InstructionsPane`. `App.tsx` passes `keySet: state.settings?.keySet === true`.
 - `src/renderer/state.ts`: the `repo-loaded` case (line 594; it sets each row's `hasHistory` from the loaded messages), `reset-chat` (663), `run-started` (690; it marks `hasHistory: true`). The `history` case (729) only replaces the items and does not touch the row. `repos` rows are built with `rowFromSlice` and `placeSlice`.
 - `src/renderer/instructions/`: `Instructions.tsx` (178), `RulesEditor.tsx` (386), `SkillsEditor.tsx` (313), `BuilderPane.tsx` (248), `editor-parts.tsx` (97), `InstructionPreview.tsx` (29), `builder-api.ts` (26), `use-builder-session.ts` (72). `app/AppScreen.tsx` builds `builderApi` at line 270; `app/use-chat.ts` `startBuilder` is at line 435.
+- Where a chat's first message is sent from (Steps 20b and 21 touch each): `app/use-chat.ts` `sendRepo` (line 31) is the only caller of `flow:chat.send`. It is reached from `sendHome` (one repo, line 180), `startGroup` (263), `startInPlace` (276), `startHomeWorktree` (303), the Review button (`startReview`, line 95) and Retry (line 460). The chat header (`chat/Chat.tsx`) has the model select (`#header-model`) and `ModeSwitch`. New chat (`chat/NewChat.tsx`) has the message box, the "Run in new worktree" box and Send. `App.tsx` sets `stateRef.current = state` while rendering, so a value read from `stateRef` right after a `dispatch` is still the old one. Step 21 passes the provider as an argument for that reason.
+- Custom agents: `src/shared/custom-agents.ts` `CustomAgentSchema` is `.strict()` and has an optional `model` (absent means the app model). `src/main/store/agent-store.ts` reads `agents.json` through `readList`, which moves the whole file aside as `.corrupt` when one entry fails the schema. `manager/agent-chats.ts` (plan A) `agentBinding(...).model()` reads the agent's model on every send. `src/renderer/agents/CustomAgents.tsx` (about 450 lines) has a `Draft` with `model`, loads `flow:models.list {}` once on mount, and renders a Model select that says "Use the app model". `flow:repos.list` rows carry `agentModel` for an agent chat (`manager/repo-list.ts` `agentModelOf`).
 
 **Docs**
 
@@ -1926,7 +1995,7 @@ Run `npm run typecheck` (at most plan A's two baseline errors), every `check:*`,
 
 **Files:** `src/renderer/setup/Setup.tsx`, `src/renderer/app/use-setup.ts`, `src/renderer/App.tsx`, `src/renderer/app/AppScreen.tsx`
 
-**Change:** Setup gets an "Agent" switch above the key field. The key field, its label, its help line, the model list and the notes follow the chosen agent. `settings.keySet` and `settings.model` already mean the active agent's values (plan A, Step 10), so the key and model code in Setup only needs new labels. A switch is refused by main while any chat runs, so the button is disabled with `locked`. A provider with no key puts the app on the Setup screen with no way back (`setupComplete` is false), and the switch is there to go back.
+**Change:** Setup gets a "Default agent" switch above the key field. It is the agent that a new chat starts on, unless the user picks the other one in the chat header or on New chat (Step 21), and the agent that a custom agent with no agent of its own uses (Step 21a). The key field, its label, its help line, the model list and the notes follow the chosen default agent. `settings.keySet` and `settings.model` already mean the active agent's values (plan A, Step 10), so the key and model code in Setup only needs new labels. A switch is refused by main while any chat runs, so the button is disabled with `locked`. A provider with no key puts the app on the Setup screen with no way back (`setupComplete` is false), and the switch is there to go back.
 
 What plan A already does for this step, and what it does not. Plan A's IPC schemas already accept `provider` on `flow:settings.save`, `flow:key.set`, `flow:key.clear` and `flow:models.list`, and the settings view already has `provider`, `keys` and `models`, so this step edits no schema and no main file. The settings guard in `manager/settings-ops.ts` refused `provider: "claude"` while `PROVIDERS.claude.available` was `false`. Step 19 set it to `true`, so the switch below works from the first build that has this step. No window code sent `provider` before this step. No window code sends `tool` yet either: that is Step 22.
 
@@ -1963,9 +2032,9 @@ Replace the whole "Cursor key" `<section>` with the agent switch and the key sec
 
 ```tsx
         <section className="setup-field">
-          <label>Agent</label>
+          <label>Default agent</label>
           <ProviderSwitch provider={settings.provider} disabled={pending || locked} onProvider={onProvider} />
-          <p className="meta">New chats use this agent. A chat keeps the agent it started with. Reset a chat to move it.</p>
+          <p className="meta">New chats start on this agent. Pick the other one in a chat's header, or on New chat, before the first message. A chat keeps the agent it started with. Reset a chat to move it.</p>
         </section>
 
         <section className="setup-field">
@@ -2105,39 +2174,401 @@ export function useSetup(options: {
 
 Run `npm run typecheck`, then `npm start` and check: the switch shows two buttons, the key label changes, a switch with a running chat is disabled.
 
+Setup shows the key and model of the default agent only. To use the other agent in a chat, its key and model must already be saved (Step 21 lists it in the select as "set up first" until then). Open Question 11 asks whether Setup should show both.
+
 **Depends on:** Step 19
 
-### Step 21: Show which agent a chat belongs to
+### Step 20a: A provider on each custom agent
 
-**Files:** `src/renderer/state.ts`, `src/renderer/app/RepoPanes.tsx`
+**Files:** `src/shared/custom-agents.ts`, `src/shared/ipc.ts`, `src/main/store/agent-store.ts`, `src/main/ipc.ts`, `src/main/chat/manager/repo-list.ts`, `src/main/chat/manager/agent-chats.ts`, `src/main/chat/manager/api.ts`
 
-**Change:** The list of chats now carries `provider` for a chat with history (plan A, Step 12). The window uses it so a chat pinned to the other agent shows that agent's model, and its model menu is locked with a note. The reducer sets the pin when a first message is sent and clears it on a reset, so the lock does not wait for a list refetch.
+**Change:** A custom agent gets an optional `provider`. Absent means "use the app agent", the same way an absent `model` means "use the app model". The agent chat's row in `flow:repos.list` carries it as `agentProvider`, so the window can show it before the first message. The manager reads it when it builds the chat's session (Step 20b). Nothing in the window sends it yet: that is Step 21a.
 
 **Code**
 
-`src/renderer/state.ts` (edit three places)
-
-The `run-started` case (line 690; the combined plan called it `sending`, which is a different case at line 647 that does not touch the rows):
+`src/shared/custom-agents.ts` (edit)
 
 ```ts
+import { ProviderIdSchema } from "./providers.js";
+```
+
+In `CustomAgentSchema`, after `model`:
+
+```ts
+    /**
+     * Optional. Absent means the agent follows the Setup agent. Omit the key instead of passing `undefined`.
+     * A value this build does not know reads as absent: one odd agent must not set the whole file aside
+     * (`readList` in the agent store quarantines the file when any entry fails the schema).
+     */
+    provider: ProviderIdSchema.optional().catch(undefined),
+```
+
+`src/shared/ipc.ts` (edit; `ProviderIdSchema` is imported there by plan A's Step 10)
+
+```ts
+// RepoListItemSchema: add after `agentModel`
+  /** The provider saved on the chat's custom agent. Absent for other chats, and when the agent follows the Setup agent. */
+  agentProvider: ProviderIdSchema.optional(),
+```
+
+```ts
+// "flow:customAgents.save" input: add after `model`
+        provider: ProviderIdSchema.optional(),
+```
+
+`src/main/store/agent-store.ts` (edit)
+
+```ts
+import type { ProviderId } from "../../shared/providers.js";
+```
+
+In the `save` input type, after `model?: string;`:
+
+```ts
+    /** Omit the key for "follow the Setup agent". */
+    provider?: ProviderId;
+```
+
+In both objects `save` builds (the update and the create), after the `model` line:
+
+```ts
+          ...(input.provider !== undefined ? { provider: input.provider } : {}),
+```
+
+An agent saved without a `provider` has no `provider` key, so saving an agent again without choosing one clears it, like `model`.
+
+`src/main/ipc.ts` (edit the `flow:customAgents.save` case)
+
+```ts
+        ...(body.model === undefined ? {} : { model: body.model }),
+        ...(body.provider === undefined ? {} : { provider: body.provider }),
+```
+
+`src/main/chat/manager/repo-list.ts` (edit; next to `agentModelOf`)
+
+```ts
+/** The agent's saved provider for a repo row, or nothing when it follows Setup or the agent is gone. */
+function agentProviderOf(
+  agents: CustomAgentStore,
+  agentId: string,
+): { agentProvider?: ProviderId } {
+  try {
+    const provider = agents.read(agentId).provider;
+    return provider === undefined ? {} : { agentProvider: provider };
+  } catch (error) {
+    if (error instanceof AgentStoreError) return {};
+    throw error;
+  }
+}
+```
+
+In the agent chat row (the one that spreads `...agentModelOf(customAgents, record.agentId)`), add the line below it:
+
+```ts
+          ...agentProviderOf(customAgents, record.agentId),
+```
+
+`ProviderId` is imported there already (plan A's `pinned` helper). `agentProviderOf` is private to the file, so the `RepoListApi` type and Step 6's table do not change.
+
+`src/main/chat/manager/agent-chats.ts` (edit; next to `agentBinding`, and add it to the returned object)
+
+```ts
+  /** The provider saved on the chat's custom agent, or null when the agent follows Setup. A deleted agent also gives null: the send then fails with "not found" from `agentBinding`. */
+  function agentProvider(name: string): ProviderId | null {
+    const agents = fn.requireAgents();
+    const record = agents.getChat(name);
+    if (record === null) return null;
+    try {
+      return agents.read(record.agentId).provider ?? null;
+    } catch (error) {
+      if (error instanceof AgentStoreError) return null;
+      throw error;
+    }
+  }
+```
+
+`src/main/chat/manager/api.ts` (edit `AgentChatsApi`; import `ProviderId` from `../../../shared/providers.js`)
+
+```ts
+  agentProvider(name: string): ProviderId | null;
+```
+
+Run `npm run typecheck`, `npm run check:agents` and `npm run check:repos`. Nothing changes for an agent without a `provider`.
+
+**Depends on:** Step 19
+
+### Step 20b: The first message picks the agent of a chat
+
+**Files:** `src/shared/ipc.ts`, `src/main/ipc.ts`, `src/main/chat/manager/types.ts`, `api.ts`, `chat-ops.ts`, `sessions.ts`
+
+**Change:** `flow:chat.send` takes an optional `provider`: the agent the user picked for a chat that has none yet. The manager decides with the order in Flow 5: the pin, then the custom agent's provider (an agent chat ignores the argument), then the argument, then Setup. The send result says which agent answered, so the window does not have to guess it. A send that names a different agent than the chat's pin is refused with `conflict`: the window only sends a choice for an unpinned chat, so this is a stale window, and a silent switch would answer on the wrong agent.
+
+**Code**
+
+`src/shared/ipc.ts` (edit)
+
+```ts
+const SendResultSchema = z.object({
+  runId: z.string().min(1),
+  userMessageId: z.string().min(1),
+  agentMessageId: z.string().min(1),
+  restored: z.boolean(),
+  /** The agent that answered. The first message pins the chat to it. */
+  provider: ProviderIdSchema,
+});
+```
+
+```ts
+  "flow:chat.send": {
+    input: z
+      .object({
+        repo: RepoNameSchema,
+        text: z.string().trim().min(1).max(DELEGATE_PROMPT_MAX),
+        /** The agent for a chat that has none yet. Absent means the custom agent's, else the Setup agent. A custom agent chat ignores it. */
+        provider: ProviderIdSchema.optional(),
+      })
+      .strict(),
+    output: SendResultSchema,
+  },
+```
+
+`src/main/ipc.ts` (edit the `flow:chat.send` case)
+
+```ts
+      return manager.send(body.repo, body.text, body.provider) as Promise<OutputOf<C>>;
+```
+
+`src/main/chat/manager/types.ts` and `api.ts` (edit): `SessionManager.send` and `ChatOpsApi.send` gain a third parameter and a result field, and `SessionsApi.sessionFor` gains a second parameter:
+
+```ts
+  send(
+    name: string,
+    text: string,
+    provider?: ProviderId,
+  ): Promise<{
+    runId: string;
+    userMessageId: string;
+    agentMessageId: string;
+    restored: boolean;
+    provider: ProviderId;
+  }>;
+```
+
+```ts
+  sessionFor(name: string, requested?: ProviderId): Promise<RepoSession>;
+```
+
+`src/main/chat/manager/chat-ops.ts` (edit `send`; `ProviderId` and `PROVIDERS` come from `../../../shared/providers.js`. The module already calls `fn.resolve`, `fn.hasOwnChat` and `fn.sessionFor`, so its `ChatOpsCalls` list does not change)
+
+```ts
+  async function send(name: string, text: string, provider?: ProviderId) {
+    if (flags.shuttingDown)
+      throw new SessionError("not_ready", "The app is closing", false);
+    if (isAgentChatId(name) && fn.agentRecord(name).archived) {
+      throw new SessionError("conflict", "That chat is closed", false);
+    }
+    // A chat that has an agent keeps it. The window sends a choice only for a chat that has none,
+    // so a choice that differs from the pin means the window is out of date.
+    if (provider !== undefined) {
+      const pinned = store.chatProvider(
+        fn.resolve(name).path,
+        fn.hasOwnChat(name) ? name : undefined,
+      );
+      if (pinned !== null && pinned !== provider) {
+        throw new SessionError(
+          "conflict",
+          `This chat belongs to ${PROVIDERS[pinned].label}. Reset the chat to use ${PROVIDERS[provider].label}.`,
+          false,
+        );
+      }
+    }
+    const session = await fn.sessionFor(name, provider);
+```
+
+The rest of `send` is unchanged, except the line that returns the result:
+
+```ts
+      const started = await session.send(text);
+      return { ...started, provider: session.provider() };
+```
+
+`src/main/chat/manager/sessions.ts` (edit `sessionFor`; add `"agentProvider"` to `SessionsCalls`, and `agentProvider` to the `sessions` row of Step 6's table if you keep the plan in sync)
+
+```ts
+async function sessionFor(
+  name: string,
+  requested?: ProviderId,
+): Promise<RepoSession> {
+  const repo = fn.resolve(name);
+  const chatId = fn.hasOwnChat(name) ? name : undefined;
+  // The pin wins. An unpinned custom agent chat follows its agent. Any other unpinned chat takes
+  // the agent the window asked for. Then the Setup agent. A builder chat is never asked for one.
+  const wanted = isAgentChatId(name)
+    ? fn.agentProvider(name)
+    : (requested ?? null);
+  const provider =
+    store.chatProvider(repo.path, chatId) ?? wanted ?? store.view().provider;
+```
+
+The lines below, from `const current = sessions.get(repo.name);` on, are plan A's and do not change: a session that is not busy and was built for another provider is disposed and rebuilt. That rebuild is what makes a pick in the header work on a chat that had an idle session for the Setup agent.
+
+Two things to leave as they are. `flow:chat.state`, `flow:chat.history` and the other calls that need a session call `sessionFor(name)` with no choice, so they build an idle session for the Setup agent. The send with a choice then replaces it. No run is lost, because only an idle session is replaced. And plan A's `reset` disposes an idle session whose provider differs from Setup's. For a custom agent chat whose agent has its own provider this disposes a session that would have been right. The next `sessionFor` builds it again, so the only cost is one rebuild.
+
+Run `npm run typecheck`. Every script that builds a send result by hand needs the `provider` field: the typecheck lists them. Then run `npm run check:providers`, `npm run check:repos`, `npm run check:agents` and `npm run check:boundaries`.
+
+**Depends on:** Step 20a
+
+### Step 21: Choose the agent of a chat, and show it
+
+**Files:** `src/renderer/chat/chat-agent.ts` (new), `src/renderer/state.ts`, `src/renderer/app/use-chat.ts`, `src/renderer/app/RepoPanes.tsx`, `src/renderer/chat/Chat.tsx`, `src/renderer/chat/NewChat.tsx`, `src/renderer/app/AppScreen.tsx`
+
+**Change:** Two selects and one rule. The rule is `chatAgent` in a new pure file, so the header, the model lock and the Rules screen (Step 22) agree on which agent a chat is on.
+
+- **The chat header** gets an **Agent** select, left of the Mode switch. On a chat that has no agent yet (a new chat, or one after Reset chat) it is enabled. Picking only sets that chat's choice in the window. No command is sent and nothing is saved, so a pick can be changed until the first message. On a chat that has an agent (the pin), and on a custom agent chat, it shows that agent, disabled, with a tooltip that says why.
+- **New chat** gets an **Agent** select next to "Run in new worktree". It applies to the chat that the message opens: one repo, a worktree, an in-place group or a worktree group. It starts on the Setup agent and goes back to it after each send.
+- **An agent that has no key or model in Setup** is listed as "Claude Code (set up first)" and cannot be picked. A send on it would only end in "Finish setup first".
+- **The send** carries the choice as `provider` (Step 20b) for a chat that has no agent yet, and never for a pinned chat or a custom agent chat. The result says which agent answered, and `run-started` writes that as the row's pin, so the select locks at once and does not wait for a list refetch.
+- **The header model** belongs to the chat's agent. For a chat on the Setup agent nothing changes. For a chat on the other agent the model select is read-only and shows that agent's saved Setup model, because the window loads the model list of the Setup agent only. Its tooltip says how to change it.
+
+**Code**
+
+`src/renderer/chat/chat-agent.ts` (new, full file)
+
+```ts
+// Which agent answers a chat, as the window knows it, and which agents the user can pick. No React, no I/O.
+import type { RepoListItem, Settings } from "../../shared/ipc.js";
+import { PROVIDER_IDS, PROVIDERS, type ProviderId } from "../../shared/providers.js";
+
+export type ChatAgent = {
+  provider: ProviderId;
+  /** True when the user cannot move the chat from its header: it has an agent already, or it is a custom agent chat. */
+  fixed: boolean;
+  /** The tooltip of the select when it is fixed. Empty when the user can still pick. */
+  note: string;
+};
+
+export type AgentOption = { id: ProviderId; label: string; ready: boolean };
+
+/**
+ * `row` is the chat's row in the left menu, `choice` is what the user picked for it in this window (null
+ * when nothing), `setup` is the Setup agent. This is Flow 5 of the plan as the window sees it.
+ */
+export function chatAgent(
+  row: RepoListItem | undefined,
+  choice: ProviderId | null,
+  setup: Pick<Settings, "provider">,
+): ChatAgent {
+  if (row?.provider !== undefined) {
+    return {
+      provider: row.provider,
+      fixed: true,
+      note: `This chat uses ${PROVIDERS[row.provider].label}. Reset the chat to move it.`,
+    };
+  }
+  if (row?.agent === true) {
+    const provider = row.agentProvider ?? setup.provider;
+    return {
+      provider,
+      fixed: true,
+      note: `This agent runs on ${PROVIDERS[provider].label}. Change it on the Agents screen.`,
+    };
+  }
+  return { provider: choice ?? setup.provider, fixed: false, note: "" };
+}
+
+/** The agents a select lists. `ready` is false until that agent has a key and a model in Setup. */
+export function agentOptions(settings: Pick<Settings, "keys" | "models">): AgentOption[] {
+  return PROVIDER_IDS.filter((id) => PROVIDERS[id].available).map((id) => ({
+    id,
+    label: PROVIDERS[id].label,
+    ready: settings.keys[id] && settings.models[id] !== null,
+  }));
+}
+
+export function agentOptionLabel(option: AgentOption): string {
+  return option.ready ? option.label : `${option.label} (set up first)`;
+}
+```
+
+`src/renderer/state.ts` (edit; search for each name, because lines move)
+
+```ts
+import { type ProviderId } from "../shared/providers.js";
+```
+
+In `ChatSlice`, after `proposal`:
+
+```ts
+  /** The agent the user picked for this chat in the header, before its first message. Null means the Setup agent. */
+  providerChoice: ProviderId | null;
+```
+
+In `emptySlice()`: `providerChoice: null,`.
+
+In `AppState`, after `homeWorktreeBranch`:
+
+```ts
+  /** The agent picked on New chat for the next chat. Null means the Setup agent. */
+  homeProvider: ProviderId | null;
+```
+
+In `initialState`: `homeProvider: null,`.
+
+In the `Action` union: two new members, and the `run-started` member gets a field:
+
+```ts
+  | { type: "home-provider"; provider: ProviderId | null }
+  | { type: "chat-provider"; repo: string; provider: ProviderId | null }
+```
+
+```ts
+  | {
+      type: "run-started";
+      repo: string;
+      runId: string;
+      userMessageId: string;
+      agentMessageId: string;
+      text: string;
+      restored: boolean;
+      /** The agent main used. The first message pinned the chat to it. */
+      provider: ProviderId;
+    }
+```
+
+Reducer cases (next to `home-use-worktree`):
+
+```ts
+    case "home-provider":
+      return { ...state, homeProvider: action.provider };
+    case "chat-provider":
+      return withSlice(state, action.repo, (slice) => ({ ...slice, providerChoice: action.provider }));
+```
+
+The `run-started` case. The slice gets `providerChoice: null` (the choice is spent), and the row gets the pin from the result:
+
+```ts
+      const next = withSlice(state, action.repo, (slice) => ({
+        ...slice,
+        chatState: "streaming",
+        providerChoice: null,
+        // ...the other fields as they are today
+      }));
       return {
         ...next,
         repos: next.repos.map((row) =>
-          row.name === action.repo
-            ? {
-                ...row,
-                state: "streaming",
-                hasHistory: true,
-                ...(row.provider === undefined && state.settings !== null ? { provider: state.settings.provider } : {}),
-              }
-            : row,
+          row.name === action.repo ? { ...row, state: "streaming", hasHistory: true, provider: action.provider } : row,
         ),
       };
 ```
 
-The `reset-chat` case (line 663), after `placeSlice`:
+The `reset-chat` case. The new slice drops the choice, and the row drops the pin (after `placeSlice`):
 
 ```ts
+      const slice: ChatSlice = {
+        ...current,
+        providerChoice: null,
+        // ...the other fields as they are today
+      };
       const placed = placeSlice(state, action.repo, slice, { hasHistory: false });
       const unpinned = {
         ...placed,
@@ -2152,7 +2583,7 @@ The `reset-chat` case (line 663), after `placeSlice`:
       };
 ```
 
-The `repo-loaded` case (line 594; the combined plan called it `history`, which is a different case at line 729 that does not touch the rows) keeps the pin only for a chat with messages:
+The `repo-loaded` case keeps the pin only for a chat with messages (a chat with no messages is not pinned, whatever the list said a moment ago):
 
 ```ts
             ? {
@@ -2164,18 +2595,101 @@ The `repo-loaded` case (line 594; the combined plan called it `history`, which i
               }
 ```
 
+`src/renderer/app/use-chat.ts` (edit)
+
+```ts
+import { type ProviderId } from "../../shared/providers.js";
+```
+
+`sendRepo` takes an optional `provider`, decides whether to send it, and passes the result's provider on:
+
+```ts
+  async function sendRepo(
+    repo: string,
+    text: string,
+    sendOptions: { restoreDraft?: boolean; provider?: ProviderId } = {},
+  ): Promise<Failure | null> {
+    // ...the lock check at the top of the function stays as it is...
+    const box = session.bucket(repo);
+    box.hold = true;
+    dispatch({ type: "sending", repo, text });
+    setPending(true);
+    // Only a chat that has no agent yet takes a choice. A pinned chat and a custom agent chat keep theirs, and main refuses a mismatch.
+    const row = stateRef.current.repos.find((item) => item.name === repo);
+    const wanted = sendOptions.provider ?? stateRef.current.chats[repo]?.providerChoice ?? null;
+    const provider = row?.provider === undefined && row?.agent !== true ? wanted : null;
+    const result = await window.flow.invoke("flow:chat.send", {
+      repo,
+      text,
+      ...(provider === null ? {} : { provider }),
+    });
+```
+
+and in the `run-started` dispatch:
+
+```ts
+      restored: result.value.restored,
+      provider: result.value.provider,
+```
+
+`stateRef.current` is the state of the last render, so a `dispatch` just before this call is not in it. That is why the New chat choice goes in `sendOptions` and not through the slice (see `sendFromHome`).
+
+A helper for the four places that send the first message of a chat that New chat opened (add it after `sendRepo`):
+
+```ts
+  /** The first message of a chat that New chat opened. The choice made there goes to the chat, and New chat goes back to the Setup agent. */
+  async function sendFromHome(repo: string, text: string, provider: ProviderId | null): Promise<Failure | null> {
+    dispatch({ type: "home-provider", provider: null });
+    // If the send fails, the chat keeps the choice in its own header.
+    if (provider !== null) dispatch({ type: "chat-provider", repo, provider });
+    return sendRepo(repo, text, provider === null ? {} : { provider });
+  }
+```
+
+Each of the four places reads the choice first, before it dispatches anything, and calls `sendFromHome` in place of `sendRepo`:
+
+```ts
+  // sendHome, right after `const text = stateRef.current.homeDraft;`
+      const provider = stateRef.current.homeProvider;
+  // ... and at the end, in place of `await sendRepo(repo, parsed.text);`
+      await sendFromHome(repo, parsed.text, provider);
+```
+
+```ts
+  // startGroup, startInPlace and startHomeWorktree: the first line of each function
+    const provider = stateRef.current.homeProvider;
+  // ... and in place of `await sendRepo(result.value.name, text);` (startInPlace: `made.value.name`)
+    await sendFromHome(result.value.name, text, provider);
+```
+
+`startReview` (the Review button) and Retry still call `sendRepo` as they do today: they use the chat's own choice, if it has one, else the Setup agent.
+
 `src/renderer/app/RepoPanes.tsx` (edit)
 
 ```tsx
-import { PROVIDERS, type ProviderId } from "../../shared/providers.js";
+import type { ProviderId } from "../../shared/providers.js";
+import { PROVIDERS } from "../../shared/providers.js";
+import type { RepoListItem } from "../../shared/ipc.js";
+import { agentOptions, chatAgent, type ChatAgent } from "../chat/chat-agent.js";
 ```
 
+Next to `agentModelLock`:
+
 ```tsx
-/** The header model of a chat that belongs to the agent that is not the active one. */
-function providerLock(provider: ProviderId, settings: Settings): { value: string; note: string } {
+/**
+ * The header model of a chat on the agent that is not the Setup agent. The window loads the model list
+ * of the Setup agent only, so this shows a saved id and cannot be changed here.
+ */
+function otherAgentLock(agent: ChatAgent, row: RepoListItem | undefined, settings: Settings): { value: string; note: string } {
+  const label = PROVIDERS[agent.provider].label;
+  // A custom agent chat on its agent's own agent shows the agent's model. Any other chat shows the model saved for that agent in Setup.
+  const own = row?.agentProvider === agent.provider ? row.agentModel : undefined;
   return {
-    value: settings.models[provider] ?? "",
-    note: `This chat uses ${PROVIDERS[provider].label}. Reset the chat to move it to ${PROVIDERS[settings.provider].label}.`,
+    value: own ?? settings.models[agent.provider] ?? "",
+    note:
+      row?.agent === true
+        ? `This agent runs on ${label}. Change its model on the Agents screen.`
+        : `This chat uses ${label} with the model saved for it in Setup. Make ${label} the default agent in Setup to change that model.`,
   };
 }
 ```
@@ -2184,29 +2698,229 @@ In `ChatPane`, before the `return`:
 
 ```tsx
   const row = state.repos.find((item) => item.name === repoName);
-  const pin: ProviderId | null = row?.provider !== undefined && row.provider !== settings.provider ? row.provider : null;
+  const agent = chatAgent(row, slice.providerChoice, settings);
+  const onSetupAgent = agent.provider === settings.provider;
 ```
 
-and the two props:
-
-```tsx
-      model={(pin === null ? settings.model : settings.models[pin]) ?? ""}
-      modelLock={pin === null ? agentModelLock(row?.agentModel, settings.model, state.models) : providerLock(pin, settings)}
-```
-
-The `heading`, `groupChat` and `agentChat` props keep their `state.repos.find(...)` calls. Replace those two with `row` as well, since the variable exists now:
+and these props (the three `state.repos.find(...)` calls for `heading`, `modelLock` and `groupChat` use `row` now):
 
 ```tsx
       heading={row?.label ?? repoName}
-```
-
-```tsx
+      model={(onSetupAgent ? settings.model : settings.models[agent.provider]) ?? ""}
+      modelLock={onSetupAgent ? agentModelLock(row?.agentModel, settings.model, state.models) : otherAgentLock(agent, row, settings)}
+      agent={agent}
+      agentOptions={agentOptions(settings)}
+      onAgent={(provider) => dispatch({ type: "chat-provider", repo: repoName, provider })}
       groupChat={row?.members !== undefined}
 ```
 
-Run `npm run typecheck` and `npm run check:sidebar` (it builds `Settings` and repo rows).
+`src/renderer/chat/Chat.tsx` (edit)
 
-**Depends on:** Step 20
+```tsx
+import type { ProviderId } from "../../shared/providers.js";
+import { agentOptionLabel, type AgentOption, type ChatAgent } from "./chat-agent.js";
+```
+
+In `ChatProps`, after `modelLock`:
+
+```ts
+  /** The agent that answers this chat, and whether the user can still change it from here. */
+  agent: ChatAgent;
+  agentOptions: AgentOption[];
+  onAgent: (provider: ProviderId) => void;
+```
+
+In the header, right before `<ModeSwitch ... />`:
+
+```tsx
+          <label className="sr" htmlFor="header-agent">
+            Agent
+          </label>
+          <select
+            id="header-agent"
+            className="model-picker"
+            value={props.agent.provider}
+            title={props.agent.fixed ? props.agent.note : "The agent that answers this chat. The first message fixes it."}
+            disabled={props.agent.fixed || busy || props.pending}
+            onChange={(event) => props.onAgent(event.target.value as ProviderId)}
+          >
+            {props.agentOptions.map((option) => (
+              <option key={option.id} value={option.id} disabled={!option.ready && option.id !== props.agent.provider}>
+                {agentOptionLabel(option)}
+              </option>
+            ))}
+          </select>
+```
+
+`src/renderer/chat/NewChat.tsx` (edit)
+
+```tsx
+import type { ProviderId } from "../../shared/providers.js";
+import { agentOptionLabel, type AgentOption } from "./chat-agent.js";
+```
+
+In `NewChatProps` (and the destructuring in `NewChat`):
+
+```ts
+  agent: ProviderId;
+  agentOptions: AgentOption[];
+  onAgent: (provider: ProviderId) => void;
+```
+
+After the "Run in new worktree" label:
+
+```tsx
+        <label className="check">
+          Agent
+          <select
+            className="model-picker"
+            value={agent}
+            disabled={pending}
+            onChange={(event) => onAgent(event.target.value as ProviderId)}
+          >
+            {agentOptions.map((option) => (
+              <option key={option.id} value={option.id} disabled={!option.ready && option.id !== agent}>
+                {agentOptionLabel(option)}
+              </option>
+            ))}
+          </select>
+        </label>
+```
+
+`src/renderer/app/AppScreen.tsx` (edit the `<NewChat>` element and the import; `settings` can be null in this file)
+
+```tsx
+import { agentOptions } from "../chat/chat-agent.js";
+```
+
+```tsx
+      agent={state.homeProvider ?? settings?.provider ?? "cursor"}
+      agentOptions={settings === null ? [] : agentOptions(settings)}
+      onAgent={(provider) => dispatch({ type: "home-provider", provider })}
+```
+
+No new CSS: both selects reuse `model-picker`, and the label reuses `check`. If the New chat row looks crowded, that is a style fix and not a logic change.
+
+Run `npm run typecheck` and `npm run check:sidebar` (it builds `Settings` and repo rows; Step 24 adds the cases for `chatAgent` and the reducer). Then `npm start` and check: New chat shows the select on the Setup agent; pick the other agent, send `@api hello`, and the chat that opens shows that agent, disabled, with the right model; the next chat on New chat is back on the Setup agent.
+
+**Depends on:** Step 20b
+
+### Step 21a: An Agent select on the Agents screen
+
+**Files:** `src/renderer/agents/CustomAgents.tsx`, `src/renderer/app/AppScreen.tsx`
+
+**Change:** The agent editor gets an **Agent** select above Model: "Use the app agent (Cursor)", "Cursor", "Claude Code". The Model select lists the models of the agent on screen, which is the draft's own agent or the Setup agent, and says "Use the Cursor model from Setup" (or Claude's). Picking another agent clears the model, because a model id belongs to one agent. Save sends `provider` only when one is picked, so an agent left on "Use the app agent" keeps following Setup. The model list is loaded for that agent with `flow:models.list { provider }`, and only when its key is saved: without a key the list would fail, so the picker shows only the Setup model and a line says that the key is missing. The user can still save such an agent. Its chats answer "Finish setup first" until the key is saved.
+
+An agent saved before this plan has no `provider` and may have a Cursor model id. It follows the Setup agent. If Setup is Claude, that id is not in Claude's list, so the existing "not in the model list" note appears and Claude's Setup model is used. Opening and saving the agent again fixes it.
+
+**Code**
+
+`src/renderer/agents/CustomAgents.tsx` (edit)
+
+```tsx
+import type { Settings } from "../../shared/ipc.js";
+import { PROVIDER_IDS, PROVIDERS, type ProviderId } from "../../shared/providers.js";
+```
+
+The draft, the empty draft and `toDraft`:
+
+```tsx
+/** `model` is "" for "Use the app model". `provider` is "" for "Use the app agent". The save call leaves the key out in both cases. */
+type Draft = {
+  name: string;
+  prompt: string;
+  provider: ProviderId | "";
+  model: string;
+  picks: SkillPick[];
+};
+
+const EMPTY: Draft = { name: "", prompt: "", provider: "", model: "", picks: [] };
+```
+
+```tsx
+    provider: agent.provider ?? "",
+```
+
+A new prop, after `onBack`:
+
+```tsx
+  /** The Setup agent and which agents have a key, for the Agent select and the model list. */
+  settings: Pick<Settings, "provider" | "keys" | "models">;
+```
+
+The mount effect no longer loads the models. Remove `window.flow.invoke("flow:models.list", {})` from its `Promise.all`, the `modelList` name, and the two lines that read it. A new effect loads them for the agent on screen:
+
+```tsx
+  // The list is the list of the agent on screen: the draft's own agent, or the Setup agent.
+  const agentOnScreen: ProviderId = draft.provider === "" ? settings.provider : draft.provider;
+  const hasKey = settings.keys[agentOnScreen];
+
+  useEffect(() => {
+    setModels([]);
+    if (!hasKey) return;
+    let cancelled = false;
+    void window.flow.invoke("flow:models.list", { provider: agentOnScreen }).then((listed) => {
+      // A failed lookup is not an error here: the picker shows only the Setup model.
+      if (!cancelled && listed.ok) setModels(listed.value.models);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentOnScreen, hasKey]);
+```
+
+Save:
+
+```tsx
+      ...(draft.model === "" ? {} : { model: draft.model }),
+      ...(draft.provider === "" ? {} : { provider: draft.provider }),
+```
+
+The status after a save:
+
+```tsx
+    setStatus("Saved. Open chats use the new prompt and model from their next message. A chat that has started keeps its agent: reset it to move it.");
+```
+
+The form, a new label before the Model label, and the Model label's first option:
+
+```tsx
+                <label>
+                  Agent
+                  <select
+                    value={draft.provider}
+                    onChange={(event) =>
+                      setDraft({ ...draft, provider: event.target.value as Draft["provider"], model: "" })
+                    }
+                  >
+                    <option value="">Use the app agent ({PROVIDERS[settings.provider].label})</option>
+                    {PROVIDER_IDS.filter((id) => PROVIDERS[id].available).map((id) => (
+                      <option key={id} value={id}>
+                        {PROVIDERS[id].label}
+                      </option>
+                    ))}
+                  </select>
+                  {hasKey ? null : (
+                    <small>No {PROVIDERS[agentOnScreen].label} key is saved. Save it in Setup before this agent can answer.</small>
+                  )}
+                </label>
+```
+
+```tsx
+                    <option value="">Use the {PROVIDERS[agentOnScreen].label} model from Setup</option>
+```
+
+`src/renderer/app/AppScreen.tsx` (edit). The `<CustomAgents>` element is the one built near line 222. It needs `settings`, which can be null here, so build it only when it is not:
+
+```tsx
+      settings={settings}
+```
+
+If the element is a `const` used by a `switch`, make it `settings === null ? null : (<CustomAgents ... settings={settings} />)`, and the pane stays empty until the settings load, which they have done long before the user can open Agents.
+
+Run `npm run typecheck` and `npm run check:agents`. Then `npm start` and check: open Agents, make an agent on Claude Code, see the model list change to Claude's models, save, Start, and the chat's header shows Claude Code, disabled. Make a second agent on "Use the app agent" and see that it follows the Setup agent.
+
+**Depends on:** Steps 20a and 21
 
 ### Step 22: Rules, skills and the project file for both tools
 
@@ -3050,19 +3764,25 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
     const started = await window.flow.invoke("flow:builder.start", { repo, kind, tool });
 ```
 
-`src/renderer/app/RepoPanes.tsx` (edit `InstructionsPane`): the screen opens on the chat's own agent.
+`src/renderer/app/RepoPanes.tsx` (edit `InstructionsPane`): the screen opens on the chat's own agent. That is the chat's pin, the agent of a custom agent chat, the pick made in the header, or the Setup agent, in that order, which is what `chatAgent` from Step 21 answers (it is already imported in this file).
 
 ```tsx
     <Instructions
       repo={repoName}
       builder={builder}
       showScope={repoName !== "." && !isAgentChatId(repoName)}
-      defaultTool={state.repos.find((item) => item.name === repoName)?.provider ?? state.settings?.provider ?? "cursor"}
+      defaultTool={
+        chatAgent(
+          state.repos.find((item) => item.name === repoName),
+          slice.providerChoice,
+          { provider: state.settings?.provider ?? "cursor" },
+        ).provider
+      }
 ```
 
 Run `npm run typecheck`, `npm run check:builder`, `npm run check:agents` and `npm run check:boundaries`. Step 24 adds the checks for the Claude tree.
 
-**Depends on:** Step 21
+**Depends on:** Step 21 (Step 21a is not needed for this one)
 
 ### Step 23: Package the Claude Code binary
 
@@ -3783,6 +4503,150 @@ The smoke script's `send` helper treats `done` as the end and any `error` event 
 
 **Depends on:** Steps 15, 16, 17, 18, 19, 22 (it covers each of them), and plan A's `check:providers` file
 
+**The cases for choosing the agent (Steps 20a to 21a).** Write them with those steps. They need no SDK and no key.
+
+`scripts/providers-check.ts` (append; it uses plan A's `freshStore`, `managerFor`, `settled`, `box` and `repoPath`)
+
+```ts
+test("the first message picks the agent of a chat, and a pinned chat refuses another", async () => {
+  const store = freshStore();
+  store.save({ folder: box.root, model: "composer" });
+  store.setKey("cursor-key");
+  store.setKey("anthropic-key", "claude");
+  store.save({ provider: "claude", model: "claude-model" });
+  store.save({ provider: "cursor" });
+  const seen: string[] = [];
+  const { manager } = managerFor(store, seen, []);
+  try {
+    // Setup says Cursor. The window picked Claude for this new chat.
+    const first = await manager.send("api", "hello", "claude");
+    assert.equal(first.provider, "claude");
+    await settled(() => manager.state("api").state, "ready");
+    assert.equal(seen[seen.length - 1], "claude");
+    assert.equal(store.chatProvider(repoPath), "claude");
+    // The chat is pinned. A stale window cannot move it, and a send with no choice keeps it.
+    await assert.rejects(
+      () => manager.send("api", "again", "cursor"),
+      (error) => error instanceof SessionError && error.code === "conflict",
+    );
+    const again = await manager.send("api", "again");
+    assert.equal(again.provider, "claude");
+    await settled(() => manager.state("api").state, "ready");
+    // Reset clears the pin. With no choice, the Setup agent answers.
+    await manager.reset("api");
+    const third = await manager.send("api", "third");
+    assert.equal(third.provider, "cursor");
+    await settled(() => manager.state("api").state, "ready");
+  } finally {
+    await manager.shutdown();
+  }
+});
+```
+
+`scripts/custom-agents-check.ts` (append two cases; the file's `sandbox`, `managerFor` and the imports `readFileSync`, `writeFileSync`, `readdirSync` are already there. Give `managerFor(box, prompts, providers = [])` a third parameter and make its `createAgents` push the `provider` argument that plan A adds into `providers` before it returns `fakeAgents(prompts)(ask)`)
+
+```ts
+test("an agent keeps its provider, and a value this build does not know reads as none without setting the file aside", () => {
+  const box = sandbox();
+  try {
+    const store = createCustomAgentStore({ userDataDir: box.data, userSkillsDir: box.userSkills });
+    const saved = store.save({ name: "A", prompt: "", provider: "claude", picks: [] });
+    assert.equal(store.read(saved.id).provider, "claude");
+    const cleared = store.save({ id: saved.id, name: "A", prompt: "", picks: [] });
+    assert.equal("provider" in cleared, false);
+    const file = path.join(box.data, "custom-agents.json");
+    const rows = JSON.parse(readFileSync(file, "utf8")) as Array<Record<string, unknown>>;
+    writeFileSync(file, JSON.stringify(rows.map((row) => ({ ...row, provider: "gemini" }))));
+    assert.equal(store.read(saved.id).provider, undefined);
+    assert.deepEqual(readdirSync(box.data).filter((name) => name.endsWith(".corrupt")), []);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test("an agent chat answers on its agent's provider, follows Setup when the agent has none, and ignores a choice", async () => {
+  const box = sandbox();
+  const seen: string[] = [];
+  const { manager, customAgents, store } = managerFor(box, [], seen);
+  try {
+    store.setKey("anthropic-key", "claude");
+    store.save({ provider: "claude", model: "claude-model" });
+    store.save({ provider: "cursor" });
+    const onClaude = customAgents.save({ name: "OnClaude", prompt: "", provider: "claude", picks: [] });
+    const plain = customAgents.save({ name: "Plain", prompt: "", picks: [] });
+    const first = manager.startAgent(onClaude.id).name;
+    const second = manager.startAgent(plain.id).name;
+    const rows = manager.repos();
+    assert.equal(rows.find((row) => row.name === first)?.agentProvider, "claude");
+    assert.equal(rows.find((row) => row.name === second)?.agentProvider, undefined);
+    assert.equal((await manager.send(first, "hi")).provider, "claude");
+    assert.equal((await manager.send(second, "hi")).provider, "cursor");
+    // The window's choice is for repo chats. An agent chat ignores it.
+    const third = manager.startAgent(onClaude.id).name;
+    assert.equal((await manager.send(third, "hi", "cursor")).provider, "claude");
+    // A started chat keeps its agent when the agent changes, and a reset moves it.
+    customAgents.save({ id: onClaude.id, name: "OnClaude", prompt: "", provider: "cursor", picks: [] });
+    assert.equal((await manager.send(first, "again")).provider, "claude");
+    await manager.reset(first);
+    assert.equal((await manager.send(first, "after reset")).provider, "cursor");
+    assert.ok(seen.includes("claude") && seen.includes("cursor"));
+  } finally {
+    await manager.shutdown();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+```
+
+`scripts/sidebar-check.ts` (append; add `import { agentOptions, chatAgent } from "../src/renderer/chat/chat-agent.ts";` and `RepoListItem` is already imported)
+
+```ts
+test("which agent a chat shows, and when the user can still pick it", () => {
+  const setup = { provider: "cursor" } as const;
+  const row = (patch: Partial<RepoListItem>): RepoListItem => ({ ...repo("api", false), ...patch });
+  assert.deepEqual(chatAgent(row({}), null, setup), { provider: "cursor", fixed: false, note: "" });
+  assert.equal(chatAgent(row({}), "claude", setup).provider, "claude");
+  // A pin wins over a choice.
+  const pinned = chatAgent(row({ hasHistory: true, provider: "claude" }), "cursor", setup);
+  assert.equal(pinned.provider, "claude");
+  assert.equal(pinned.fixed, true);
+  // A custom agent chat follows its agent, then Setup. The chat's own choice never applies.
+  assert.equal(chatAgent(row({ agent: true, agentProvider: "claude" }), "cursor", setup).provider, "claude");
+  assert.equal(chatAgent(row({ agent: true }), "claude", setup).provider, "cursor");
+  assert.equal(chatAgent(row({ agent: true }), null, setup).fixed, true);
+});
+
+test("an agent with no key is listed but not ready", () => {
+  const options = agentOptions({ keys: { cursor: true, claude: false }, models: { cursor: "composer", claude: null } });
+  assert.deepEqual(
+    options.map((option) => [option.id, option.ready]),
+    [["cursor", true], ["claude", false]],
+  );
+});
+
+test("a run pins the chat to the agent main used and spends the choice, and a reset clears both", () => {
+  const start = app([repo("api", false)], { kind: "repo", repo: "api" }, { api: chat({ providerChoice: "claude" }) });
+  const after = reducer(start, {
+    type: "run-started",
+    repo: "api",
+    runId: "run-1",
+    userMessageId: "u1",
+    agentMessageId: "a1",
+    text: "hi",
+    restored: false,
+    provider: "claude",
+  });
+  assert.equal(after.repos.find((row) => row.name === "api")?.provider, "claude");
+  assert.equal(after.chats["api"]?.providerChoice, null);
+  const picked = reducer(after, { type: "chat-provider", repo: "api", provider: "cursor" });
+  assert.equal(picked.chats["api"]?.providerChoice, "cursor");
+  const reset = reducer(picked, { type: "reset-chat", repo: "api" });
+  assert.equal(reset.repos.find((row) => row.name === "api")?.provider, undefined);
+  assert.equal(reset.chats["api"]?.providerChoice, null);
+});
+```
+
+Run `npm run check:providers`, `npm run check:agents` and `npm run check:sidebar`. These scripts were written while planning and have not been run, so expect to fix a small detail the first time (the helper names above are the files' own, read when this plan was written).
+
 ### Step 25: Update documentation (what this plan changes)
 
 **Files:** `docs/architecture.md`, `docs/ai-service.md`, `docs/custom-tools.md`, `docs/worktrees.md`, `docs/dependency-graph.md`, `docs/session-and-questions.md`, `docs/ipc-contract.md`, `docs/decisions.md`, `docs/README.md`, `README.md`
@@ -3944,7 +4808,7 @@ Change the first paragraph to name both agents (`Cursor through @cursor/sdk, or 
 After the paragraph that describes the agent, add:
 
 ```markdown
-Setup has an **Agent** switch: Cursor or Claude Code. Each has its own key, saved with `safeStorage`, and its own model. A chat belongs to the agent that answered its first message. Reset chat lets it move to the agent chosen in Setup. The Rules and skills screen has a **For** switch: Cursor files (`.cursor`, `AGENTS.md`) or Claude files (`.claude`, `CLAUDE.md`).
+Setup has an **Agent** switch: Cursor or Claude Code. Each has its own key, saved with `safeStorage`, and its own model. Setup sets the default agent. A new chat starts on it, and an **Agent** select in the chat header (and on the new chat screen) picks the other one before the first message. A chat belongs to the agent that answered its first message, and Reset chat lets it move. Each custom agent can have its own agent too, or follow the default. The Rules and skills screen has a **For** switch: Cursor files (`.cursor`, `AGENTS.md`) or Claude files (`.claude`, `CLAUDE.md`).
 ```
 
 Change the sentence about the key to say that the app needs a Cursor key, an Anthropic key, or both. In "Build an unsigned .app" add: `The app is about 340 MB larger with the Claude Code binary, and npm run dist also runs claude --version from the unpacked path.` In the Checks block make sure `npm run check:providers` is there, and add: `Live Claude checks need a real key and are run by hand: ANTHROPIC_API_KEY=<key> npm run spike:claude, and the same with npm run smoke:claude.`
@@ -3963,13 +4827,23 @@ npm run check:boundaries
 
 Every file name in the first command must exist (`ls src/main/chat/agent/claude`). Then read each edited paragraph once against the code it describes. The `git log -p` of the final commits must not contain the trailer line that `AGENTS.md` forbids.
 
+**Choosing the agent of a chat (Steps 20a to 21a).** Each edit is one sentence or a short block. Search the file first, as above.
+
+- `docs/ipc-contract.md`: in `flow:chat.send`, the input gains `provider?` (`cursor` or `claude`) and the result gains `provider`. Write: `provider in the input is the agent the window picked for a chat that has not started. It is used only when the chat has no pin and is not a custom agent chat. A different provider for a pinned chat answers conflict. The result's provider is the agent that answered, and the window pins the row to it.` In `flow:repos.list`, add `agentProvider?` to the row (`the custom agent's own agent, absent when it follows Setup`). In `flow:customAgents.save`, add `provider?` (`absent clears it`).
+- `docs/session-and-questions.md`, in "A chat belongs to one provider": replace the sentence that says Setup decides with the order from Flow 5: `The agent of a chat is, in order: its pin, the custom agent's own agent (an agent chat), the agent the window picked for the first message, then the Setup agent. The first message pins it. Reset clears the pin.`
+- `docs/architecture.md`: in the Renderer structure, add to the chat header bullet `an Agent select (Cursor or Claude Code) until the first message pins the chat, and read-only after`, and to the Agents screen bullet `an Agent select per custom agent (Use the app agent, Cursor or Claude Code)`. In Data ownership, change the custom agents row to say each agent stores an optional `provider`.
+- `docs/decisions.md`, D-34: add the sentence `The agent is chosen per chat (a select before the first message, defaulting to the Setup agent) and per custom agent (its own optional provider). Setup chooses the default only.`
+- `README.md` was edited above.
+
 **Depends on:** Steps B1 to 24
 
 ## UI/UX Considerations
 
-- **Setup.** The Agent switch is the first control. It is a two-button group like the Agent/Plan control, with the active agent pressed. It is disabled while a chat runs, for the same reason as the model: main refuses the change while any chat is busy. The key section changes its label, placeholder and one help line to the chosen agent (they come from `PROVIDERS` in plan A). Nothing the user typed stays when the agent changes.
+- **Setup.** The Default agent switch is the first control. It is a two-button group like the Agent/Plan control, with the active agent pressed. It sets the agent that new chats and custom agents without their own start on. It is disabled while a chat runs, for the same reason as the model: main refuses the change while any chat is busy. The key section changes its label, placeholder and one help line to the chosen agent (they come from `PROVIDERS` in plan A). Nothing the user typed stays when the agent changes.
 - **No way back is not a trap.** If the user switches to Claude with no key, `setupComplete` is false and the app shows Setup with no Back. The switch is still there, so the way out is to switch back or paste a key. The help line says: `Your Cursor chats keep working after you switch back.` Open Question 11 asks whether both keys should be visible at once.
-- **A pinned chat.** When the chat's agent is not the active one, the header shows that agent's model and the model menu is locked with a note: `This chat uses Cursor. Reset the chat to move it to Claude Code.` The send box works. The Rules and skills screen opens on the chat's own agent.
+- **The Agent select.** The chat header has an Agent select before the Agent/Plan control, and the new chat screen has the same select next to "Run in new worktree". A new chat starts on the Setup agent, so the user changes nothing to get the default. The select is enabled only before the first message. After that the chat is pinned and the select shows the agent read-only, with the note `This chat uses Cursor. Reset the chat to move it to Claude Code.` An agent with no saved key or model is listed as `Claude Code (set up first)` and cannot be picked.
+- **A chat on the other agent.** When the chat's agent is not the Setup one, the header shows that agent's model, read-only, because the window loads the model list of the Setup agent only. The send box works. The Rules and skills screen opens on the chat's own agent (pin, then custom agent, then the pick, then Setup).
+- **Custom agents.** The Agents screen has an Agent select: `Use the app agent (Cursor)`, `Cursor`, `Claude Code`. Changing it clears the model, because a model id belongs to one agent. A chat of that agent follows it until the chat starts. A started chat keeps its agent, and the status text says so. The chat header of a custom agent chat shows its agent read-only.
 - **Rules and skills.** The For switch sits above the tabs. Changing it with unsaved edits asks `Discard unsaved changes?`. Claude rules have the description field disabled, with a line that says why. Next to the switch, an "Also save to .cursor" (or ".claude") box is off by default and is hidden on the project file tab. The third tab is named after the tree's file (`AGENTS.md` or `CLAUDE.md`), and the Claude tab explains `@AGENTS.md`.
 - **Tool rows.** A Claude tool call looks the same as a Cursor one. A subagent call shows the same card, with the activity line from `task_progress`.
 - **Plan card.** Same text and layout. If the plan text is missing (S4), the card shows the model's last message.
@@ -4004,6 +4878,14 @@ Every file name in the first command must exist (`ls src/main/chat/agent/claude`
 | Two lock files and a pnpm layout | The dependency-cruiser SDK rule uses an unanchored `node_modules/` path, and Step 14 edits both lock files and adds the rule | 14 |
 | The registry has no entry for a provider | A compile error, because the registry is a `Record<ProviderId, ...>` | 19 |
 | The smoke script runs without a key | It prints one line and exits with 1, and it is not in any `check:*` script | 24 |
+| The user picks an agent in the header and sends from a stale window | The pick is passed as an argument of `sendRepo`, not read from state after `dispatch`. Main answers `conflict` if the chat is already pinned to the other agent | 20b, 21 |
+| The user picks an agent for a chat, then goes to another chat and back | The pick is kept on the chat's slice until a run starts. A run spends it and the pin takes over | 21 |
+| The picked agent has no key or no model | The option is listed as `(set up first)` and is disabled. If the key is cleared after the pick, main answers with the Setup message | 20b, 21 |
+| A custom agent is set to Claude, then to Cursor, while it has a started chat | The started chat keeps Claude (the pin). New chats of the agent use Cursor. Reset moves the old chat | 20a, 20b |
+| A custom agent's `provider` is not a known value (an old build, a hand edit) | It reads as unset through `.catch(undefined)`, so `custom-agents.json` is not set aside. An old build that opens a file with `provider` set in it sets the whole file aside as corrupt (the data stays in the `.corrupt` file) | 20a |
+| A custom agent chat calls `ask_agent` or `run_repo` into a chat of the other agent | Each answers on its own agent. Delegation, the builder and `run_group` chats use the Setup agent | 20b |
+| Home sends a message to a repo, a group or a worktree | `sendFromHome` carries the home select's choice to every chat the send creates, and clears it | 21 |
+| The window picks an agent for a custom agent chat | The request is ignored: an agent chat follows its agent | 20b, 21 |
 
 ## Testing Checklist
 
@@ -4066,6 +4948,10 @@ Manual, first in `npm start` and then in `release/mac-arm64/Mango.app`:
 10. Use Create with AI on Claude. The draft names `.claude` paths and saves.
 11. In a custom agent chat on Claude, call `run_repo` into a Cursor repo chat.
 12. Clear the Claude key while a Claude chat is pinned. A send says to finish setup.
+12a. Setup default is Cursor. Open a new repo chat: the Agent select shows Cursor. Pick Claude Code and send. The chat answers on Claude and the select becomes read-only. Open a second new chat and see Cursor again (the default).
+12b. Set the Setup default to Claude Code. A new repo chat starts on Claude Code with no select change. On the home screen, send to a repo with Cursor picked, and the chat answers on Cursor.
+12c. In Agents, set one custom agent to Cursor and another to Claude Code and a third to `Use the app agent`. Start a chat of each. Each answers on its own agent, and the header shows it read-only. Change the first agent to Claude: its started chat stays on Cursor, a new chat uses Claude.
+12d. With no Claude key saved, the Agent select lists Claude Code as `(set up first)` and the custom agent form still saves `Claude Code` (the chat then says to finish setup when it is sent).
 13. With `apiKeyHelper` set in `~/.claude/settings.json`, send a message. The run stops with the message that names `apiKeyHelper`.
 14. In the packaged app, repeat 1 and 2. This is the only proof that the binary path is right.
 
@@ -4075,8 +4961,11 @@ New:
 
 - `src/main/chat/agent/claude/`: `claude-env.ts`, `claude-binary.ts`, `claude-tool-names.ts` (Step 14), `claude-models.ts`, `claude-tools.ts` (15), `claude-options.ts`, `claude-permissions.ts` (16), `claude-stream.ts` (17), `claude-side-agent.ts`, `claude-agent-service.ts` (18)
 - `scripts/claude-spike.ts` (14, extended in 15), `scripts/claude-smoke.ts` (24)
+- `src/renderer/chat/chat-agent.ts` (21, which agent a chat shows and the options of the select)
 
 Edited:
+
+- Choosing the agent of a chat and of a custom agent: `src/shared/custom-agents.ts`, `src/shared/ipc.ts`, `src/main/store/agent-store.ts`, `src/main/ipc.ts`, `src/main/chat/manager/repo-list.ts`, `agent-chats.ts`, `chat-ops.ts`, `sessions.ts`, `api.ts`, `types.ts` (20a, 20b); `src/renderer/chat/Chat.tsx`, `NewChat.tsx`, `src/renderer/agents/CustomAgents.tsx`, `src/renderer/app/AppScreen.tsx`, `RepoPanes.tsx`, `use-chat.ts`, `src/renderer/state.ts` (21, 21a); `scripts/custom-agents-check.ts`, `scripts/sidebar-check.ts` (24)
 
 - `package.json`, `package-lock.json`, `pnpm-lock.yaml` (14, 24)
 - `src/main/chat/agent/types.ts` (16, the `SideContext` type), `src/main/chat/agent/cursor/cursor-side-agent.ts`, `src/main/chat/agent/cursor/cursor-agent-service.ts` (16, two imports)
@@ -4101,7 +4990,7 @@ Nothing is deleted. The files under `src/main/chat/manager/`, `agent/` and `sess
 2. Step 14: install the SDK, add the three helpers, run the spike. This is the gate: apply "What to do with the results" before Step 16.
 3. Steps 15, 16, 17, 18 in a line: each needs the one before. Steps 17 and 18 use S4, S5 and S7.
 4. Step 19 joins the adapter to the app and turns Claude on (`available: true`, the capability values from the spike, the Claude prompt lines, the three rewritten `check:providers` cases). Merge the Setup switch (Step 20) after Step 19, so the Claude option never appears before Claude can answer.
-5. Steps 20, 21, 22 in a line, because Steps 21 and 22 both edit `RepoPanes.tsx` and Step 22 edits `index.ts` and the manager. Step 22 needs no Claude adapter, so a second developer can start it once Step 19 is merged.
+5. Steps 20, 20a, 20b, 21, 21a, 22 in a line, because Steps 21 and 22 both edit `RepoPanes.tsx` and Step 22 edits `index.ts` and the manager. Steps 20a and 20b (the agent of a custom agent and of a chat, main side) come before Step 21, which sends and shows them; Step 21a needs only Step 20a. Step 22 needs no Claude adapter, so a second developer can start it once Step 19 is merged.
 6. Step 23 (packaging) needs only Step 14's install and the registry (Step 19), so it can run in either line. Run `npm run dist` only after it.
 7. Step 24 (the checks) is written with each step and finished here. It covers Steps 15 to 19 and 22. The smoke script runs once the whole adapter exists.
 8. Step 25 (documentation) is last. It describes the code that exists.
@@ -4122,7 +5011,7 @@ Step 25 is the documentation step. It lists every file and the text to write, fo
 8. **The `claude_code` system prompt preset.** The adapter appends the app's note to it. S8 checks that the append works. Is the preset's long tool guidance acceptable? Owner: Valentin. Blocks Step 16.
 9. **Streaming text.** `includePartialMessages` is expected to send `text_delta`. S2 confirms. If not, the thread updates per finished message. Blocks Step 16.
 10. **Background subagents.** `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` is expected to make `Agent` run in the foreground. S7 checks it. If not, `Agent` and `Task` are disallowed in the first release. Blocks Steps 16 and 17.
-11. **A pinned chat of the other provider and a missing key.** To answer it, the user must switch the active agent. Should Setup show both keys at once? Owner: Valentin. Blocks Step 20.
+11. **Both keys in Setup.** Setup shows the key of the default agent only. The Agent select in a chat and in the Agents screen can choose the other agent, but its key can be saved only after the default is switched to it, saved, and switched back. Should Setup show both keys at once (two key fields, one default switch)? This matters more now that the user is meant to use both agents. Owner: Valentin. Blocks Step 20.
 12. **`CLAUDE.md` and `AGENTS.md`.** Claude reads `AGENTS.md` only without a `CLAUDE.md`. Should the editor offer to create `CLAUDE.md` with `@AGENTS.md`? Owner: Valentin. Blocks Step 22.
 13. **Both trees at once.** "Also save to the other tool" is off by default. Should it be on, should Delete also remove the copy, and should the two files stay linked? Owner: Valentin. Blocks Step 22.
 14. **Claude skill paths in prompts.** The Claude lines say `~/.claude/skills/...` first and `~/.cursor/skills/...` when that file does not exist. Is the fallback right for a user who only has Cursor skills? Blocks Step 22.
@@ -4136,4 +5025,6 @@ Step 25 is the documentation step. It lists every file and the text to write, fo
 22. **Claude capability values.** Plan A starts `PROVIDER_CAPABILITIES.claude` at `{ planMode: true, sideAgent: true }` as a guess. Step 19 confirms or lowers each value from the spike: S4 decides `planMode` (the plan card from `ExitPlanMode`), and S6 and S7 decide `sideAgent` (the review and architect side agent). Owner: whoever runs the spike. Blocks Step 19.
 23. **Claude prompt lines.** Plan A ships `PROVIDER_LINES` with the Cursor entry only, and `linesFor("claude")` falls back to it. Step 19 writes `CLAUDE_LINES` (`implementPlan`, `prReview`, `sideAgent`). Valentin to read the three lines, and S8 to confirm the append works. Blocks Step 19.
 24. **Plan A's baseline.** Plan A's Open Question 3 names two typecheck errors that were there before it (`scripts/custom-agents-check.ts` line 770 and `scripts/sidebar-check.ts` line 455). Every "typecheck passes" in this plan means "no new errors". Fix them in a separate change, or leave them? Owner: Valentin. Blocks nothing.
-
+25. **A model per chat.** A chat on the non-default agent shows that agent's model read-only, because the window loads only the Setup agent's model list. Should the header offer the other agent's models too (one more list load, and a model choice stored per chat)? Blocks nothing; decides a later change.
+26. **A header Agent select in a custom agent chat.** It shows the agent's own agent and is read-only, because an agent's provider is its setting. Should the user be able to override it for one chat? Blocks nothing.
+27. **An old build opening a newer `custom-agents.json`.** `CustomAgentSchema` is strict, so an old build treats a file with `provider` in it as corrupt and sets it aside (the data stays in the `.corrupt` file). Accept it for a local app, or write `provider` to a separate file? Owner: Valentin. Blocks Step 20a.

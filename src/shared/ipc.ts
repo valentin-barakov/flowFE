@@ -32,6 +32,7 @@ import {
   InstructionScopeSchema,
 } from "./instruction-draft.js";
 import { ImplementConfigSchema, ImplementStateSchema, TicketContextSchema } from "./implement.js";
+import { ProviderIdSchema } from "./providers.js";
 
 export const ErrorCodeSchema = z.enum([
   "not_allowed",
@@ -139,12 +140,19 @@ export type RepoListItem = z.infer<typeof RepoListItemSchema>;
 export const SettingsSchema = z.object({
   /** Workspace folder. Repos are its child git directories, or this folder when it is the only repo. */
   folder: z.string().nullable(),
+  /** The active provider's model. A new chat uses it. */
   model: z.string().nullable(),
   mode: AgentModeSchema,
   theme: ThemeSchema,
+  /** The active provider's key is saved. */
   keySet: z.boolean(),
+  /** The provider a new chat is pinned to at its first message. */
+  provider: ProviderIdSchema,
+  keys: z.object({ cursor: z.boolean(), claude: z.boolean() }),
+  models: z.object({ cursor: z.string().nullable(), claude: z.string().nullable() }),
   /** The stored folder path is set, and that path is not a directory now. */
   folderMissing: z.boolean(),
+  /** The active provider has a key and a model, and the folder is a directory. */
   setupComplete: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -414,6 +422,8 @@ export type GithubItemsResult = z.infer<typeof GithubItemsResultSchema>;
 
 const None = z.object({}).strict();
 
+const ProviderInput = z.object({ provider: ProviderIdSchema.optional() }).strict();
+
 const SendResultSchema = z.object({
   runId: z.string().min(1),
   userMessageId: z.string().min(1),
@@ -438,15 +448,16 @@ export const COMMANDS = {
         model: z.string().min(1).optional(),
         mode: AgentModeSchema.optional(),
         theme: ThemeSchema.optional(),
+        provider: ProviderIdSchema.optional(),
       })
       .strict(),
     output: SettingsSchema,
   },
-  "flow:key.set": { input: z.object({ key: z.string().trim().min(1).max(500) }).strict(), output: None },
-  "flow:key.clear": { input: None, output: None },
+  "flow:key.set": { input: z.object({ key: z.string().trim().min(1).max(500), provider: ProviderIdSchema.optional() }).strict(), output: None },
+  "flow:key.clear": { input: ProviderInput, output: None },
   "flow:folder.pick": { input: None, output: z.object({ folder: z.string().nullable() }) },
   "flow:models.list": {
-    input: None,
+    input: ProviderInput,
     output: z.object({ models: z.array(z.object({ id: z.string().min(1), label: z.string().min(1) })) }),
   },
   "flow:repos.list": {

@@ -3,8 +3,7 @@
 import { app, BrowserWindow, nativeImage, safeStorage, shell } from "electron";
 import { existsSync, renameSync } from "node:fs";
 import path from "node:path";
-import { QuestionRejected, QUESTION_CANCELLED } from "../shared/questions.js";
-import { createAgentService } from "./chat/agent-service.js";
+import { createProviderRegistry } from "./chat/agent/registry.js";
 import { createGithubService } from "./github/github-service.js";
 import {
   existingReviewFile,
@@ -16,7 +15,7 @@ import { createClickupService } from "./clickup/clickup-service.js";
 import { createJiraService } from "./jira/jira-service.js";
 import { buildInstructionIndex } from "./instructions/instruction-index.js";
 import { createRulesSkills } from "./instructions/rules-skills-service.js";
-import { createSessionManager } from "./chat/session-manager.js";
+import { createSessionManager } from "./chat/manager/session-manager.js";
 import { createCustomAgentStore } from "./store/agent-store.js";
 import { createImplementStore } from "./store/implement-store.js";
 import { createSettingsStore } from "./store/settings-store.js";
@@ -125,11 +124,7 @@ function start(): void {
       host.openPreview(repo, relativePath);
     },
   });
-  const models = createAgentService({
-    ask() {
-      return Promise.reject(new QuestionRejected("cancelled", QUESTION_CANCELLED));
-    },
-  });
+  const providers = createProviderRegistry();
   const worktrees = createWorktreeStore({ userDataDir: app.getPath("userData") });
   const agentRepos = createAgentRepoStore({
     userDataDir: app.getPath("userData"),
@@ -144,8 +139,8 @@ function start(): void {
     agentRepos,
     files,
     emit: (event) => publish(host, event),
-    listModels: (key) => models.listModels(key),
-    createAgents: (ask, delegates) => createAgentService({ ask, ...delegates }),
+    listModels: (provider, key) => providers.listModels(provider, key),
+    createAgents: (ask, delegates, provider) => providers.create(provider, { ask, ...delegates }),
     customAgents,
     index: (root) => buildInstructionIndex(files, root),
   });

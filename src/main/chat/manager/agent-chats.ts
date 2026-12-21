@@ -1,0 +1,270 @@
+import {
+  isAgentChatId,
+  PAST_CHATS_MAX,
+  type AgentChatSummary,
+} from "../../../shared/custom-agents.js";
+import { isWorktreeId, type Message } from "../../../shared/ipc.js";
+import { buildAgentPrompt } from "../prompts/agent-prompt.js";
+import { SessionError } from "../session/session-error.js";
+import type { AgentBinding } from "../session/session-types.js";
+import {
+  AgentStoreError,
+  type AgentChatRecord,
+  type CustomAgentStore,
+} from "../../store/agent-store.js";
+import type { AgentChatsApi } from "./api.js";
+import type { Ctx } from "./context.js";
+
+export function createAgentChats(
+  ctx: Ctx<"history" | "requireAgents" | "workspaceRoot">,
+): AgentChatsApi {
+  const { store, sessions, calledBy, fn } = ctx;
+
+  function agentBinding(name: string, root: string): AgentBinding {
+    const agents = fn.requireAgents();
+    return {
+      chatId: name,
+      prompt(text, seed) {
+        const record = agents.getChat(name);
+        if (record === null)
+          throw new SessionError("not_found", "That chat is gone", false);
+        let agent: ReturnType<CustomAgentStore["read"]>;
+        let memoryFile: string;
+        try {
+          agent = agents.read(record.agentId);
+          memoryFile = agents.ensureMemory(agent.id);
+        } catch (error) {
+          // not_found: the agent was deleted. io_error: the memory file could not be created.
+          if (error instanceof AgentStoreError)
+            throw new SessionError(error.code, error.message, false);
+          throw error;
+        }
+        return buildAgentPrompt({
+          agentName: agent.name,
+          prompt: agent.prompt,
+          skills: agents.resolveSkills(agent, root),
+          memoryFile,
+          workspaceRoot: root,
+          text,
+          seed,
+        });
+      },
+      model() {
+        const record = agents.getChat(name);
+        if (record === null)
+          throw new SessionError("not_found", "That chat is gone", false);
+        try {
+          return agents.read(record.agentId).model ?? null;
+        } catch (error) {
+          if (error instanceof AgentStoreError)
+            throw new SessionError(error.code, error.message, false);
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** The caller, then whoever is waiting on the caller, and so on. agentIds holds the agent of every agent chat in it. */
+  function callChain(
+    agents: CustomAgentStore,
+    from: string,
+  ): { agentIds: string[]; depth: number } {
+    const agentIds: string[] = [];
+    let depth = 0;
+    const seen = new Set<string>();
+    for (
+      let name: string | undefined = from;
+      name !== undefined && !seen.has(name);
+      name = calledBy.get(name)
+    ) {
+      seen.add(name);
+      depth += 1;
+      const record = isAgentChatId(name) ? agents.getChat(name) : null;
+      if (record !== null) agentIds.push(record.agentId);
+    }
+    return { agentIds, depth };
+  }
+
+  /** The caller stopped or was disposed, so it is no longer waiting on anyone. */
+  function releaseCaller(name: string): void {
+    for (const [callee, caller] of calledBy) {
+      if (caller === name) calledBy.delete(callee);
+    }
+  }
+
+  /** The message the called agent receives: who asks, then the text. */
+  function askFrom(
+    agents: CustomAgentStore,
+    callerName: string,
+    text: string,
+  ): string {
+    const record = isAgentChatId(callerName)
+      ? agents.getChat(callerName)
+      : null;
+    const who =
+      record !== null
+        ? `the "${agents.chatLabel(record)}" agent`
+        : isWorktreeId(callerName)
+          ? "a worktree agent"
+          : `the ${callerName} repo agent`;
+    return `Message from ${who}. Your reply goes back to them as the result of their ask_agent call.\n\n${text}`;
+  }
+
+  /** The record of an agent chat that belongs to the current workspace folder. */
+  function agentRecord(name: string): AgentChatRecord {
+    if (!isAgentChatId(name))
+      throw new SessionError(
+        "invalid_input",
+        "That is not an agent chat",
+        false,
+      );
+    const record = fn.requireAgents().getChat(name);
+    if (record === null || record.folder !== fn.workspaceRoot()) {
+      throw new SessionError("not_found", "That chat is gone", false);
+    }
+    return record;
+  }
+
+  function agentExists(agents: CustomAgentStore, agentId: string): boolean {
+    try {
+      agents.read(agentId);
+      return true;
+    } catch (error) {
+      if (error instanceof AgentStoreError && error.code === "not_found")
+        return false;
+      throw error;
+    }
+  }
+
+  /** Frees the live session of a chat. Refuses while the chat is running. */
+  async function disposeIdleSession(name: string): Promise<void> {
+    const live = sessions.get(name);
+    if (live === undefined) return;
+    if (live.isBusy())
+      throw new SessionError(
+        "conflict",
+        "Wait for the current message to finish",
+        false,
+      );
+    sessions.delete(name);
+    releaseCaller(name);
+    await live.dispose();
+  }
+
+  /** Deletes the chat file and the record. The folder may be gone, which is fine. */
+  function discardAgentChat(
+    agents: CustomAgentStore,
+    record: AgentChatRecord,
+  ): void {
+    try {
+      store.deleteChat(record.folder, record.id);
+    } catch {
+      // The folder or the file is already gone. The record is the only thing left.
+    }
+    agents.removeChat(record.id);
+  }
+
+  function summarizeAgentChat(
+    agents: CustomAgentStore,
+    record: AgentChatRecord,
+  ): AgentChatSummary {
+    const talk = fn
+      .history(record.id)
+      .messages.filter(
+        (message): message is Extract<Message, { role: "user" | "agent" }> =>
+          message.role === "user" || message.role === "agent",
+      );
+    const first = talk.find((message) => message.role === "user");
+    return {
+      name: record.id,
+      label: agents.chatLabel(record),
+      closed: record.archived,
+      startedAt: record.startedAt,
+      lastAt: talk[talk.length - 1]?.at ?? null,
+      messageCount: talk.length,
+      firstMessage:
+        first === undefined
+          ? ""
+          : first.text.replace(/\s+/g, " ").trim().slice(0, 120),
+    };
+  }
+
+  function startAgent(agentId: string): { name: string; label: string } {
+    const agents = fn.requireAgents();
+    const root = fn.workspaceRoot();
+    const record = agents.addChat(agentId, root);
+    return { name: record.id, label: agents.chatLabel(record) };
+  }
+
+  async function closeAgentChat(name: string): Promise<void> {
+    const agents = fn.requireAgents();
+    const record = agentRecord(name);
+    await disposeIdleSession(name);
+    if (agentExists(agents, record.agentId)) {
+      // The conversation stays: only the flag changes. The next Open resumes the same chat file.
+      agents.setChatClosed(name, true);
+    } else {
+      // The agent is gone, so no Agents screen could list this chat again.
+      discardAgentChat(agents, record);
+    }
+  }
+
+  function reopenAgentChat(name: string): { name: string; label: string } {
+    const agents = fn.requireAgents();
+    agentRecord(name);
+    const record = agents.setChatClosed(name, false);
+    return { name: record.id, label: agents.chatLabel(record) };
+  }
+
+  async function deleteAgentChat(name: string): Promise<void> {
+    const agents = fn.requireAgents();
+    const record = agentRecord(name);
+    if (!record.archived)
+      throw new SessionError(
+        "conflict",
+        "Close the chat before you delete it",
+        false,
+      );
+    await disposeIdleSession(name);
+    discardAgentChat(agents, record);
+  }
+
+  function agentChats(agentId: string): AgentChatSummary[] {
+    const agents = fn.requireAgents();
+    agents.read(agentId); // not_found when the agent was deleted
+    const root = fn.workspaceRoot();
+    return agents
+      .listChats(root, "all")
+      .filter((record) => record.agentId === agentId)
+      .map((record) => summarizeAgentChat(agents, record))
+      .sort((a, b) =>
+        (b.lastAt ?? b.startedAt).localeCompare(a.lastAt ?? a.startedAt),
+      )
+      .slice(0, PAST_CHATS_MAX);
+  }
+
+  function deleteAgent(agentId: string): void {
+    const agents = fn.requireAgents();
+    const closed = agents.chatsOf(agentId).filter((record) => record.archived);
+    agents.remove(agentId); // not_found when it is already gone, before anything else is deleted
+    for (const record of closed) discardAgentChat(agents, record);
+  }
+
+  return {
+    agentBinding,
+    callChain,
+    releaseCaller,
+    askFrom,
+    agentRecord,
+    agentExists,
+    disposeIdleSession,
+    discardAgentChat,
+    summarizeAgentChat,
+    startAgent,
+    closeAgentChat,
+    reopenAgentChat,
+    deleteAgentChat,
+    agentChats,
+    deleteAgent,
+  };
+}

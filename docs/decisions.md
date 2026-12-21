@@ -12,7 +12,7 @@ The key, folder, files, agent, and pending question live in main. The renderer s
 
 ### D-2: `@cursor/sdk` 1.2.0, local runtime, behind the chat agent (accepted)
 
-Pinned exactly. Only `agent-service.ts` and `stream.ts` import it. The first creates, resumes, sends, and cancels. The second turns SDK messages into Mango events.
+Pinned exactly. Only `chat/agent/cursor/*` imports it (D-33). The Cursor adapter creates, resumes, sends, and cancels, and `cursor-stream.ts` turns SDK messages into Mango events.
 **Reason:** Mango spikes S1 to S3 and S22 ran it in Electron's main process on 1.2.0; the SDK is a public beta, so the blast radius of a change stays in those two files, not the window or the session.
 **Rejected:** the cloud runtime (out of scope, needs a different plan); the Cursor CLI headless (not spiked, output parsing).
 
@@ -66,7 +66,7 @@ Messages are stored by Mango. On a failed or slow resume, create a new agent see
 
 ### D-11: Project skills come first; user skills are loaded, not edited (accepted)
 
-The app never writes `~/.cursor`. The agent is created with `settingSources: ["project", "user"]`, so the user layer is loaded. Each send starts with a line that a project instruction wins over a user one, and that a user skill applies when the project has no skill for that request, then a line that tells the agent to call `ask_user_question`, then a line that says implementing a plan follows the project skill and, when the project has none, `~/.cursor/skills/implement-plan/SKILL.md`, then a line that says reviewing a pull request follows the project skill and, when the project has none, `~/.cursor/skills/pr-review/SKILL.md`, then a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19). Those lines are part of the prompt `prompt.ts` builds. They are not written into `~/.cursor` or the project.
+The app never writes `~/.cursor`. The agent is created with `settingSources: ["project", "user"]`, so the user layer is loaded. Each send starts with a line that a project instruction wins over a user one, and that a user skill applies when the project has no skill for that request, then a line that tells the agent to call `ask_user_question`, then a line that says implementing a plan follows the project skill and, when the project has none, `~/.cursor/skills/implement-plan/SKILL.md`, then a line that says reviewing a pull request follows the project skill and, when the project has none, `~/.cursor/skills/pr-review/SKILL.md`, then a line that says the architect and the reviewer run through `run_architect` and `run_review` (D-19). Those lines are part of the prompt `prompts/prompt.ts` builds. They are not written into `~/.cursor` or the project.
 **Reason:** Valentin, 2026-11-14. Project skills come first, then his user skills. Editing `~/.cursor` would change his other Cursor projects. `implement-plan` is not auto-invoked (`disable-model-invocation`), so the prompt names the file as the fallback. A review of public-link-front #68 on 2026-11-06 received `review pr <url>` and did not open `pr-review`, so that file stays named the same way.
 **Rejected:** editing `~/.cursor` from the app; a user skill winning over a project skill for the same request.
 **Still open:** the Phase 0 log loaded 23 skills that were not in the temp folder. `settingSources: ["project"]` may not be a complete block. The prepended line is the override until that source is known.
@@ -245,6 +245,13 @@ The default chat stays on the workspace repo folder (D-5). A New chat message th
 **Accepted trade-off:** in-place work can mix with the user's uncommitted changes. The prompt guard is advisory. A worktree has no `node_modules`. Creating from the default branch needs the network.
 
 **See also:** D-23, D-30, D-31.
+
+### D-33: The chat code is split into folders, the boundaries are checked, and the provider plumbing is in place (accepted)
+
+`src/main/chat` was four files of 400 to 1 800 lines each. It is now five folders: `agent` (the provider-neutral contract, the registry, and one adapter folder for each SDK), `tools`, `session`, `manager`, and `prompts`. The behavior did not change; each step of the move kept `npm run typecheck` and every `check:*` script as green as on `main`. The manager is built from one `ManagerContext` in `manager/context.ts`. A module takes the context and calls another module through `fn`, and its parameter type (`Ctx<...>`) names the functions it may call, so a new cross-module call shows up in the diff and in typecheck. `.dependency-cruiser.cjs` states the import rules and `npm run check:boundaries` enforces them: the layers, one folder for the SDK, and the seam `agent/types.ts` as the only thing sessions, tools and prompts know about a provider. The same change added the plumbing for a second provider with Cursor as the only one: `ProviderId` and `PROVIDERS` in `shared/providers.ts`, a `provider` in the settings and in each chat file (a chat is pinned at its first message, and an old chat with history reads as Cursor), a second encrypted key slot, a registry, and capability flags.
+**Reason:** Valentin, 2026-12-20. A second provider needs a place to stand, and a rule that is only written in a document stops holding the next time a file is added.
+**Rejected:** barrel `index.ts` files (they hide who imports what and make the graph circular); splitting by feature instead of by layer; a unit-test suite as the guard instead of an import check; an ESLint import plugin (it does not read the folder-level rules we need); one pull request for the split and the new provider (the split is a move, so a regression points at one change).
+**Accepted trade-off:** a rule change needs a decision here. There is no CI in this repo yet, so the check runs by hand and before a pull request is opened.
 
 ## Open questions
 
