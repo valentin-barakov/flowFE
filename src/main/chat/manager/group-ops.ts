@@ -1,3 +1,4 @@
+// Multi-repo chats: a worktree group cut from a new branch, or an in-place group on the current checkouts.
 import { mkdirSync, realpathSync, rmdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -18,25 +19,36 @@ import {
 import type { RepoRecord } from "../../store/settings-store.js";
 import type { WorktreeRecord } from "../../store/worktree-store.js";
 import { EMPTY_CHAT, type GroupRecord } from "./types.js";
-import type { GroupOpsApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { ManagerState } from "./context.js";
+import type { LiveSessionsApi } from "./live-sessions.js";
+import type { LocksApi } from "./locks.js";
+import type { ResolveApi } from "./resolve.js";
 
-type GroupOpsCalls =
-  | "asSession"
-  | "busyCount"
-  | "chosenFolder"
-  | "disposeSession"
-  | "forRepo"
-  | "freshId"
-  | "groupLabel"
-  | "groupParents"
-  | "inPlaceLabel"
-  | "isDirectory"
-  | "refuseIfMembersLocked"
-  | "repoLabel";
+export type GroupOpsApi = {
+  addWorktreeGroup(
+    names: string[],
+    branch: string,
+    fromAgent?: boolean,
+  ): Promise<{ name: string; label: string }>;
+  addInPlaceGroup(
+    names: string[],
+    fromAgent?: boolean,
+  ): Promise<{ name: string; label: string }>;
+  undoGroup(
+    made: readonly { parent: RepoRecord; dest: string }[],
+    branch: string,
+    groupDir: string,
+  ): Promise<void>;
+  removeGroup(record: GroupRecord): Promise<void>;
+  removeInPlace(record: GroupRecord): Promise<void>;
+};
 
-export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
-  const { store, worktrees, sessions, flags, fn } = ctx;
+export function createGroupOps(
+  state: ManagerState,
+  deps: { resolve: ResolveApi; locks: LocksApi; live: LiveSessionsApi },
+): GroupOpsApi {
+  const { store, worktrees, sessions, flags } = state;
+  const { resolve, locks, live } = deps;
 
   async function addWorktreeGroup(
     names: string[],
@@ -66,7 +78,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
     if (!parsedBranch.success)
       throw new SessionError("invalid_input", "Bad branch", false);
     branch = parsedBranch.data;
-    const scanned = store.listRepos(fn.chosenFolder());
+    const scanned = store.listRepos(resolve.chosenFolder());
     const parents = names.map((name) => {
       const found = scanned.find((repo) => repo.name === name);
       if (found === undefined || found.name === ".")
@@ -90,17 +102,17 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
             ...(await preflightFromDefault({ repoPath: parent.path, branch })),
           };
         } catch (error) {
-          throw fn.forRepo(fn.repoLabel(parent), error);
+          throw resolve.forRepo(resolve.repoLabel(parent), error);
         }
       }),
     );
 
-    const id = fn.freshId();
+    const id = resolve.freshId();
     const groupDir = path.join(worktrees.dir(), id);
     try {
       mkdirSync(groupDir, { recursive: true });
     } catch (error) {
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
 
     const made: { parent: RepoRecord; dest: string }[] = [];
@@ -126,7 +138,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
         outcome.status === "rejected"
       ) {
         await undoGroup(made, branch, groupDir);
-        throw fn.forRepo(fn.repoLabel(plan.parent), outcome.reason);
+        throw resolve.forRepo(resolve.repoLabel(plan.parent), outcome.reason);
       }
     }
 
@@ -135,7 +147,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
       real = realpathSync(groupDir);
     } catch (error) {
       await undoGroup(made, branch, groupDir);
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
     const record: WorktreeRecord = {
       id,
@@ -155,9 +167,9 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
       worktrees.add(record);
     } catch (error) {
       await undoGroup(made, branch, groupDir);
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
-    return { name: id, label: fn.groupLabel(parents, branch) };
+    return { name: id, label: resolve.groupLabel(parents, branch) };
   }
 
   async function addInPlaceGroup(
@@ -183,7 +195,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
         false,
       );
     }
-    const scanned = store.listRepos(fn.chosenFolder());
+    const scanned = store.listRepos(resolve.chosenFolder());
     const parents = names.map((name) => {
       const found = scanned.find((repo) => repo.name === name);
       if (found === undefined || found.name === ".")
@@ -197,18 +209,18 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
         "Pick two or more different repos.",
         false,
       );
-    fn.refuseIfMembersLocked(
+    locks.refuseIfMembersLocked(
       parents.map((parent) => parent.name),
       parents.map((parent) => parent.path),
     );
-    if (fn.busyCount() >= MAX_BUSY_REPOS)
+    if (locks.busyCount() >= MAX_BUSY_REPOS)
       throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
-    const id = fn.freshId();
+    const id = resolve.freshId();
     const groupDir = path.join(worktrees.dir(), id);
     try {
       mkdirSync(groupDir, { recursive: true });
     } catch (error) {
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
     let real: string;
     try {
@@ -219,7 +231,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
       } catch {
         // already gone
       }
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
     const record: WorktreeRecord = {
       id,
@@ -243,9 +255,9 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
       } catch {
         // leftover empty folder is harmless
       }
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
-    return { name: id, label: fn.inPlaceLabel(parents) };
+    return { name: id, label: resolve.inPlaceLabel(parents) };
   }
 
   /** Removes the copies this call made, then their branches, then the group folder if it is empty. Best effort. */
@@ -276,8 +288,8 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
       await removeInPlace(record);
       return;
     }
-    const scanned = store.listRepos(fn.chosenFolder());
-    const parents = fn.groupParents(record, scanned);
+    const scanned = store.listRepos(resolve.chosenFolder());
+    const parents = resolve.groupParents(record, scanned);
     if (parents === undefined)
       throw new SessionError("not_found", "Unknown repo", false);
     const session = sessions.get(record.id);
@@ -291,11 +303,11 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
     // Look at every copy first, so a refused remove changes nothing.
     const dirty: string[] = [];
     for (const member of record.members) {
-      if (!fn.isDirectory(member.path)) continue;
+      if (!resolve.isDirectory(member.path)) continue;
       try {
         if (await hasChanges(member.path)) dirty.push(member.parentName);
       } catch (error) {
-        throw fn.forRepo(member.parentName, error);
+        throw resolve.forRepo(member.parentName, error);
       }
     }
     if (dirty.length > 0) {
@@ -314,7 +326,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
         "Wait for the current message to finish",
         false,
       );
-    await fn.disposeSession(record.id);
+    await live.disposeSession(record.id);
 
     const copies = record.members.map((member, index) => {
       const parent = parents[index];
@@ -324,7 +336,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
     });
     let remaining = [...record.members];
     for (const [index, { member, parent }] of copies.entries()) {
-      if (fn.isDirectory(member.path)) {
+      if (resolve.isDirectory(member.path)) {
         try {
           await deleteCheckout(
             parent.path,
@@ -336,7 +348,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
           // Git failed part way. Keep the copies that are still there, so the next Remove can finish.
           if (remaining.length < record.members.length)
             worktrees.replace({ ...record, members: remaining });
-          throw fn.forRepo(member.parentName, error);
+          throw resolve.forRepo(member.parentName, error);
         }
       }
       remaining = record.members.slice(index + 1);
@@ -355,8 +367,8 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
   }
 
   async function removeInPlace(record: GroupRecord): Promise<void> {
-    const scanned = store.listRepos(fn.chosenFolder());
-    if (fn.groupParents(record, scanned) === undefined)
+    const scanned = store.listRepos(resolve.chosenFolder());
+    if (resolve.groupParents(record, scanned) === undefined)
       throw new SessionError("not_found", "Unknown repo", false);
     const session = sessions.get(record.id);
     if (session?.isBusy())
@@ -365,7 +377,7 @@ export function createGroupOps(ctx: Ctx<GroupOpsCalls>): GroupOpsApi {
         "Wait for the current message to finish",
         false,
       );
-    await fn.disposeSession(record.id);
+    await live.disposeSession(record.id);
     try {
       rmdirSync(record.path);
     } catch {

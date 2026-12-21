@@ -1,3 +1,4 @@
+// A custom agent's chat: start, close, reopen, delete, the past-chats list, and the ask_agent call chain.
 import {
   isAgentChatId,
   PAST_CHATS_MAX,
@@ -12,16 +13,42 @@ import {
   type AgentChatRecord,
   type CustomAgentStore,
 } from "../../store/agent-store.js";
-import type { AgentChatsApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { ManagerState } from "./context.js";
+import type { LiveSessionsApi } from "./live-sessions.js";
+import type { ResolveApi } from "./resolve.js";
+
+export type AgentChatsApi = {
+  agentBinding(name: string, root: string): AgentBinding;
+  callChain(
+    agents: CustomAgentStore,
+    from: string,
+  ): { agentIds: string[]; depth: number };
+  askFrom(agents: CustomAgentStore, callerName: string, text: string): string;
+  agentRecord(name: string): AgentChatRecord;
+  agentExists(agents: CustomAgentStore, agentId: string): boolean;
+  disposeIdleSession(name: string): Promise<void>;
+  discardAgentChat(agents: CustomAgentStore, record: AgentChatRecord): void;
+  summarizeAgentChat(
+    agents: CustomAgentStore,
+    record: AgentChatRecord,
+  ): AgentChatSummary;
+  startAgent(agentId: string): { name: string; label: string };
+  closeAgentChat(name: string): Promise<void>;
+  reopenAgentChat(name: string): { name: string; label: string };
+  deleteAgentChat(name: string): Promise<void>;
+  agentChats(agentId: string): AgentChatSummary[];
+  deleteAgent(agentId: string): void;
+};
 
 export function createAgentChats(
-  ctx: Ctx<"history" | "requireAgents" | "workspaceRoot">,
+  state: ManagerState,
+  deps: { resolve: ResolveApi; live: LiveSessionsApi },
 ): AgentChatsApi {
-  const { store, sessions, calledBy, fn } = ctx;
+  const { store, sessions, calledBy } = state;
+  const { resolve, live } = deps;
 
   function agentBinding(name: string, root: string): AgentBinding {
-    const agents = fn.requireAgents();
+    const agents = resolve.requireAgents();
     return {
       chatId: name,
       prompt(text, seed) {
@@ -85,13 +112,6 @@ export function createAgentChats(
     return { agentIds, depth };
   }
 
-  /** The caller stopped or was disposed, so it is no longer waiting on anyone. */
-  function releaseCaller(name: string): void {
-    for (const [callee, caller] of calledBy) {
-      if (caller === name) calledBy.delete(callee);
-    }
-  }
-
   /** The message the called agent receives: who asks, then the text. */
   function askFrom(
     agents: CustomAgentStore,
@@ -118,8 +138,8 @@ export function createAgentChats(
         "That is not an agent chat",
         false,
       );
-    const record = fn.requireAgents().getChat(name);
-    if (record === null || record.folder !== fn.workspaceRoot()) {
+    const record = resolve.requireAgents().getChat(name);
+    if (record === null || record.folder !== resolve.workspaceRoot()) {
       throw new SessionError("not_found", "That chat is gone", false);
     }
     return record;
@@ -138,17 +158,17 @@ export function createAgentChats(
 
   /** Frees the live session of a chat. Refuses while the chat is running. */
   async function disposeIdleSession(name: string): Promise<void> {
-    const live = sessions.get(name);
-    if (live === undefined) return;
-    if (live.isBusy())
+    const liveSession = sessions.get(name);
+    if (liveSession === undefined) return;
+    if (liveSession.isBusy())
       throw new SessionError(
         "conflict",
         "Wait for the current message to finish",
         false,
       );
     sessions.delete(name);
-    releaseCaller(name);
-    await live.dispose();
+    live.releaseCaller(name);
+    await liveSession.dispose();
   }
 
   /** Deletes the chat file and the record. The folder may be gone, which is fine. */
@@ -168,7 +188,7 @@ export function createAgentChats(
     agents: CustomAgentStore,
     record: AgentChatRecord,
   ): AgentChatSummary {
-    const talk = fn
+    const talk = live
       .history(record.id)
       .messages.filter(
         (message): message is Extract<Message, { role: "user" | "agent" }> =>
@@ -190,14 +210,14 @@ export function createAgentChats(
   }
 
   function startAgent(agentId: string): { name: string; label: string } {
-    const agents = fn.requireAgents();
-    const root = fn.workspaceRoot();
+    const agents = resolve.requireAgents();
+    const root = resolve.workspaceRoot();
     const record = agents.addChat(agentId, root);
     return { name: record.id, label: agents.chatLabel(record) };
   }
 
   async function closeAgentChat(name: string): Promise<void> {
-    const agents = fn.requireAgents();
+    const agents = resolve.requireAgents();
     const record = agentRecord(name);
     await disposeIdleSession(name);
     if (agentExists(agents, record.agentId)) {
@@ -210,14 +230,14 @@ export function createAgentChats(
   }
 
   function reopenAgentChat(name: string): { name: string; label: string } {
-    const agents = fn.requireAgents();
+    const agents = resolve.requireAgents();
     agentRecord(name);
     const record = agents.setChatClosed(name, false);
     return { name: record.id, label: agents.chatLabel(record) };
   }
 
   async function deleteAgentChat(name: string): Promise<void> {
-    const agents = fn.requireAgents();
+    const agents = resolve.requireAgents();
     const record = agentRecord(name);
     if (!record.archived)
       throw new SessionError(
@@ -230,9 +250,9 @@ export function createAgentChats(
   }
 
   function agentChats(agentId: string): AgentChatSummary[] {
-    const agents = fn.requireAgents();
+    const agents = resolve.requireAgents();
     agents.read(agentId); // not_found when the agent was deleted
-    const root = fn.workspaceRoot();
+    const root = resolve.workspaceRoot();
     return agents
       .listChats(root, "all")
       .filter((record) => record.agentId === agentId)
@@ -244,7 +264,7 @@ export function createAgentChats(
   }
 
   function deleteAgent(agentId: string): void {
-    const agents = fn.requireAgents();
+    const agents = resolve.requireAgents();
     const closed = agents.chatsOf(agentId).filter((record) => record.archived);
     agents.remove(agentId); // not_found when it is already gone, before anything else is deleted
     for (const record of closed) discardAgentChat(agents, record);
@@ -253,7 +273,6 @@ export function createAgentChats(
   return {
     agentBinding,
     callChain,
-    releaseCaller,
     askFrom,
     agentRecord,
     agentExists,

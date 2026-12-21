@@ -6,84 +6,71 @@ import {
   MAX_BUSY_REPOS,
   inUseMessage,
   isWorktreeId,
-  type ChatStateName,
-  type Message,
-  type PendingQuestion,
 } from "../../../shared/ipc.js";
 import type { Answers } from "../../../shared/questions.js";
 import { SessionError, errorText } from "../session/session-error.js";
-import type { ChatOpsApi } from "./api.js";
-import type { Ctx } from "./context.js";
 import { EMPTY_CHAT } from "./types.js";
+import type { AgentChatsApi } from "./agent-chats.js";
+import type { BuildersApi } from "./builders.js";
+import type { ManagerState } from "./context.js";
+import type { LiveSessionsApi } from "./live-sessions.js";
+import type { LocksApi } from "./locks.js";
+import type { RepoListApi } from "./repo-list.js";
+import type { ResolveApi } from "./resolve.js";
+import type { SessionsApi } from "./sessions.js";
 
-type ChatOpsCalls =
-  | "agentRecord"
-  | "busyCount"
-  | "claimsOf"
-  | "dropBuilderFiles"
-  | "existing"
-  | "firstLockedMember"
-  | "hasOwnChat"
-  | "lockedBy"
-  | "releaseCaller"
-  | "resolve"
-  | "sessionFor"
-  | "workspaceRoot"
-  | "disposeSession";
+export type ChatOpsApi = {
+  send(
+    name: string,
+    text: string,
+  ): Promise<{
+    runId: string;
+    userMessageId: string;
+    agentMessageId: string;
+    restored: boolean;
+  }>;
+  stop(name: string): Promise<void>;
+  reset(name: string): Promise<void>;
+  forgetReachedRepo(name: string): void;
+  answer(name: string, questionId: string, answers: Answers): void;
+  skip(name: string, questionId: string): void;
+  shutdown(): Promise<void>;
+};
 
-export function createChatOps(ctx: Ctx<ChatOpsCalls>): ChatOpsApi {
-  const { store, files, agentRepos, sessions, reserved, flags, fn } = ctx;
-
-  function history(name: string): {
-    messages: Message[];
-    contextTokens: number | null;
-  } {
-    const session = fn.existing(name);
-    if (session) return session.history();
-    const repo = fn.resolve(name);
-    const chatId = fn.hasOwnChat(name) ? name : undefined;
-    const chat = store.readChat(repo.path, chatId);
-    return { messages: chat.messages, contextTokens: chat.contextTokens };
-  }
-
-  function state(name: string): {
-    state: ChatStateName;
-    runId?: string;
-    instructionsPending: boolean;
-    pendingQuestion?: PendingQuestion;
-  } {
-    const session = fn.existing(name);
-    if (session) return session.state();
-    const repo = fn.resolve(name);
-    const current = store.view();
-    return {
-      state: current.setupComplete ? "ready" : "needsSetup",
-      // No live session yet, so the NO_DIRTY stub is not in play. An agent chat or a builder chat still must not share the marker.
-      instructionsPending: fn.hasOwnChat(name)
-        ? false
-        : files.seenDirty(repo.path) !== 0,
-    };
-  }
+export function createChatOps(
+  state: ManagerState,
+  deps: {
+    resolve: ResolveApi;
+    repoList: RepoListApi;
+    locks: LocksApi;
+    agentChats: AgentChatsApi;
+    builders: BuildersApi;
+    live: LiveSessionsApi;
+    sessions: SessionsApi;
+  },
+): ChatOpsApi {
+  const { store, agentRepos, sessions, reserved, flags } = state;
+  const { resolve, repoList, locks, agentChats, builders, live, sessions: sessionOps } = deps;
 
   async function send(name: string, text: string) {
     if (flags.shuttingDown)
       throw new SessionError("not_ready", "The app is closing", false);
-    if (isAgentChatId(name) && fn.agentRecord(name).archived) {
+    if (isAgentChatId(name) && agentChats.agentRecord(name).archived) {
       throw new SessionError("conflict", "That chat is closed", false);
     }
-    const session = await fn.sessionFor(name);
-    const claims = fn.claimsOf(name);
-    const holder = fn.lockedBy(name, claims);
+    const session = await sessionOps.sessionFor(name);
+    const claims = locks.claimsOf(name);
+    const holder = locks.lockedBy(name, claims);
     if (holder !== null) {
       const member =
         claims.length === 1 && !isWorktreeId(name)
           ? name
-          : (fn.firstLockedMember(name, claims) ?? holder);
+          : (locks.firstLockedMember(name, claims) ?? holder);
       throw new SessionError("conflict", inUseMessage(member, holder), false);
     }
     reserved.set(name, claims);
     try {
-      if (!session.isBusy() && fn.busyCount() >= MAX_BUSY_REPOS) {
+      if (!session.isBusy() && locks.busyCount() >= MAX_BUSY_REPOS) {
         throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
       }
       return await session.send(text);
@@ -97,16 +84,16 @@ export function createChatOps(ctx: Ctx<ChatOpsCalls>): ChatOpsApi {
     if (session === undefined)
       throw new SessionError("not_ready", "Nothing is running", false);
     await session.stop();
-    fn.releaseCaller(name);
+    live.releaseCaller(name);
   }
 
   async function reset(name: string): Promise<void> {
-    const session = fn.existing(name);
+    const session = live.existing(name);
     if (session) {
       await session.reset();
     } else {
-      const repo = fn.resolve(name);
-      const chatId = fn.hasOwnChat(name) ? name : undefined;
+      const repo = resolve.resolve(name);
+      const chatId = repoList.hasOwnChat(name) ? name : undefined;
       try {
         store.writeChat(repo.path, EMPTY_CHAT, chatId);
       } catch (error) {
@@ -115,16 +102,16 @@ export function createChatOps(ctx: Ctx<ChatOpsCalls>): ChatOpsApi {
     }
     forgetReachedRepo(name);
     // The pin is gone. An idle session for another provider than the active one would answer the next message on the wrong one.
-    const kept = fn.existing(name);
+    const kept = live.existing(name);
     if (kept !== null && kept.provider() !== store.view().provider)
-      await fn.disposeSession(name);
+      await live.disposeSession(name);
   }
 
   /** A workspace repo chat that was erased is no longer one run_repo reached. Worktree and agent ids are not in that list. */
   function forgetReachedRepo(name: string): void {
     if (isWorktreeId(name) || isAgentChatId(name) || isBuilderId(name)) return;
     try {
-      agentRepos.remove(fn.workspaceRoot(), name);
+      agentRepos.remove(resolve.workspaceRoot(), name);
     } catch {
       // The conversation is already erased. A leftover mark is cleared on a later reset.
     }
@@ -147,18 +134,16 @@ export function createChatOps(ctx: Ctx<ChatOpsCalls>): ChatOpsApi {
   async function shutdown(): Promise<void> {
     if (flags.shuttingDown) return;
     flags.shuttingDown = true;
-    for (const name of sessions.keys()) fn.releaseCaller(name);
+    for (const name of sessions.keys()) live.releaseCaller(name);
     const closing = [...sessions.values()].map((session) => session.shutdown());
     await Promise.race([
       Promise.all(closing),
       new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 3_000)),
     ]);
-    fn.dropBuilderFiles();
+    builders.dropBuilderFiles();
   }
 
   return {
-    history,
-    state,
     send,
     stop,
     reset,

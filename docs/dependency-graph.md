@@ -2,7 +2,7 @@
 
 A snapshot of who imports whom under `src/`, taken from the source on 2026-12-21. Use it to see whether a change is still a layer, or whether folders have started pointing at each other.
 
-Count: 183 files, 623 imports of another file in `src`. Packages (`react`, `zod`, `electron`, `@cursor/sdk`, `node:*`) are not in that count. A `import type` counts, because that file still has to typecheck when the other changes. There is no file-level cycle.
+Count: 171 files under `src/` (169 `.ts`/`.tsx` files, plus `index.html` and `styles.css`), 628 imports of another file in `src`. Packages (`react`, `zod`, `electron`, `@cursor/sdk`, `node:*`) are not in that count. A `import type` counts, because that file still has to typecheck when the other changes. There is no file-level cycle.
 
 `docs/`, `scripts/`, and the package config are outside this graph. Nothing in the app imports them. The single picture of every folder is [project-graph.md](project-graph.md).
 
@@ -116,7 +116,68 @@ flowchart TB
   cursor -.->|isInside| markdown
 ```
 
-Inside `chat/`, the calls go one way: `manager` calls `session`, `tools` and `prompts`; `session` also calls `prompts`; `session` and `tools` call only the contract in `agent/types.ts`; `agent/cursor` implements the contract, builds the tool map from `tools/`, and is the only folder that imports `@cursor/sdk`; only `index.ts` imports the registry, and only the registry imports an adapter. Inside `manager/`, modules call each other through `ctx.fn`, which the import graph cannot see, so each module's `Ctx<...>` type lists the functions it calls.
+Inside `chat/`, the calls go one way: `manager` calls `session`, `tools` and `prompts`; `session` also calls `prompts`; `session` and `tools` call only the contract in `agent/types.ts`; `agent/cursor` implements the contract, builds the tool map from `tools/`, and is the only folder that imports `@cursor/sdk`; only `index.ts` imports the registry, and only the registry imports an adapter. Inside `manager/`, modules call each other through plain imports and parameters, in the dependency order `resolve → repo-list → builders → live-sessions → locks → settings-ops → agent-chats → group-ops → worktree-ops → cleanup-ops → sessions → chat-ops → delegation` (D-34). The one edge the import graph cannot show is `sessions.ts` calling a `() => ToolCallbacks` getter to reach `delegation.ts` — the chat tool layer's one real two-way call, kept out of the import graph on purpose so `sessions` and `delegation` do not form a type cycle through `chat-ops`. The new `live-sessions.ts` file sits in that order between `builders` and `locks`.
+
+```mermaid
+flowchart TB
+  resolve["resolve (+ builderRecord, D-34)"]
+  repoList[repo-list]
+  builders[builders]
+  live["live-sessions (new): existing, history, state, disposeSession, disposeAll, releaseCaller"]
+  locks[locks]
+  settings[settings-ops]
+  agentChats[agent-chats]
+  groups[group-ops]
+  worktreeOps[worktree-ops]
+  cleanup[cleanup-ops]
+  sessions[sessions]
+  chatOps[chat-ops]
+  delegation[delegation]
+
+  repoList --> resolve
+  builders --> resolve
+  live --> resolve
+  live --> repoList
+  live --> builders
+  locks --> resolve
+  locks --> repoList
+  settings --> locks
+  settings --> live
+  agentChats --> resolve
+  agentChats --> live
+  groups --> resolve
+  groups --> locks
+  groups --> live
+  worktreeOps --> resolve
+  worktreeOps --> live
+  worktreeOps --> groups
+  cleanup --> resolve
+  cleanup --> repoList
+  cleanup --> worktreeOps
+  sessions --> resolve
+  sessions --> repoList
+  sessions --> agentChats
+  sessions --> builders
+  sessions --> live
+  chatOps --> resolve
+  chatOps --> repoList
+  chatOps --> locks
+  chatOps --> agentChats
+  chatOps --> builders
+  chatOps --> live
+  chatOps --> sessions
+  delegation --> resolve
+  delegation --> repoList
+  delegation --> locks
+  delegation --> agentChats
+  delegation --> chatOps
+  delegation --> worktreeOps
+  delegation --> groups
+  delegation --> live
+  sessions -.->|"late: ToolCallbacks"| delegation
+```
+
+Every solid arrow above is a real import of a type (40 edges across the 13 modules). The dotted arrow is the one late-bound edge. How those imports are wired as `deps` is [dependency-injection.md](dependency-injection.md) Level 4.
 
 ```mermaid
 flowchart TB
@@ -252,8 +313,8 @@ Imports of other files in `src`. The roots are supposed to be wide. The ones to 
 | `renderer/app/AppScreen.tsx` | 25 | Renderer composition root |
 | `main/ipc.ts` | 18 | Command adapter |
 | `renderer/chat/Chat.tsx` | 16 | The thread screen |
+| `main/chat/manager/session-manager.ts` | 16 | Builds the manager modules |
 | `main/index.ts` | 15 | Main composition root |
-| `main/chat/manager/session-manager.ts` | 15 | Builds the manager modules |
 | `main/chat/manager/types.ts` | 14 | Manager types |
 | `renderer/chat/BlockView.tsx` | 11 | One block of a thread |
 | `renderer/instructions/BuilderPane.tsx` | 11 | The builder screen |

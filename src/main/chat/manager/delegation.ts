@@ -1,3 +1,4 @@
+// The six manager-side tool calls a chat can make: run_repo, ask_agent, run_group, and their matching removes.
 import {
   BranchNameSchema,
   BUSY_CAP_MESSAGE,
@@ -8,30 +9,54 @@ import { SessionError } from "../session/session-error.js";
 import { delegatedText, settledReply } from "./text.js";
 import { MAX_CALL_DEPTH } from "./types.js";
 import type { RepoSession } from "../session/session-types.js";
-import type { ChatOpsApi, DelegationApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { AgentChatsApi } from "./agent-chats.js";
+import type { ChatOpsApi } from "./chat-ops.js";
+import type { ManagerState } from "./context.js";
+import type { GroupOpsApi } from "./group-ops.js";
+import type { LiveSessionsApi } from "./live-sessions.js";
+import type { LocksApi } from "./locks.js";
+import type { RepoListApi } from "./repo-list.js";
+import type { ResolveApi } from "./resolve.js";
+import type { WorktreeOpsApi } from "./worktree-ops.js";
 
-type DelegationCalls =
-  | "addInPlaceGroup"
-  | "addWorktree"
-  | "addWorktreeGroup"
-  | "asSession"
-  | "askFrom"
-  | "busyCount"
-  | "callChain"
-  | "discardAgentChat"
-  | "labelOf"
-  | "refuseIfMembersLocked"
-  | "releaseCaller"
-  | "removeWorktree"
-  | "requireAgents"
-  | "reset"
-  | "send"
-  | "workspaceRepo"
-  | "workspaceRoot";
+export type DelegationApi = {
+  runRepoChat(
+    repo: string,
+    prompt: string,
+    callerName?: string,
+    branch?: string,
+  ): Promise<string>;
+  runAgentChat(
+    callerName: string,
+    agentName: string,
+    prompt: string,
+  ): Promise<string>;
+  runGroupChat(
+    callerName: string,
+    repos: string[],
+    branch: string | null,
+    prompt: string,
+  ): Promise<string>;
+  removeGroupChat(group: string): Promise<string>;
+  removeWorktreeChat(worktree: string): Promise<string>;
+  clearRepoChat(repo: string): Promise<string>;
+};
 
-export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
-  const { options, worktrees, agentRepos, sessions, calledBy, fn } = ctx;
+export function createDelegation(
+  state: ManagerState,
+  deps: {
+    resolve: ResolveApi;
+    repoList: RepoListApi;
+    locks: LocksApi;
+    agentChats: AgentChatsApi;
+    chatOps: ChatOpsApi;
+    worktreeOps: WorktreeOpsApi;
+    groups: GroupOpsApi;
+    live: LiveSessionsApi;
+  },
+): DelegationApi {
+  const { options, worktrees, agentRepos, sessions, calledBy } = state;
+  const { resolve, repoList, locks, agentChats, chatOps, worktreeOps, groups, live } = deps;
 
   function watchWaitingAnswer(session: RepoSession, callerName: string, label: string): ReturnType<typeof setInterval> {
     return setInterval(() => {
@@ -59,14 +84,14 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
     const text = delegatedText(prompt, "repo");
     // listRepos names only. A worktree id or an agc_ id is not in that list, so this throws not_found
     // before send, which would otherwise accept a worktree.
-    const record = fn.workspaceRepo(repo);
+    const record = resolve.workspaceRepo(repo);
     if (branch !== undefined) {
       const parsed = BranchNameSchema.safeParse(branch);
       if (!parsed.success)
         throw new SessionError("invalid_input", "Bad branch", false);
-      if (fn.busyCount() >= MAX_BUSY_REPOS)
+      if (locks.busyCount() >= MAX_BUSY_REPOS)
         throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
-      const made = await fn.addWorktree(repo, parsed.data, true, {
+      const made = await worktreeOps.addWorktree(repo, parsed.data, true, {
         base: "default",
         reuse: true,
         fromAgent: true,
@@ -78,12 +103,12 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
         calledBy.set(made.name, callerName);
       }
       try {
-        const started = await fn.send(made.name, text);
+        const started = await chatOps.send(made.name, text);
         const session = sessions.get(made.name);
         if (session === undefined)
           throw new SessionError("not_ready", "That chat is gone", false);
         const settled = session.whenSettled(started.runId);
-        const watch = callerName === undefined ? undefined : watchWaitingAnswer(session, callerName, fn.labelOf(made.name));
+        const watch = callerName === undefined ? undefined : watchWaitingAnswer(session, callerName, repoList.labelOf(made.name));
         let reply: string;
         try {
           reply = settledReply(await settled, "repo");
@@ -92,7 +117,7 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
         }
         return `Worktree chat ${made.name} (${made.label}).\n\n${reply}`;
       } catch (error) {
-        const failure = fn.asSession(error);
+        const failure = resolve.asSession(error);
         throw new SessionError(
           failure.code,
           `Worktree chat ${made.name} was made and stays open: ${failure.message}`,
@@ -112,10 +137,10 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
       calledBy.set(record.name, callerName);
     }
     try {
-      const started = await fn.send(record.name, text);
+      const started = await chatOps.send(record.name, text);
       if (callerName !== undefined) {
         try {
-          agentRepos.add(fn.workspaceRoot(), record.name);
+          agentRepos.add(resolve.workspaceRoot(), record.name);
         } catch {
           // The send was accepted. The reply still goes back. A later clear_repo_chat refuses until the mark is saved.
         }
@@ -124,7 +149,7 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
       if (session === undefined)
         throw new SessionError("not_ready", "That chat is gone", false);
       const settled = session.whenSettled(started.runId);
-      const watch = callerName === undefined ? undefined : watchWaitingAnswer(session, callerName, fn.labelOf(record.name));
+      const watch = callerName === undefined ? undefined : watchWaitingAnswer(session, callerName, repoList.labelOf(record.name));
       try {
         return settledReply(await settled, "repo");
       } finally {
@@ -142,8 +167,8 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
     prompt: string,
   ): Promise<string> {
     const text = delegatedText(prompt, "agent");
-    const agents = fn.requireAgents();
-    const root = fn.workspaceRoot();
+    const agents = resolve.requireAgents();
+    const root = resolve.workspaceRoot();
     const all = agents.list();
     const wanted = agentName.trim().toLowerCase();
     const target = all.find((agent) => agent.name.toLowerCase() === wanted);
@@ -156,7 +181,7 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
       );
     }
     // Walk up the chats that are waiting on each other. The caller is the first one.
-    const chain = fn.callChain(agents, callerName);
+    const chain = agentChats.callChain(agents, callerName);
     if (chain.agentIds.includes(target.id)) {
       throw new SessionError(
         "conflict",
@@ -173,20 +198,20 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
     try {
       let started: Awaited<ReturnType<ChatOpsApi["send"]>>;
       try {
-        started = await fn.send(
+        started = await chatOps.send(
           record.id,
-          fn.askFrom(agents, callerName, text),
+          agentChats.askFrom(agents, callerName, text),
         );
       } catch (error) {
         // Refused or failed before the run was accepted (the cap, a missing key, a failed send).
         // send may already have written the user message and left an idle session. Drop both.
-        const live = sessions.get(record.id);
-        if (live !== undefined) {
+        const liveSession = sessions.get(record.id);
+        if (liveSession !== undefined) {
           sessions.delete(record.id);
-          fn.releaseCaller(record.id);
-          await live.dispose().catch(() => undefined);
+          live.releaseCaller(record.id);
+          await liveSession.dispose().catch(() => undefined);
         }
-        fn.discardAgentChat(agents, record);
+        agentChats.discardAgentChat(agents, record);
         // The record was visible to repos() from addChat until now. Reload so that row does not stay.
         options.emit({ type: "chat.opened", repo: record.id });
         throw error;
@@ -211,16 +236,16 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
   ): Promise<string> {
     const text = delegatedText(prompt, "group");
     // send checks the cap too, but only after the copies exist. Refuse first, so a refusal leaves nothing on disk.
-    if (fn.busyCount() >= MAX_BUSY_REPOS)
+    if (locks.busyCount() >= MAX_BUSY_REPOS)
       throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
     if (branch === null) {
       try {
-        fn.refuseIfMembersLocked(
+        locks.refuseIfMembersLocked(
           repos,
-          repos.map((name) => fn.workspaceRepo(name).path),
+          repos.map((name) => resolve.workspaceRepo(name).path),
         );
       } catch (error) {
-        const failure = fn.asSession(error);
+        const failure = resolve.asSession(error);
         throw new SessionError(
           failure.code,
           `${failure.message} Wait, or pass branch to run in a new worktree group.`,
@@ -231,20 +256,20 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
     // Without branch: in-place on the current checkouts. With branch: the worktree group path.
     const made =
       branch === null
-        ? await fn.addInPlaceGroup(repos, true)
-        : await fn.addWorktreeGroup(repos, branch, true);
+        ? await groups.addInPlaceGroup(repos, true)
+        : await groups.addWorktreeGroup(repos, branch, true);
     // The record is saved and the row is in flow:repos.list. Tell the window to reload the list.
     options.emit({ type: "chat.opened", repo: made.name });
     // So the ask_agent chain and loop checks see the group chat while this call waits.
     calledBy.set(made.name, callerName);
     try {
       // If this is refused (the cap filled in between), the group stays as a normal row. Nothing is deleted.
-      const started = await fn.send(made.name, text);
+      const started = await chatOps.send(made.name, text);
       const session = sessions.get(made.name);
       if (session === undefined)
         throw new SessionError("not_ready", "That chat is gone", false);
       const settled = session.whenSettled(started.runId);
-      const watch = watchWaitingAnswer(session, callerName, fn.labelOf(made.name));
+      const watch = watchWaitingAnswer(session, callerName, repoList.labelOf(made.name));
       let reply: string;
       try {
         reply = settledReply(await settled, "repo");
@@ -259,7 +284,7 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
       return `${first}\n\n${reply}`;
     } catch (error) {
       // The group exists. Say so first, because the tool clips the message at 400 characters.
-      const failure = fn.asSession(error);
+      const failure = resolve.asSession(error);
       throw new SessionError(
         failure.code,
         `Group chat ${made.name} was made and stays open: ${failure.message}`,
@@ -286,7 +311,7 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
       );
     }
     // The same remove as the Remove button: refuses while busy, refuses when any copy is dirty, keeps the branches.
-    await fn.removeWorktree(id);
+    await worktreeOps.removeWorktree(id);
     options.emit({ type: "chat.removed", repo: id });
     if (record.inPlace === true)
       return `Multi-repo chat ${id} removed. The repos are unchanged.`;
@@ -316,15 +341,15 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
         false,
       );
     }
-    await fn.removeWorktree(id);
+    await worktreeOps.removeWorktree(id);
     options.emit({ type: "chat.removed", repo: id });
     return `Worktree chat ${id} removed. The branch "${record.branch}" and its commits stay.`;
   }
 
   async function clearRepoChat(repo: string): Promise<string> {
     // listRepos names only. A worktree id or an agc_ id is not in that list, so it fails with not_found.
-    const record = fn.workspaceRepo(repo.trim());
-    const root = fn.workspaceRoot();
+    const record = resolve.workspaceRepo(repo.trim());
+    const root = resolve.workspaceRoot();
     if (!agentRepos.has(root, record.name)) {
       throw new SessionError(
         "not_found",
@@ -334,7 +359,7 @@ export function createDelegation(ctx: Ctx<DelegationCalls>): DelegationApi {
     }
     // The same erase as Remove on a repo row. A running chat refuses with conflict.
     // reset also drops the agent-repos.json mark, so a later window Remove does the same.
-    await fn.reset(record.name);
+    await chatOps.reset(record.name);
     options.emit({ type: "chat.removed", repo: record.name });
     return `The ${record.name} chat was cleared. Its files and branches are unchanged.`;
   }

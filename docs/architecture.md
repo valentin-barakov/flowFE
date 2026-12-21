@@ -97,7 +97,7 @@ flowchart TB
 | `chat/agent/tool-summary.ts` | The one-line detail for a tool call, from the call's arguments. It reads tool names as the window knows them, so every adapter maps its SDK's names first and then uses it | Import an SDK or read the result of a call |
 | `chat/tools/*` | One file per custom tool and `custom-tools.ts`, which builds the map. The catalog is [custom-tools.md](custom-tools.md) | Import an SDK |
 | `chat/session/*` | One repo's state machine, run, pending question, context meter, and chat file helpers | Call Electron APIs or an adapter |
-| `chat/manager/*` | The repo map, a session per repo, the global busy checks, worktree and group operations, delegation, shutdown. It is built from a `ManagerContext` in `manager/context.ts`. Each module's parameter type (`Ctx<...>`) lists the functions of other modules it calls | Import an adapter or the registry. `index.ts` passes `createAgents` |
+| `chat/manager/*` | The repo map, a session per repo, the global busy checks, worktree and group operations, delegation, shutdown. It is built from a `ManagerState` in `manager/context.ts`, plus each module's own `deps` parameter naming the other modules it calls, wired in dependency order by `session-manager.ts` (D-34). The one late-bound edge is `sessions.ts`'s `ToolCallbacks` getter reaching `delegation.ts` | Import an adapter or the registry. `index.ts` passes `createAgents` |
 | `chat/prompts/*` | The text of each send, with a table of lines for each provider (Cursor only for now). The agent chat and builder chat lines | Call an SDK, IPC, or the filesystem |
 | `builder-prompt.ts` | Text put in front of each message of a builder chat: the skill or rule file format, the writing rules, the ask-then-propose flow | Call the SDK, IPC, or the filesystem |
 
@@ -188,7 +188,7 @@ src/
                             tools/      custom-tools.ts, types.ts, errors.ts, one file per tool
                             session/    chat-session.ts, session-core.ts, question-broker.ts, context-meter.ts,
                                         run-events.ts, chat-file.ts, session-error.ts, session-types.ts
-                            manager/    session-manager.ts, context.ts, types.ts, api.ts, and one module per area
+                            manager/    session-manager.ts, context.ts, types.ts, and one module per area
                             prompts/    prompt.ts, agent-prompt.ts
               git/          worktrees.ts
               store/        settings-store.ts, worktree-store.ts, agent-repo-store.ts, agent-store.ts, implement-store.ts, atomic-write.ts
