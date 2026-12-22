@@ -13,6 +13,7 @@ import { createLocks } from "./locks.js";
 import { createRepoList } from "./repo-list.js";
 import { createResolve } from "./resolve.js";
 import { createSessions } from "./sessions.js";
+import { createSkillMenu } from "./skill-menu.js";
 import { createSettingsOps } from "./settings-ops.js";
 import { createWorktreeOps } from "./worktree-ops.js";
 import type { ManagerOptions, SessionManager } from "./types.js";
@@ -25,6 +26,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   // sessions needs delegation's tool calls, but delegation needs chatOps and worktreeOps, both built
   // after sessions. sessions takes a getter instead of the object, read only when a chat's tool runs.
   const resolve = createResolve(state);
+  const skills = createSkillMenu(state, { resolve });
   const repoList = createRepoList(state, { resolve });
   const builders = createBuilders(state, { resolve });
   const live = createLiveSessions(state, { resolve, repoList, builders });
@@ -38,7 +40,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   let delegation: DelegationApi | null = null;
   const sessions = createSessions(
     state,
-    { resolve, repoList, agentChats, builders, live },
+    { resolve, repoList, agentChats, builders, live, skills },
     () => {
       if (delegation === null)
         throw new Error("The manager is still being built");
@@ -72,6 +74,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     clearKey: settings.clearKey,
     listModels: settings.listModels,
     repos: repoList.repos,
+    skillMenu: skills.menu,
     send: chatOps.send,
     stop: chatOps.stop,
     reset: chatOps.reset,

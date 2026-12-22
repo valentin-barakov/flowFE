@@ -15,6 +15,11 @@ import { buildPrompt } from "../src/main/chat/prompts/prompt.ts";
 import { createSessionManager } from "../src/main/chat/manager/session-manager.ts";
 import { openCursorFile } from "../src/main/cursor/cursor-open.ts";
 import { locateWorkspaceMarkdown } from "../src/main/markdown/read-repo-markdown.ts";
+import {
+  agentSkills,
+  mergeSkills,
+  referredSkills,
+} from "../src/main/instructions/skill-merge.ts";
 import { AgentStoreError, createCustomAgentStore } from "../src/main/store/agent-store.ts";
 import { createSettingsStore, type SecretBox } from "../src/main/store/settings-store.ts";
 import { createWorktreeStore } from "../src/main/store/worktree-store.ts";
@@ -445,6 +450,26 @@ test("Start adds a row named after the agent, and a second start is numbered", (
     );
     assert.equal(manager.repoPath(first.name), box.root);
   } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test("an agent chat's / menu lists only that agent's skills, and /ship names the file", async () => {
+  const box = sandbox();
+  const prompts: string[] = [];
+  const { manager, customAgents } = managerFor(box, prompts);
+  try {
+    writeSkill(box.userSkills, "notes", "User notes");
+    writeSkill(path.join(box.root, ".cursor", "skills"), "other", "Workspace skill");
+    const agent = customAgents.save({ name: "Triage", prompt: "Find the cause.", picks: [] });
+    customAgents.writeSkill(agent.id, { name: "ship", description: "Ship it", body: "Go." });
+    const { name } = manager.startAgent(agent.id);
+    assert.deepEqual(manager.skillMenu([name]), [{ name: "ship", description: "Ship it", from: "agent" }]);
+    await manager.send(name, "/ship");
+    const file = path.join(box.data, "agent-skills", agent.id, "ship", "SKILL.md");
+    assert.ok((prompts[0] ?? "").includes(`- /ship: ${file}`));
+  } finally {
+    await manager.shutdown();
     rmSync(box.root, { recursive: true, force: true });
   }
 });
@@ -1760,3 +1785,59 @@ test("agent rows are pinned in the sidebar and are not repos", () => {
   assert.equal(opened.githubProjectsOpen, false);
   assert.equal(screenOf(reducer(opened, { type: "close-custom-agents" })), "chat");
 });
+
+test("an earlier skill layer wins a name, and one layer keeps every file of a name", () => {
+  const skill = (name: string, from: string) => ({
+    name,
+    description: from,
+    from,
+    files: [`/${from}/${name}`],
+  });
+  const merged = mergeSkills([
+    [skill("ship", "api"), skill("ship", "web")],
+    [skill("ship", "workspace"), skill("notes", "yours")],
+  ]);
+  assert.deepEqual(
+    merged.map((item) => [item.name, item.from, item.files]),
+    [
+      ["notes", "yours", ["/yours/notes"]],
+      ["ship", "api, web", ["/api/ship", "/web/ship"]],
+    ],
+  );
+  assert.deepEqual(
+    referredSkills(merged, "/ship and /nothing").map((item) => item.name),
+    ["ship"],
+  );
+});
+
+test("an agent's own skill wins over a picked skill of the same name", () => {
+  const skills = agentSkills([
+    { source: "user", name: "ship", description: "user", file: "/u" },
+    { source: "agent", name: "ship", description: "own", file: "/a" },
+  ]);
+  assert.deepEqual(skills, [
+    { name: "ship", description: "own", from: "agent", files: ["/a"] },
+  ]);
+});
+
+test("the user's own skills are listed with their files", () => {
+  const box = sandbox();
+  try {
+    writeSkill(box.userSkills, "my-skill", "From the user");
+    const store = createCustomAgentStore({
+      userDataDir: box.data,
+      userSkillsDir: box.userSkills,
+    });
+    assert.deepEqual(store.userSkills(), [
+      {
+        source: "user",
+        name: "my-skill",
+        description: "From the user",
+        file: path.join(box.userSkills, "my-skill", "SKILL.md"),
+      },
+    ]);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+

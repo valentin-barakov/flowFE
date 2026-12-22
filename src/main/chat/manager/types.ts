@@ -1,6 +1,6 @@
 // The session manager's public type, its options, and the records and constants its modules share. No state.
 import type { AgentChatSummary } from "../../../shared/custom-agents.js";
-import type { InstructionKind } from "../../../shared/instruction-draft.js";
+import type { InstructionKind, InstructionTarget } from "../../../shared/instruction-draft.js";
 import type {
   ChatStateName,
   FlowEvent,
@@ -11,6 +11,7 @@ import type {
 } from "../../../shared/ipc.js";
 import type { ProviderId } from "../../../shared/providers.js";
 import type { Answers, AskUser } from "../../../shared/questions.js";
+import type { SkillMenuItem } from "../../../shared/skill-command.js";
 import type { InstructionIndex } from "../../instructions/instruction-index.js";
 import type { RulesSkills } from "../../instructions/rules-skills-service.js";
 import type { AgentRepoStore } from "../../store/agent-repo-store.js";
@@ -46,6 +47,8 @@ export type SessionManager = {
   clearKey(provider?: ProviderId): Promise<void>;
   listModels(provider?: ProviderId): Promise<{ id: string; label: string }[]>;
   repos(): RepoListItem[];
+  /** The skills the composer offers after `/`. No chats means the workspace's and the user's. */
+  skillMenu(chats: readonly string[]): SkillMenuItem[];
   send(
     repo: string,
     text: string,
@@ -114,8 +117,11 @@ export type SessionManager = {
   removeWorktreeChat(worktree: string): Promise<string>;
   /** Erases the conversation of a repo chat that run_repo reached from an agent chat. Refused while it runs. */
   clearRepoChat(repo: string): Promise<string>;
-  /** Opens a builder chat for one repo. It has no row and is gone when it is discarded or the app closes. */
-  startBuilder(repo: string, kind: InstructionKind): { name: string };
+  /**
+   * Opens a builder chat for one repo. It has no row and is gone when it is discarded or the app closes.
+   * With `edit` it changes that saved file, and `not_found` means the file is not there.
+   */
+  startBuilder(repo: string, kind: InstructionKind, edit?: InstructionTarget): { name: string };
   /** Stops a builder chat and deletes its file. Closing one that is already gone is fine. */
   discardBuilder(name: string): Promise<void>;
   /** Sets the model one builder chat uses from its next message. `conflict` while it is busy, `not_found` when it is closed. */
@@ -153,6 +159,8 @@ export type BuilderRecord = {
   repoPath: string;
   root: string;
   kind: InstructionKind;
+  /** The saved file this builder changes, or null when it writes a new one. */
+  edit: InstructionTarget | null;
   /** null means the app model. */ model: string | null;
 };
 
@@ -178,4 +186,6 @@ export type ManagerOptions = {
   customAgents?: CustomAgentStore;
   /** Builds the workspace's instruction index for repo prompts. */
   index?: (root: string) => InstructionIndex;
+  /** The folder picked for saved PR reviews, or null. Read on every send. */
+  reviewsDir?: () => string | null;
 };

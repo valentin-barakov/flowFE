@@ -77,8 +77,8 @@ export type RepoSessionOptions = {
   files: Pick<RulesSkills, "seenDirty" | "clearDirty">;
   emit: (event: FlowEvent) => void;
   agent?: AgentBinding;
-  /** Extra prompt lines for a repo chat: the workspace folder's skills and rules. Called on every send. */
-  shared?: () => readonly string[];
+  /** Extra prompt lines for a repo chat: the workspace folder's skills and rules, and the skills `text` names. Called on every send. */
+  shared?: (text: string) => readonly string[];
 };
 
 /** `FlowEvent` already requires `repo`. Call sites build the rest; the session wrapper sets it. */

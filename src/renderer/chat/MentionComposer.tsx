@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { filterRepoNames, mentionQuery } from "../../shared/mention.js";
+import { filterSkills, skillQuery } from "../../shared/skill-command.js";
+import { useSkillMenu } from "./use-skill-menu.js";
 
 type MentionComposerProps = {
   id: string;
   value: string;
+  /** Repos `@` offers. Empty turns `@` off. */
   repos: readonly string[];
+  /** Chats whose skills `/` offers. Empty means the workspace's and the user's. */
+  skillChats: readonly string[];
   disabled: boolean;
   placeholder: string;
   autoFocus?: boolean;
@@ -12,10 +17,13 @@ type MentionComposerProps = {
   onSend: () => void;
 };
 
+type Option = { label: string; detail: string };
+
 export function MentionComposer({
   id,
   value,
   repos,
+  skillChats,
   disabled,
   placeholder,
   autoFocus = false,
@@ -27,9 +35,20 @@ export function MentionComposer({
   const [selected, setSelected] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
   const caretAfter = useRef<number | null>(null);
-  const query = open ? mentionQuery(value, caret) : null;
-  const matches = query === null ? [] : filterRepoNames(repos, query.query);
-  const shown = open && query !== null && matches.length > 0;
+  const mention = open ? mentionQuery(value, caret) : null;
+  const slash = open && mention === null ? skillQuery(value, caret) : null;
+  const skills = useSkillMenu(skillChats, slash !== null);
+  const query = mention ?? slash;
+  const matches: Option[] =
+    mention !== null
+      ? filterRepoNames(repos, mention.query).map((name) => ({ label: `@${name}`, detail: "" }))
+      : slash !== null
+        ? filterSkills(skills, slash.query).map((skill) => ({
+            label: `/${skill.name}`,
+            detail: `${skill.from} · ${skill.description}`,
+          }))
+        : [];
+  const shown = query !== null && matches.length > 0;
   const active = Math.min(selected, Math.max(matches.length - 1, 0));
   const listId = `${id}-mentions`;
   const activeId = shown ? `${id}-option-${active}` : undefined;
@@ -43,6 +62,10 @@ export function MentionComposer({
   }, [value]);
 
   useEffect(() => {
+    if (activeId !== undefined) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
+
+  useEffect(() => {
     if (!autoFocus) return;
     const node = area.current;
     if (node === null) return;
@@ -53,9 +76,9 @@ export function MentionComposer({
     setOpen(true);
   }, [autoFocus]);
 
-  function choose(name: string): void {
+  function choose(label: string): void {
     if (query === null) return;
-    const inserted = `@${name} `;
+    const inserted = `${label} `;
     const next = `${value.slice(0, query.start)}${inserted}${value.slice(caret)}`;
     caretAfter.current = query.start + inserted.length;
     onChange(next);
@@ -67,19 +90,23 @@ export function MentionComposer({
     <div className="mention">
       {shown ? (
         <ul className="mention-list" id={listId} role="listbox">
-          {matches.map((name, index) => (
+          {matches.map((option, index) => (
             <li
-              key={name}
+              key={option.label}
               id={`${id}-option-${index}`}
               role="option"
               className={index === active ? "mention-hit active" : "mention-hit"}
               aria-selected={index === active}
+              title={option.detail === "" ? undefined : option.detail}
               onMouseDown={(event) => {
                 event.preventDefault();
-                choose(name);
+                choose(option.label);
               }}
             >
-              @{name}
+              <span className="mention-name">{option.label}</span>
+              {option.detail === "" ? null : (
+                <span className="mention-detail">{option.detail}</span>
+              )}
             </li>
           ))}
         </ul>
@@ -122,10 +149,10 @@ export function MentionComposer({
             return;
           }
           if (shown && (event.key === "Tab" || event.key === "Enter")) {
-            const name = matches[active];
-            if (name === undefined) return;
+            const option = matches[active];
+            if (option === undefined) return;
             event.preventDefault();
-            choose(name);
+            choose(option.label);
             return;
           }
           if (event.key === "Escape") {

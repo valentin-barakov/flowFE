@@ -78,6 +78,8 @@ export type CustomAgentStore = {
   }): CustomAgent;
   remove(id: string): void;
   skillChoices(projectRoot: string): SkillChoice[];
+  /** The skills in the user's own folder, with their files. */
+  userSkills(): PromptSkill[];
   listSkills(agentId: string): PrivateSkillSummary[];
   readSkill(agentId: string, name: string): PrivateSkill;
   writeSkill(agentId: string, skill: PrivateSkill): PrivateSkill;
@@ -323,6 +325,14 @@ export function createCustomAgentStore(options: {
         ...from("project", path.join(projectRoot, ".cursor", "skills")),
         ...from("user", userSkillsDir),
       ];
+    },
+
+    userSkills() {
+      return namesIn(userSkillsDir).flatMap((name) => {
+        const file = path.join(userSkillsDir, name, "SKILL.md");
+        const description = describe(name, file);
+        return description === null ? [] : [{ source: "user" as const, name, description, file }];
+      });
     },
 
     listSkills(agentId) {

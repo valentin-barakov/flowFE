@@ -215,7 +215,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       const seedMessages = fresh || ensured.restored ? seed : null;
       const prompt = options.agent
         ? options.agent.prompt(text, seedMessages)
-        : buildPrompt(text, seedMessages, options.shared?.() ?? [], provider);
+        : buildPrompt(text, seedMessages, options.shared?.(text) ?? [], provider);
       await agents.beginSend({
         apiKey: key,
         modelId,

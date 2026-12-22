@@ -3,6 +3,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { filterRepoNames, mentionQuery, parseMention } from "../src/shared/mention.ts";
+import {
+  filterSkills,
+  findSkillRefs,
+  skillQuery,
+} from "../src/shared/skill-command.ts";
 
 const repos = ["api", "web"];
 
@@ -79,4 +84,37 @@ test("an indented multi-line body keeps its indentation", () => {
 
 test("the open query works after a finished mention", () => {
   assert.deepEqual(mentionQuery("@api @we", 8), { start: 5, query: "we" });
+});
+
+test("a skill reference starts a word, and a path or a URL is not one", () => {
+  assert.deepEqual(findSkillRefs("/pr-review 69"), ["pr-review"]);
+  assert.deepEqual(
+    findSkillRefs("run /ship, then /pr-review. Then /ship again"),
+    ["ship", "pr-review"],
+  );
+  assert.deepEqual(findSkillRefs("see src/main and /usr/bin and /a.md"), []);
+  assert.deepEqual(
+    findSkillRefs("review pr https://github.com/o/r/pull/1"),
+    [],
+  );
+});
+
+test("the open skill query follows the caret", () => {
+  assert.deepEqual(skillQuery("/", 1), { start: 0, query: "" });
+  assert.deepEqual(skillQuery("@api /pr", 8), { start: 5, query: "pr" });
+  assert.equal(skillQuery("src/ma", 6), null);
+  assert.equal(skillQuery("/ship ", 6), null);
+});
+
+test("skills that start with the query come first", () => {
+  const skills = [
+    { name: "create-pr" },
+    { name: "pr-review" },
+    { name: "ship" },
+  ];
+  assert.deepEqual(
+    filterSkills(skills, "pr").map((skill) => skill.name),
+    ["pr-review", "create-pr"],
+  );
+  assert.equal(filterSkills(skills, "").length, 3);
 });

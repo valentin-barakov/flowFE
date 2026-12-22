@@ -33,6 +33,7 @@ import {
 } from "./instruction-draft.js";
 import { ImplementConfigSchema, ImplementStateSchema, TicketContextSchema } from "./implement.js";
 import { ProviderIdSchema } from "./providers.js";
+import { SkillMenuItemSchema } from "./skill-command.js";
 
 export const ErrorCodeSchema = z.enum([
   "not_allowed",
@@ -351,6 +352,8 @@ export const GithubStatusSchema = z.object({
     login: z.string().nullable(),
     selected: z.array(GithubProjectRefSchema),
   }),
+  /** The folder picked for saved PR reviews. Null means `pr-reviews` next to each repo. */
+  reviewsDir: z.string().nullable(),
 });
 export type GithubStatus = z.infer<typeof GithubStatusSchema>;
 
@@ -380,7 +383,7 @@ export const GithubPrSchema = z.object({
   /** True when the signed-in user's latest review on this pull request is an approval. */
   approvedByYou: z.boolean(),
   ci: z.enum(["passing", "failing", "pending"]).nullable(),
-  /** True when the local checkout has pr-reviews/<number>.md. */
+  /** True when `<reviews folder>/<repo>/gh/<number>.md` is saved. */
   hasReview: z.boolean(),
   /** The `## Verdict` word in that file. Null when the file is missing or has no Yes or No. */
   verdict: z.enum(["yes", "no"]).nullable(),
@@ -568,7 +571,12 @@ export const COMMANDS = {
     output: RuleSchema,
   },
   "flow:rules.write": {
-    input: RuleSchema.extend({ repo: RepoNameSchema, scope: ScopeField }).strict(),
+    input: RuleSchema.extend({
+      repo: RepoNameSchema,
+      scope: ScopeField,
+      /** Edit with AI: keep extra front-matter lines already on the saved file. */
+      preserveFrontMatter: z.boolean().optional(),
+    }).strict(),
     output: RuleSchema,
   },
   "flow:rules.delete": {
@@ -581,15 +589,30 @@ export const COMMANDS = {
     output: SkillSchema,
   },
   "flow:skills.write": {
-    input: SkillSchema.extend({ repo: RepoNameSchema, scope: ScopeField }).strict(),
+    input: SkillSchema.extend({
+      repo: RepoNameSchema,
+      scope: ScopeField,
+      /** Edit with AI: keep extra front-matter lines already on the saved file. */
+      preserveFrontMatter: z.boolean().optional(),
+    }).strict(),
     output: SkillSchema,
   },
   "flow:skills.delete": {
     input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
     output: None,
   },
+  "flow:skills.menu": {
+    input: z.object({ chats: z.array(RepoNameSchema).max(GROUP_MAX_REPOS) }).strict(),
+    output: z.object({ skills: z.array(SkillMenuItemSchema) }),
+  },
   "flow:builder.start": {
-    input: z.object({ repo: RepoNameSchema, kind: InstructionKindSchema }).strict(),
+    input: z
+      .object({
+        repo: RepoNameSchema,
+        kind: InstructionKindSchema,
+        edit: z.object({ name: NameSchema, scope: InstructionScopeSchema }).strict().optional(),
+      })
+      .strict(),
     output: z.object({ name: BuilderNameSchema }),
   },
   "flow:builder.discard": { input: z.object({ name: BuilderNameSchema }).strict(), output: None },
@@ -803,6 +826,8 @@ export const COMMANDS = {
     input: z.object({ kind: GithubTokenKindSchema }).strict(),
     output: None,
   },
+  "flow:github.pickReviewsDir": { input: None, output: GithubStatusSchema },
+  "flow:github.resetReviewsDir": { input: None, output: GithubStatusSchema },
   "flow:cursor.open": {
     input: z.object({ repo: RepoNameSchema, target: z.enum(["agent", "editor"]) }).strict(),
     output: None,

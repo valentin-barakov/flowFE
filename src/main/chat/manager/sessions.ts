@@ -8,7 +8,11 @@ import {
   QuestionRejected,
   type AskUser,
 } from "../../../shared/questions.js";
-import { groupLines } from "../prompts/prompt.js";
+import {
+  groupLines,
+  reviewsDirLines,
+  skillRefLines,
+} from "../prompts/prompt.js";
 import { createRepoSession } from "../session/chat-session.js";
 import type { RepoSession } from "../session/session-types.js";
 import type { Delegates } from "../tools/types.js";
@@ -20,6 +24,7 @@ import type { ManagerState } from "./context.js";
 import type { LiveSessionsApi } from "./live-sessions.js";
 import type { RepoListApi } from "./repo-list.js";
 import type { ResolveApi } from "./resolve.js";
+import type { SkillMenuApi } from "./skill-menu.js";
 
 export type SessionsApi = {
   sharedBlock(repoPath: string): string[];
@@ -59,11 +64,12 @@ export function createSessions(
     agentChats: AgentChatsApi;
     builders: BuildersApi;
     live: LiveSessionsApi;
+    skills: SkillMenuApi;
   },
   callbacks: () => ToolCallbacks,
 ): SessionsApi {
   const { options, store, files, emit, sessions } = state;
-  const { resolve, repoList, agentChats, builders, live } = deps;
+  const { resolve, repoList, agentChats, builders, live, skills } = deps;
 
   // Both providers get the same workspace lines today.
   function sharedBlock(repoPath: string): string[] {
@@ -144,9 +150,11 @@ export function createSessions(
       emit,
       ...(agent === undefined
         ? {
-            shared: () => [
+            shared: (text: string) => [
               ...(group === undefined ? [] : groupLines(group)),
               ...sharedBlock(repo.path),
+              ...reviewsDirLines(options.reviewsDir?.() ?? null),
+              ...skillRefLines(skills.referred(name, text)),
             ],
           }
         : { agent }),

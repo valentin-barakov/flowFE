@@ -6,6 +6,7 @@ import {
 } from "../../../shared/custom-agents.js";
 import { isWorktreeId, type Message } from "../../../shared/ipc.js";
 import { buildAgentPrompt } from "../prompts/agent-prompt.js";
+import { agentSkills, referredSkills } from "../../instructions/skill-merge.js";
 import { SessionError } from "../session/session-error.js";
 import type { AgentBinding } from "../session/session-types.js";
 import {
@@ -66,12 +67,15 @@ export function createAgentChats(
             throw new SessionError(error.code, error.message, false);
           throw error;
         }
+        const skills = agents.resolveSkills(agent, root);
         return buildAgentPrompt({
           agentName: agent.name,
           prompt: agent.prompt,
-          skills: agents.resolveSkills(agent, root),
+          skills,
+          referred: referredSkills(agentSkills(skills), text),
           memoryFile,
           workspaceRoot: root,
+          reviewsDir: state.options.reviewsDir?.() ?? null,
           text,
           seed,
         });

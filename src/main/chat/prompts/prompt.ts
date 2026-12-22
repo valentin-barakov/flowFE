@@ -45,6 +45,25 @@ export function selectSeed(messages: readonly Message[]): SeedMessage[] {
   return text.slice(-SEED_LIMIT);
 }
 
+/** Names the folder picked for saved PR reviews. With no selection the prompt is unchanged. */
+export function reviewsDirLines(dir: string | null): string[] {
+  return dir === null ? [] : [`Save pull request reviews under ${dir}`];
+}
+
+/** Points the agent at the skills the user named with /. With none, the prompt is unchanged. */
+export function skillRefLines(
+  skills: readonly { name: string; files: readonly string[] }[],
+): string[] {
+  if (skills.length === 0) return [];
+  return [
+    "The user named these skills with /name in the message below. Read each file before you act, and follow it:",
+    ...skills.flatMap((skill) =>
+      skill.files.map((file) => `- /${skill.name}: ${file}`),
+    ),
+    "",
+  ];
+}
+
 export type GroupLayout = {
   /** The chat's working directory. It holds one folder per repo and is not a git repo. */
   folder: string;

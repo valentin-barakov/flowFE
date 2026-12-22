@@ -10,6 +10,7 @@ import { ClickUpIcon } from "./ClickUpIcon.js";
 import { CursorIcon } from "./CursorIcon.js";
 import { GitHubIcon } from "./GitHubIcon.js";
 import { JiraIcon } from "./JiraIcon.js";
+import { MentionComposer } from "./MentionComposer.js";
 import { OpenFileProvider } from "../markdown/open-file-context.js";
 import { useOpenFile } from "../markdown/use-open-file.js";
 import type { ChatFruit } from "./fruits.js";
@@ -303,18 +304,15 @@ export function Chat(props: ChatProps) {
         <label className="sr" htmlFor="draft">
           Message
         </label>
-        <textarea
+        <MentionComposer
           id="draft"
-          rows={2}
-          placeholder="Message Mango"
           value={props.draft}
+          repos={[]}
+          skillChats={[props.repoName]}
           disabled={busy}
-          onChange={(event) => props.onDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey) return;
-            event.preventDefault();
-            if (!busy) props.onSend();
-          }}
+          placeholder="Message Mango"
+          onChange={props.onDraft}
+          onSend={props.onSend}
         />
         {busy ? (
           <button type="button" className="btn danger" disabled={props.chatState === "stopping"} onClick={props.onStop}>
