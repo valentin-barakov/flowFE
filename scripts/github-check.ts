@@ -2,7 +2,15 @@
 //   npm run check:github
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -18,8 +26,10 @@ import {
   githubFullNameFromRemote,
   localRepoName,
   localRepoPath,
+  mainCheckoutPath,
   originFullName,
   readReviewVerdict,
+  reviewDir,
 } from "../src/main/github/pr-review-file.ts";
 import {
   ciLabel,
@@ -33,6 +43,7 @@ import {
   projectsReady,
   prsReady,
   relativeTime,
+  reviewExample,
   reviewLabel,
   reviewPrompt,
   reviewState,
@@ -179,6 +190,17 @@ test("relative time", () => {
   assert.equal(relativeTime("garbage", now), "");
 });
 
+test("the reviews folder example names the picked folder, or pr-reviews", () => {
+  assert.equal(
+    reviewExample(null, "demo-player", 69),
+    "…/pr-reviews/demo-player/gh/69.md",
+  );
+  assert.equal(
+    reviewExample("/Users/me/my reviews/", "hello", 5),
+    "…/my reviews/hello/gh/5.md",
+  );
+});
+
 type Call = {
   url: string;
   method: string;
@@ -287,6 +309,7 @@ test("a repos token is checked before it is kept, and never leaves main", async 
   assert.deepEqual(saved, {
     repos: { tokenSet: true, login: "mona", selected: [] },
     projects: { tokenSet: false, login: null, selected: [] },
+    reviewsDir: null,
   });
   assert.equal(good.calls[0]?.url, `${API}/user`);
   assert.equal(good.calls[0]?.headers.Authorization, `Bearer ${REPO_TOKEN}`);
@@ -404,6 +427,43 @@ test("picked repos are checked, capped, kept after a restart, and cleared with t
   assert.deepEqual(makeService(dir, notFound).service.status().repos.selected, []);
 });
 
+test("the reviews folder is kept across restarts and token removal, and an old github.bin still loads", () => {
+  const dir = tempDir();
+  writeFileSync(
+    path.join(dir, "github.bin"),
+    box.encryptString(
+      JSON.stringify({
+        repoToken: REPO_TOKEN,
+        repoLogin: "mona",
+        projectToken: null,
+        projectLogin: null,
+        selectedRepos: ["octo/hello"],
+        selectedProjects: [],
+      }),
+    ),
+  );
+  const old = makeService(dir, notFound);
+  assert.equal(old.service.status().repos.tokenSet, true);
+  assert.deepEqual(old.service.status().repos.selected, ["octo/hello"]);
+  assert.equal(old.service.status().reviewsDir, null);
+
+  assert.throws(
+    () => old.service.setReviewsDir({ dir: "relative/folder" }),
+    isError("invalid_input"),
+  );
+  assert.equal(
+    old.service.setReviewsDir({ dir: "/tmp/reviews" }).reviewsDir,
+    "/tmp/reviews",
+  );
+  old.service.clearRepoToken();
+  assert.equal(
+    makeService(dir, notFound).service.status().reviewsDir,
+    "/tmp/reviews",
+  );
+  assert.equal(old.service.setReviewsDir({ dir: null }).reviewsDir, null);
+  assert.equal(makeService(dir, notFound).service.status().reviewsDir, null);
+});
+
 const PR_BODY = {
   data: {
     repository: {
@@ -506,8 +566,8 @@ test("pull requests: one GraphQL call for a picked repo, parsed, and refused oth
   assert.equal(parsePrsResponse("nope"), null);
 });
 
-test("a saved pr-reviews/<number>.md is marked on the card and opened", async () => {
-  const notes = path.join(tempDir(), "checkout", "pr-reviews", "5.md");
+test("a saved review is marked on the card and opened", async () => {
+  const notes = path.join(tempDir(), "pr-reviews", "hello", "gh", "5.md");
   mkdirSync(path.dirname(notes), { recursive: true });
   writeFileSync(notes, "# PR review — Add cache (#5)\n\n## Verdict\n\nNo\n");
   const opened: { repo: string; path: string }[] = [];
@@ -534,11 +594,11 @@ test("a saved pr-reviews/<number>.md is marked on the card and opened", async ()
   assert.equal(result.prs[1]?.verdict, null);
 
   await withNotes.openReview({ repo: "octo/hello", number: 5 });
-  assert.deepEqual(opened, [{ repo: "hello", path: "pr-reviews/5.md" }]);
+  assert.deepEqual(opened, [{ repo: "hello", path: notes }]);
   await assert.rejects(() => withNotes.openReview({ repo: "octo/hello", number: 6 }), isError("not_found", false));
   await assert.rejects(() => withNotes.openReview({ repo: "octo/other", number: 5 }), isError("invalid_input"));
   await assert.rejects(() => service.openReview({ repo: "octo/hello", number: 5 }), isError("not_found", false));
-  assert.deepEqual(opened, [{ repo: "hello", path: "pr-reviews/5.md" }]);
+  assert.deepEqual(opened, [{ repo: "hello", path: notes }]);
 
   const noCheckout = createGithubService({
     userDataDir: tempDir(),
@@ -554,11 +614,11 @@ test("a saved pr-reviews/<number>.md is marked on the card and opened", async ()
   await noCheckout.saveRepoToken({ token: REPO_TOKEN });
   noCheckout.selectRepos({ repos: ["octo/hello"] });
   await assert.rejects(() => noCheckout.openReview({ repo: "octo/hello", number: 5 }), isError("not_found", false));
-  assert.deepEqual(opened, [{ repo: "hello", path: "pr-reviews/5.md" }]);
+  assert.deepEqual(opened, [{ repo: "hello", path: notes }]);
 });
 
 test("a card knows its workspace checkout, and whether the review file is saved yet", async () => {
-  const notes = path.join(tempDir(), "checkout", "pr-reviews", "5.md");
+  const notes = path.join(tempDir(), "pr-reviews", "hello", "gh", "5.md");
   let saved = false;
   const service = createGithubService({
     userDataDir: tempDir(),
@@ -610,19 +670,63 @@ test("a card knows its workspace checkout, and whether the review file is saved 
   );
 });
 
-test("the review file is pr-reviews/<number>.md in the checkout whose origin matches", () => {
-  assert.equal(githubFullNameFromRemote("https://github.com/octo/hello.git"), "octo/hello");
-  assert.equal(githubFullNameFromRemote("git@github.com:octo/hello.git"), "octo/hello");
-  assert.equal(githubFullNameFromRemote("ssh://git@github.com/octo/hello.git"), "octo/hello");
-  assert.equal(githubFullNameFromRemote("https://gitlab.com/octo/hello.git"), null);
+test("the review lookup gets the picked reviews folder", async () => {
+  const seen: (string | null)[] = [];
+  const service = createGithubService({
+    userDataDir: tempDir(),
+    secrets: box,
+    fetch: fakeFetch(
+      (call) => viewerOr(call, () => ({ status: 200, body: PR_BODY })),
+      [],
+    ),
+    openExternal: async () => {},
+    reviewFile: (_repo, _number, reviewsDir) => {
+      seen.push(reviewsDir);
+      return null;
+    },
+  });
+  await service.saveRepoToken({ token: REPO_TOKEN });
+  service.selectRepos({ repos: ["octo/hello"] });
+  service.reviewReady({ repo: "octo/hello", number: 5 });
+  service.setReviewsDir({ dir: "/tmp/reviews" });
+  service.reviewReady({ repo: "octo/hello", number: 5 });
+  await service.prs({ repo: "octo/hello" });
+  assert.deepEqual(seen, [
+    null,
+    "/tmp/reviews",
+    "/tmp/reviews",
+    "/tmp/reviews",
+  ]);
+});
 
-  const root = tempDir();
+test("the review file is <reviews folder>/<repo>/gh/<number>.md for the checkout whose origin matches", () => {
+  assert.equal(
+    githubFullNameFromRemote("https://github.com/octo/hello.git"),
+    "octo/hello",
+  );
+  assert.equal(
+    githubFullNameFromRemote("git@github.com:octo/hello.git"),
+    "octo/hello",
+  );
+  assert.equal(
+    githubFullNameFromRemote("ssh://git@github.com/octo/hello.git"),
+    "octo/hello",
+  );
+  assert.equal(
+    githubFullNameFromRemote("https://gitlab.com/octo/hello.git"),
+    null,
+  );
+
+  const root = realpathSync(tempDir());
   const match = path.join(root, "hello");
   const other = path.join(root, "other");
   writeOrigin(match, "https://github.com/octo/hello.git");
   writeOrigin(other, "git@github.com:octo/elsewhere.git");
   assert.equal(originFullName(match), "octo/hello");
-  assert.equal(localRepoPath("octo/hello", [{ path: other }, { path: match }]), match);
+  assert.equal(
+    localRepoPath("octo/hello", [{ path: other }, { path: match }]),
+    match,
+  );
   assert.equal(localRepoPath("octo/missing", [{ path: match }]), null);
   assert.equal(
     localRepoName("octo/hello", [
@@ -637,24 +741,65 @@ test("the review file is pr-reviews/<number>.md in the checkout whose origin mat
   );
   assert.equal(localRepoName("octo/hello", []), null);
 
-  const notes = path.join(match, "pr-reviews");
-  mkdirSync(notes);
+  const notes = path.join(root, "pr-reviews", "hello", "gh");
+  mkdirSync(notes, { recursive: true });
   const file = path.join(notes, "5.md");
   writeFileSync(file, "# review\n\n## Verdict\n\nYes\n");
-  const found = existingReviewFile(match, 5);
-  assert.equal(found !== null && found.endsWith(`${path.sep}pr-reviews${path.sep}5.md`), true);
-  assert.equal(found !== null && readReviewVerdict(found), "yes");
-  assert.equal(existingReviewFile(match, 6), null);
+  assert.equal(reviewDir(match, null), notes);
+  assert.equal(existingReviewFile(match, 5, null), file);
+  assert.equal(readReviewVerdict(file), "yes");
+  assert.equal(existingReviewFile(match, 6, null), null);
   writeFileSync(file, "# review\n\n## Verdict\n\nMaybe\n");
   assert.equal(readReviewVerdict(file), null);
   writeFileSync(file, `${"note\n".repeat(40)}## Verdict\n\nNo\n`);
   assert.equal(readReviewVerdict(file), null);
 
-  const outside = tempDir();
-  const escaped = path.join(outside, "5.md");
+  // The old place inside the checkout is no longer read.
+  mkdirSync(path.join(match, "pr-reviews"));
+  writeFileSync(path.join(match, "pr-reviews", "7.md"), "# old\n");
+  assert.equal(existingReviewFile(match, 7, null), null);
+
+  const escaped = path.join(tempDir(), "9.md");
   writeFileSync(escaped, "nope\n");
   symlinkSync(escaped, path.join(notes, "9.md"));
-  assert.equal(existingReviewFile(match, 9), null);
+  assert.equal(existingReviewFile(match, 9, null), null);
+
+  const chosen = path.join(realpathSync(tempDir()), "my reviews");
+  const chosenNotes = path.join(chosen, "hello", "gh");
+  assert.equal(reviewDir(match, chosen), chosenNotes);
+  assert.equal(existingReviewFile(match, 5, chosen), null);
+  mkdirSync(chosenNotes, { recursive: true });
+  writeFileSync(path.join(chosenNotes, "5.md"), "# review\n");
+  assert.equal(
+    existingReviewFile(match, 5, chosen),
+    path.join(chosenNotes, "5.md"),
+  );
+});
+
+test("a linked worktree uses the main checkout's review folder, and a submodule uses its own", () => {
+  const root = realpathSync(tempDir());
+  const main = path.join(root, "hello");
+  writeOrigin(main, "https://github.com/octo/hello.git");
+  const gitDir = path.join(main, ".git", "worktrees", "feat");
+  mkdirSync(gitDir, { recursive: true });
+  writeFileSync(path.join(gitDir, "commondir"), "../..\n");
+  const linked = path.join(realpathSync(tempDir()), "wt-feat");
+  mkdirSync(linked);
+  writeFileSync(path.join(linked, ".git"), `gitdir: ${gitDir}\n`);
+
+  assert.equal(originFullName(linked), "octo/hello");
+  assert.equal(mainCheckoutPath(main), main);
+  assert.equal(mainCheckoutPath(linked), main);
+  assert.equal(
+    reviewDir(linked, null),
+    path.join(root, "pr-reviews", "hello", "gh"),
+  );
+
+  const sub = path.join(main, "vendor");
+  mkdirSync(path.join(main, ".git", "modules", "vendor"), { recursive: true });
+  mkdirSync(sub);
+  writeFileSync(path.join(sub, ".git"), "gitdir: ../.git/modules/vendor\n");
+  assert.equal(mainCheckoutPath(sub), sub);
 });
 
 function writeOrigin(repo: string, url: string): void {
@@ -950,6 +1095,7 @@ test("a bad github.bin reads as empty, and save fails when encryption is off", a
   assert.deepEqual(corrupt.service.status(), {
     repos: { tokenSet: false, login: null, selected: [] },
     projects: { tokenSet: false, login: null, selected: [] },
+    reviewsDir: null,
   });
 
   const badDir = tempDir();
@@ -1047,9 +1193,22 @@ test("the GitHub commands refuse input the window should never send", () => {
   assert.equal(token.safeParse({ token: "   " }).success, false);
   assert.equal(token.safeParse({ token: "x".repeat(501) }).success, false);
 
+  for (const channel of [
+    "flow:github.pickReviewsDir",
+    "flow:github.resetReviewsDir",
+  ] as const) {
+    assert.equal(COMMANDS[channel].input.safeParse({}).success, true, channel);
+    assert.equal(
+      COMMANDS[channel].input.safeParse({ path: "/tmp" }).success,
+      false,
+      channel,
+    );
+  }
+
   const status = {
     repos: { tokenSet: true, login: "mona", selected: ["octo/hello"] },
     projects: { tokenSet: false, login: null, selected: [] },
+    reviewsDir: "/tmp/reviews",
   };
   assert.deepEqual(GithubStatusSchema.parse(status), status);
 });

@@ -57,6 +57,7 @@ export function useSetup(options: {
       setGithub({
         repos: { tokenSet: false, login: null, selected: [] },
         projects: { tokenSet: false, login: null, selected: [] },
+        reviewsDir: null,
       });
     });
     return () => {
@@ -217,6 +218,7 @@ export function useSetup(options: {
     clickupMessage,
     setClickupMessage,
     github,
+    setGithub,
     githubMessage,
     setGithubMessage,
     saveSettings,

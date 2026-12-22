@@ -1,15 +1,21 @@
-// The saved review for pull request N is <checkout>/pr-reviews/N.md. Main process only.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+// The saved review for pull request N is <reviews folder>/<repo>/gh/N.md. Main process only.
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
-export const PR_REVIEW_DIR = "pr-reviews";
+/** The default reviews folder's name. It sits next to the repo's main checkout. */
+const PR_REVIEW_DIR = "pr-reviews";
+/** The folder under `<repo>` that holds reviews of GitHub pull requests. */
+const PR_REVIEW_HOST_DIR = "gh";
 
-/** True when `file` is an absolute `pr-reviews/<number>.md`. */
+/** True when `file` is an absolute `gh/<number>.md`. */
 export function isSavedReviewPath(file: string, number: number): boolean {
   if (!path.isAbsolute(file)) return false;
   if (!Number.isInteger(number) || number < 1) return false;
   const resolved = path.resolve(file);
-  return path.basename(resolved) === `${number}.md` && path.basename(path.dirname(resolved)) === PR_REVIEW_DIR;
+  return (
+    path.basename(resolved) === `${number}.md` &&
+    path.basename(path.dirname(resolved)) === PR_REVIEW_HOST_DIR
+  );
 }
 
 /** `owner/name` from an origin URL, or null when it is not a GitHub remote. */
@@ -62,9 +68,30 @@ export function localRepoName(
 }
 
 /**
- * Absolute path of `pr-reviews/<number>.md` when that file is a regular file
- * inside the checkout. A symlink that leaves the checkout is refused.
+ * The real path of the main checkout that `repoPath` belongs to. A linked worktree answers with the
+ * original clone. A submodule, or a folder that is not a checkout, answers with itself.
  */
+export function mainCheckoutPath(repoPath: string): string {
+  const root = realPathOr(repoPath, path.resolve(repoPath));
+  const gitDir = gitDirOf(root);
+  if (gitDir === null) return root;
+  const common = readText(path.join(gitDir, "commondir"));
+  const commonDir =
+    common === null ? gitDir : path.resolve(gitDir, common.trim());
+  if (path.basename(commonDir) !== ".git") return root;
+  return realPathOr(path.dirname(commonDir), root);
+}
+
+/**
+ * The folder that holds the reviews of `repoPath`: `<base>/<repo>/gh`. `selected` is the folder picked
+ * on the Pull requests screen, or null for `pr-reviews` next to the main checkout.
+ */
+export function reviewDir(repoPath: string, selected: string | null): string {
+  const main = mainCheckoutPath(repoPath);
+  const base = selected ?? path.join(path.dirname(main), PR_REVIEW_DIR);
+  return path.join(base, path.basename(main), PR_REVIEW_HOST_DIR);
+}
+
 /**
  * `yes` or `no` from a `## Verdict` section in the first lines of a review file.
  * The next non-empty line must be exactly `Yes` or `No`. Anything else is null.
@@ -91,44 +118,60 @@ export function readReviewVerdict(file: string): "yes" | "no" | null {
   return null;
 }
 
-export function existingReviewFile(repoPath: string, number: number): string | null {
+/**
+ * Absolute path of `<number>.md` in the review folder of `repoPath` when it is a regular file there.
+ * A symlink that leaves that folder is refused.
+ */
+export function existingReviewFile(
+  repoPath: string,
+  number: number,
+  selected: string | null,
+): string | null {
   if (!Number.isInteger(number) || number < 1) return null;
-  const file = path.join(repoPath, PR_REVIEW_DIR, `${number}.md`);
-  let realRepo: string;
+  const dir = reviewDir(repoPath, selected);
+  const file = path.join(dir, `${number}.md`);
+  let realDir: string;
   let realFile: string;
   try {
-    realRepo = realpathSync(repoPath);
+    realDir = realpathSync(dir);
     if (!statSync(file).isFile()) return null;
     realFile = realpathSync(file);
   } catch {
     return null;
   }
-  const root = realRepo.endsWith(path.sep) ? realRepo : `${realRepo}${path.sep}`;
-  if (!realFile.startsWith(root)) return null;
+  if (path.dirname(realFile) !== realDir) return null;
   if (!isSavedReviewPath(realFile, number)) return null;
   return realFile;
 }
 
-function readGitConfig(repoPath: string): string | null {
+/** `.git` itself, or the folder a linked worktree's `.git` file points to. */
+function gitDirOf(repoPath: string): string | null {
   const gitPath = path.join(repoPath, ".git");
-  if (!existsSync(gitPath)) return null;
-  let gitDir: string;
   try {
-    if (statSync(gitPath).isDirectory()) {
-      gitDir = gitPath;
-    } else {
-      const pointer = readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)$/m);
-      if (pointer === null) return null;
-      gitDir = path.resolve(repoPath, pointer[1].trim());
-    }
+    if (statSync(gitPath).isDirectory()) return gitPath;
+    const pointer = readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)$/m);
+    return pointer === null ? null : path.resolve(repoPath, pointer[1].trim());
   } catch {
     return null;
   }
+}
+
+function readGitConfig(repoPath: string): string | null {
+  const gitDir = gitDirOf(repoPath);
+  if (gitDir === null) return null;
   const own = readText(path.join(gitDir, "config"));
   if (own !== null && own.includes('[remote "origin"]')) return own;
   const common = readText(path.join(gitDir, "commondir"));
   if (common === null) return own;
   return readText(path.join(path.resolve(gitDir, common.trim()), "config"));
+}
+
+function realPathOr(target: string, fallback: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return fallback;
+  }
 }
 
 function readText(file: string): string | null {

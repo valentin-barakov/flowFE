@@ -208,6 +208,14 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       onReview={chat.startReview}
       onOpenChat={(checkout) => void session.openChat(checkout)}
       onWatch={session.watchRepo}
+      onReviewsDir={async (change) => {
+        const result =
+          change === "pick"
+            ? await window.flow.invoke("flow:github.pickReviewsDir", {})
+            : await window.flow.invoke("flow:github.resetReviewsDir", {});
+        if (result.ok) setup.setGithub(result.value);
+        return result;
+      }}
     />
   );
   const githubProjectsPane = (

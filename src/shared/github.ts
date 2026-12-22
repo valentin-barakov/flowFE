@@ -48,6 +48,22 @@ export function shortRepoName(fullName: string): string {
   return slash === -1 ? fullName : fullName.slice(slash + 1);
 }
 
+/** A short sample of where a review is saved: `…/<folder>/<repo>/gh/<number>.md`. */
+export function reviewExample(
+  selected: string | null,
+  repoFolder: string,
+  number: number,
+): string {
+  const base =
+    selected === null
+      ? "pr-reviews"
+      : (selected
+          .split("/")
+          .filter((part) => part !== "")
+          .pop() ?? "");
+  return `…/${base}/${repoFolder}/gh/${number}.md`;
+}
+
 /** The `rel="next"` target of a GitHub `Link` header, or null. */
 export function nextLink(header: string | null | undefined): string | null {
   if (header === null || header === undefined) return null;
