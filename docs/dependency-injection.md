@@ -120,7 +120,7 @@ The question tool follows the same shape. A session does not exist yet when its 
 
 ### Level 4: modules inside the manager (D-34)
 
-The manager is 13 modules that all need the same state and call each other in one direction, except one real two-way call.
+The manager is 14 modules that all need the same state and call each other in one direction, except one real two-way call.
 
 - `manager/context.ts` builds one `ManagerState`: the options, the `sessions` map, the `builders` map, and the flags. No function table.
 - Each module's own function type (`LocksApi`, `ResolveApi`, `ChatOpsApi`, ...) lives in that module's own file, next to the functions it describes, so go-to-definition on a call lands on the code.
@@ -129,6 +129,7 @@ The manager is 13 modules that all need the same state and call each other in on
 
 ```ts
 const resolve = createResolve(state);
+const skills = createSkillMenu(state, { resolve });
 const repoList = createRepoList(state, { resolve });
 const builders = createBuilders(state, { resolve });
 const live = createLiveSessions(state, { resolve, repoList, builders });

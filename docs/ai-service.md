@@ -88,7 +88,7 @@ The map, which chat receives which tool, what each call returns, how a call is s
 
 ## The builder agent
 
-Create with AI opens a builder chat (D-27). The session binds that chat's `mode` to `agent`, so it stays in agent mode when Setup is in plan mode. When the chat's delegates include `propose`, `agentOptions` in `agent/cursor/cursor-options.ts` denies `shell`, `edit`, `delete`, `applyAgentDiff`, `generateImage`, and `task`, and the tool map is only `ask_user_question` and `propose_instruction`. `settingSources` stays `["project", "user"]`. The tool list, the draft check, and the draft line are in [custom-tools.md](custom-tools.md).
+Create with AI and Edit with AI open a builder chat (D-27). For an edit, each message also names the saved file for the agent to read. The session binds that chat's `mode` to `agent`, so it stays in agent mode when Setup is in plan mode. When the chat's delegates include `propose`, `agentOptions` in `agent/cursor/cursor-options.ts` denies `shell`, `edit`, `delete`, `applyAgentDiff`, `generateImage`, and `task`, and the tool map is only `ask_user_question` and `propose_instruction`. `settingSources` stays `["project", "user"]`. The tool list, the draft check, and the draft line are in [custom-tools.md](custom-tools.md).
 
 A builder chat starts on the app model. `flow:builder.model` gives that one chat its own model, which the session binding returns to `resolveModel`. The pick is not saved and is gone when the builder closes.
 

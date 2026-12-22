@@ -116,7 +116,7 @@ Two optional sections, each behind its own token, both classic personal access t
 
 ### D-18: A pull request card starts a review as an ordinary chat message (accepted)
 
-A card for a pull request the user has not approved has a **Review** button, shown only when the workspace has a checkout whose `origin` is that repo. The button sends `review pr https://github.com/<owner>/<repo>/pull/<n>` to that repo's one chat through the same path as the chat box (`flow:chat.send`), so the 7-agent cap, the busy message, Agent or Plan mode, events, and history all apply. The card shows a spinner while that repo's chat is running exactly that message, read from the chat slice, not from a second run record. `flow:github.reviewReady` reports whether `pr-reviews/<n>.md` is saved, from disk only, and the card shows **See review** when it is. The same read returns `verdict` from a `## Verdict` section at the top of that file, and the card shows **Yes** or **No**. `flow:github.prs` returns `checkout` (the workspace repo name) so the card can decide before the click. **See review** opens that file in the markdown preview (D-21). The window still sends `{ repo, number }`; main passes the checkout name and `pr-reviews/<n>.md` to the preview.
+A card for a pull request the user has not approved has a **Review** button, shown only when the workspace has a checkout whose `origin` is that repo. The button sends `review pr https://github.com/<owner>/<repo>/pull/<n>` to that repo's one chat through the same path as the chat box (`flow:chat.send`), so the 7-agent cap, the busy message, Agent or Plan mode, events, and history all apply. The card shows a spinner while that repo's chat is running exactly that message, read from the chat slice, not from a second run record. `flow:github.reviewReady` reports whether the review is saved in the reviews folder (D-35), from disk only, and the card shows **See review** when it is. The same read returns `verdict` from a `## Verdict` section at the top of that file, and the card shows **Yes** or **No**. `flow:github.prs` returns `checkout` (the workspace repo name) so the card can decide before the click. **See review** opens that file in the markdown preview (D-21). The window still sends `{ repo, number }`; main passes the checkout name and the file's path relative to the checkout to the preview.
 **Reason:** Valentin, 2026-11-06. The review is the user's own `pr-review` skill, which already saves `pr-reviews/<n>.md`. Sending its trigger phrase as a chat message adds no run machinery, no GitHub write, and no new boundary, and a review is visible in the chat like any other run.
 **Rejected:** a new IPC command that starts a run (a second path past the busy and cap checks, for no gain); a separate agent or a second chat per repo (D-5); the card keeping its own run state from events (it would disagree with the sidebar after leaving the pane); polling GitHub or re-listing PRs to find the file (a token request every 2 seconds); showing the markdown in the card (**See review** opens the markdown preview); a separate `flow:github.checkout` command (an extra round trip, and the card could not hide Review before the click).
 **Accepted trade-off:** a review waits while that repo's chat is busy, and a user who types the exact review message into that chat gets the same spinner. In Plan mode the agent cannot save the file, so the card shows no link and the pane says so.
@@ -144,6 +144,7 @@ A bare path to a `.md` file in agent text, an inline code span that is exactly s
 **Rejected:** `shell.openPath` (opens the system app, unparsed, and cannot show diagrams); a pane that replaces the chat (the user loses the thread they are reading); letting the preview window call every command (a second page would then hold the key, Jira, and GitHub authority); giving the window an absolute path or a file URL (D-1); reading any file type (a path in agent text could then pull any file into the window); a generic "open any URL" command (D-14 still wants a narrower one); a new dependency for markdown or windows (the existing view is reused); trying the workspace only after the repo (a workspace path such as `flowFE/docs/a.md` is the more specific spelling, so it goes first).
 **Accepted trade-off:** a bare path is matched by a grammar, so a word shaped like `name.md` becomes a button, and a path with a space is not matched. The preview is a snapshot with no file watcher: another click reloads it. `flow:settings.get` hands the preview the workspace folder path, which the main window already has. Whether a file outside the repo exists can be told from `not_found` versus `not_allowed`. A path in a preview that points into another repo is not found.
 **Still open:** The live window is checked by hand, not by `npm run check:markdown`.
+**See also:** D-35. A repo's review folder is also readable.
 
 ### D-22: Local code paths in a chat open in Cursor at the line (accepted)
 
@@ -201,6 +202,7 @@ console.table: A. child repo sees the workspace skill = false; B0. control sees 
 ### D-27: The AI builder proposes, the user saves (accepted)
 
 - Create with AI opens a builder chat (`bld_xxxxxxxx`) for one repo and one kind (skill or rule). It is a normal chat with no row in the left menu, no rules marker, and a chat file that is deleted when the builder closes or the app quits.
+- Edit with AI (2026-12-22) opens the same builder on a saved rule or skill. The prompt names the file and says the draft replaces all of it. Main sets the draft's name to the file's name. The user still saves. Save keeps extra front-matter lines already on the file.
 - The agent runs with `disallowedTools: shell, edit, delete, applyAgentDiff, generateImage, task` and in `agent` mode. Its only custom tools are `ask_user_question` and `propose_instruction`. It has no `run_review` or `run_architect`, because those side agents can edit.
 - `propose_instruction` validates the draft and emits `builder.draft`. Nothing is written. The window saves through the same `flow:rules.write` and `flow:skills.write` commands the manual editor uses.
 - A builder can use its own model. The choice lives on the builder record, applies from the next message, and does not change the app model.
@@ -263,6 +265,27 @@ Each of the 13 modules is now `createX(state: ManagerState, deps: { ... })`, exc
 **Rejected:** keeping `fn` and adding a lint rule that greps for `fn.` calls against each `Ctx<K>` list (a second source of truth that drifts from the type); inferring each module's dependencies from its factory body instead of declaring them (hides the graph instead of naming it); importing `delegation.ts`'s `DelegationApi` type directly from `sessions.ts` (closes a type cycle through `chat-ops.ts`, since `delegation` depends on `chatOps` and `chatOps` depends on `sessions`); building `delegation` before `sessions` (impossible — `delegation` depends on `chatOps` and `worktreeOps`, both of which depend on things built after `resolve`/`repo-list`/`builders`/`live-sessions`, the same modules `sessions` needs, so `sessions` must come first); adding a new `.dependency-cruiser.cjs` rule (unnecessary — `no-circular`'s `from: {}` already matches every file, and this change introduces no cycle).
 **Accepted trade-off:** 13 files changed in the same pass, even though no function's logic changed; the one late-bound edge keeps a run-time check that typecheck cannot replace, because `sessions.ts` cannot know `delegation.ts`'s type without closing a cycle.
 **See also:** D-33.
+
+### D-35: Saved PR reviews live in a reviews folder outside the repo (accepted)
+
+A review is saved at `<reviews folder>/<repo>/gh/<number>.md`. `<repo>` is the folder name of the main checkout. The reviews folder is the one picked on the Pull requests screen, stored in `github.bin`, or `pr-reviews` next to the main checkout. The `pr-review` skill writes there; when a folder is picked, each repo and custom agent chat prompt says `Save pull request reviews under <folder>`. The markdown preview may read `.md` files in a repo's review folder, with the same checks as inside the repo.
+**Reason:** Valentin, 2026-12-22. Reviews should not sit inside a repo, and a review from a worktree should be found from the main checkout.
+**Rejected:** keeping `pr-reviews/` in the repo with a `.gitignore` line (the file is lost with the worktree and the skill edits a tracked file); a window that sends the folder path (D-1); reading both the old and the new place (two sources for one card); storing the setting in `settings.json` (the folder belongs to the GitHub pane and `github.bin` already holds its picks).
+**Accepted trade-off:** repos with the same folder name share a `<repo>` folder under a picked folder. A review run from Cursor uses the default. Cursor may ask to approve that write, because the file is outside the open workspace.
+
+### D-36: The ClickUp board has Testing and QA Passed columns (accepted)
+
+The ClickUp pane shows To Do, In Progress, In Review, Testing, and QA Passed. The last two are matched by status name (`testing`, `qa passed`). A `qa passed` task is kept even when its status type is done. The Jira and GitHub boards keep three columns.
+**Reason:** Valentin, 2026-12-22.
+**Rejected:** five columns on all three boards (only ClickUp was asked for); changing a task's status from Mango (ClickUp stays read-only, D-24).
+**Accepted trade-off:** a list that names these statuses differently gets empty columns.
+
+### D-37: A skill named with / is attached to the prompt as a file path (accepted)
+
+The message boxes list a chat's skills after `/`. On send, main matches each `/name` to its `SKILL.md` and adds the path to the prompt. The stored message is the user's own words. Listed: the chat's repos, the workspace folder, and `~/.cursor/skills`, in that order of precedence; a custom agent chat lists only its agent's skills.
+**Reason:** Valentin, 2026-12-22. Refer to skills the way Cursor does.
+**Rejected:** sending only the typed `/name` (the model may not load the skill, and Mango does not load workspace skills for a repo chat); putting the skill's whole text in the prompt (long, and it repeats in the history); tools and plugin skills (not asked for).
+**Accepted trade-off:** a `/name` in pasted or generated text also attaches the skill.
 
 ## Open questions
 
