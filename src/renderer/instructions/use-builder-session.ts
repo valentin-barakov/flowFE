@@ -12,6 +12,7 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
   const [name, setName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedKey, setSavedKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -23,12 +24,17 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
     };
   }, [repo]);
 
-  async function begin(): Promise<void> {
+  /** Pass a saved file's name to change it. Leave it out to write a new one. */
+  async function begin(edit?: string): Promise<void> {
     if (live.current !== null || starting.current) return;
     starting.current = true;
     setError(null);
     try {
-      const started = await apiRef.current.start(repo, kind);
+      const started = await apiRef.current.start(
+        repo,
+        kind,
+        edit === undefined ? undefined : { name: edit, scope },
+      );
       if ("error" in started) {
         setError(started.error);
         return;
@@ -39,6 +45,7 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
       }
       live.current = started.name;
       setSavedKey(null);
+      setEditing(edit ?? null);
       setName(started.name);
     } finally {
       starting.current = false;
@@ -61,6 +68,7 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
 
   return {
     name,
+    editing,
     error,
     proposal,
     saved,

@@ -1,7 +1,7 @@
 // Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
 import type { Dispatch } from "react";
 import { composePrompt, ticketBranch } from "../../shared/implement.js";
-import type { InstructionKind } from "../../shared/instruction-draft.js";
+import type { InstructionKind, InstructionTarget } from "../../shared/instruction-draft.js";
 import {
   BUSY_CAP_MESSAGE,
   GROUP_MAX_REPOS,
@@ -435,8 +435,16 @@ export function useChat(options: {
   }
 
   /** Opens an AI builder chat for one repo. Resolves to its id, or to an error text. */
-  async function startBuilder(repo: string, kind: InstructionKind): Promise<{ name: string } | { error: string }> {
-    const started = await window.flow.invoke("flow:builder.start", { repo, kind });
+  async function startBuilder(
+    repo: string,
+    kind: InstructionKind,
+    edit?: InstructionTarget,
+  ): Promise<{ name: string } | { error: string }> {
+    const started = await window.flow.invoke("flow:builder.start", {
+      repo,
+      kind,
+      ...(edit === undefined ? {} : { edit }),
+    });
     if (!started.ok) return { error: started.error.message };
     dispatch({ type: "open-builder", name: started.value.name });
     return { name: started.value.name };

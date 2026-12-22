@@ -2,7 +2,7 @@
 // No Electron and no SDK.
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/instruction-builder-check.ts
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -126,6 +126,49 @@ test("a rule renders with the same front matter the editor writes", () => {
   const text = renderRule({ name: "r", description: "d", alwaysApply: true, globs: "", body: "body" });
   assert.match(text, /alwaysApply: true/);
   assert.match(text, /body/);
+});
+
+test("preserveFrontMatter keeps extra keys on a second write and drops them otherwise", () => {
+  const box = sandbox();
+  try {
+    const files = createRulesSkills();
+    files.writeSkill(box.root, { name: "ship", description: "Ship it", body: "Go." });
+    files.writeRule(box.root, {
+      name: "brief",
+      description: "Be brief",
+      alwaysApply: false,
+      globs: "",
+      body: "Short.",
+    });
+    const skillFile = path.join(box.root, ".cursor", "skills", "ship", "SKILL.md");
+    const ruleFile = path.join(box.root, ".cursor", "rules", "brief.mdc");
+    const withExtra = (file: string): void => {
+      const text = readFileSync(file, "utf8");
+      writeFileSync(file, text.replace("\n---\n", "\ndisable-model-invocation: true\n---\n"));
+    };
+    withExtra(skillFile);
+    withExtra(ruleFile);
+
+    files.writeSkill(box.root, { name: "ship", description: "Ship it", body: "Go now." }, true);
+    files.writeRule(
+      box.root,
+      { name: "brief", description: "Be brief", alwaysApply: false, globs: "", body: "Shorter." },
+      true,
+    );
+    assert.match(readFileSync(skillFile, "utf8"), /disable-model-invocation: true/);
+    assert.match(readFileSync(ruleFile, "utf8"), /disable-model-invocation: true/);
+
+    files.writeSkill(box.root, { name: "ship", description: "Ship it", body: "Go now." }, false);
+    files.writeRule(
+      box.root,
+      { name: "brief", description: "Be brief", alwaysApply: false, globs: "", body: "Shorter." },
+      false,
+    );
+    assert.doesNotMatch(readFileSync(skillFile, "utf8"), /disable-model-invocation/);
+    assert.doesNotMatch(readFileSync(ruleFile, "utf8"), /disable-model-invocation/);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
 });
 
 function fakeAgents(seen: Delegates[], prompts: string[]): (ask: unknown, delegates?: Delegates) => AgentService {
@@ -461,4 +504,115 @@ test("a message in a builder does not clear the New chat box, and a repo message
   assert.equal(reducer(state, { type: "sending", repo: name, text: "hi" }).homeDraft, "typed");
   const repoState = { ...state, chats: { ...state.chats, api: emptySlice() } };
   assert.equal(reducer(repoState, { type: "sending", repo: "api", text: "hi" }).homeDraft, "");
+});
+
+test("builder.start takes an optional file to edit, and the prompt names it only then", () => {
+  const input = COMMANDS["flow:builder.start"].input;
+  const edit = { name: "release-note", scope: "repo" };
+  assert.equal(
+    input.safeParse({ repo: "api", kind: "skill", edit }).success,
+    true,
+  );
+  assert.equal(
+    input.safeParse({
+      repo: "api",
+      kind: "skill",
+      edit: { ...edit, name: "../x" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    input.safeParse({
+      repo: "api",
+      kind: "skill",
+      edit: { ...edit, scope: "user" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    input.safeParse({
+      repo: "api",
+      kind: "skill",
+      edit: { ...edit, path: "/tmp" },
+    }).success,
+    false,
+  );
+
+  const base = {
+    kind: "skill" as const,
+    repoPath: "/w/api",
+    workspaceRoot: "/w",
+    text: "x",
+    seed: null,
+  };
+  assert.equal(
+    buildBuilderPrompt({ ...base, edit: null }),
+    buildBuilderPrompt(base),
+  );
+  const prompt = buildBuilderPrompt({
+    ...base,
+    edit: {
+      name: "release-note",
+      file: "/w/api/.cursor/skills/release-note/SKILL.md",
+    },
+  });
+  assert.match(prompt, /changing a saved skill/);
+  assert.match(prompt, /\/w\/api\/\.cursor\/skills\/release-note\/SKILL\.md/);
+});
+
+test("an edit builder needs a saved file, points the agent at it, and keeps its name", async () => {
+  const box = sandbox();
+  const seen: Delegates[] = [];
+  const prompts: string[] = [];
+  const events: FlowEvent[] = [];
+  const { manager } = managerFor(box, seen, prompts, events);
+  const missing = (error: unknown): boolean =>
+    error instanceof SessionError && error.code === "not_found";
+  try {
+    assert.throws(
+      () =>
+        manager.startBuilder("api", "skill", {
+          name: "release-note",
+          scope: "repo",
+        }),
+      missing,
+    );
+    createRulesSkills().writeSkill(box.root, {
+      name: "release-note",
+      description: "d",
+      body: "b",
+    });
+    assert.throws(
+      () =>
+        manager.startBuilder("api", "skill", {
+          name: "release-note",
+          scope: "repo",
+        }),
+      missing,
+    );
+    const { name } = manager.startBuilder("api", "skill", {
+      name: "release-note",
+      scope: "workspace",
+    });
+    await manager.send(name, "make it shorter");
+    assert.ok(
+      (prompts[0] ?? "").includes(
+        path.join(box.root, ".cursor", "skills", "release-note", "SKILL.md"),
+      ),
+    );
+    seen.at(-1)?.propose?.({
+      kind: "skill",
+      name: "renamed",
+      description: "d2",
+      body: "b2",
+    });
+    const drafted = events.find((event) => event.type === "builder.draft");
+    assert.equal(
+      drafted?.type === "builder.draft" ? drafted.draft.name : null,
+      "release-note",
+    );
+  } finally {
+    await manager.shutdown();
+    rmSync(box.root, { recursive: true, force: true });
+  }
 });

@@ -16,9 +16,16 @@ const EXAMPLES: Record<InstructionKind, readonly string[]> = {
   rule: ["A rule that keeps React components small and typed", "A rule that blocks default exports in src/renderer"],
 };
 
+const EDIT_EXAMPLES: readonly string[] = [
+  "Make it shorter and keep every requirement",
+  "Rewrite the description so the agent picks it at the right time",
+];
+
 type BuilderPaneProps = {
   name: string;
   kind: InstructionKind;
+  /** The saved file this builder changes, or null when it writes a new one. */
+  editing: string | null;
   api: BuilderApi;
   scope: InstructionScope;
   showScope: boolean;
@@ -59,6 +66,7 @@ export function BuilderPane(props: BuilderPaneProps) {
     setMessage(null);
   }, [proposal, scope]);
   const noun = kind === "skill" ? "skill" : "rule";
+  const editing = props.editing;
 
   async function send(value: string): Promise<void> {
     const trimmed = value.trim();
@@ -98,9 +106,9 @@ export function BuilderPane(props: BuilderPaneProps) {
 
   return (
     <div className="builder">
-      <section className="builder-chat" aria-label={`New ${noun} chat`}>
+      <section className="builder-chat" aria-label={editing === null ? `New ${noun} chat` : `Edit ${noun} chat`}>
         <div className="builder-head">
-          <h2>New {noun} with AI</h2>
+          <h2>{editing === null ? `New ${noun} with AI` : `Edit ${editing} with AI`}</h2>
           <label className="sr" htmlFor={`builder-model-${name}`}>
             Model
           </label>
@@ -144,9 +152,18 @@ export function BuilderPane(props: BuilderPaneProps) {
           <div className="thread" ref={threadRef} aria-label="Conversation" onScroll={onScroll}>
             {slice.items.length === 0 ? (
               <div className="builder-examples">
-                <p className="meta">Say what the {noun} should do. For example:</p>
-                {EXAMPLES[kind].map((example) => (
-                  <button key={example} type="button" className="btn" onClick={() => void send(example)}>
+                <p className="meta">
+                  {editing === null
+                    ? `Say what the ${noun} should do. For example:`
+                    : `Say what to change in ${editing}. For example:`}
+                </p>
+                {(editing === null ? EXAMPLES[kind] : EDIT_EXAMPLES).map((example) => (
+                  <button
+                    key={example}
+                    type="button"
+                    className="btn"
+                    onClick={() => void send(example)}
+                  >
                     {example}
                   </button>
                 ))}
@@ -184,7 +201,7 @@ export function BuilderPane(props: BuilderPaneProps) {
           <textarea
             id={`builder-${name}`}
             rows={2}
-            placeholder={`Describe the ${noun}`}
+            placeholder={editing === null ? `Describe the ${noun}` : "Describe the change"}
             value={text}
             disabled={busy}
             onChange={(event) => setText(event.target.value)}
