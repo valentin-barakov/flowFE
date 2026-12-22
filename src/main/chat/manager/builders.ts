@@ -1,3 +1,4 @@
+// A builder chat's lifecycle: start, bind its prompt, publish a draft, change its model, discard it.
 import { randomBytes } from "node:crypto";
 import {
   isBuilderId,
@@ -8,21 +9,25 @@ import { SessionError } from "../session/session-error.js";
 import type { AgentBinding } from "../session/session-types.js";
 import { buildBuilderPrompt } from "../../instructions/builder-prompt.js";
 import { MAX_BUILDERS, type BuilderRecord } from "./types.js";
-import type { BuildersApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { ManagerState } from "./context.js";
+import type { ResolveApi } from "./resolve.js";
+
+export type BuildersApi = {
+  builderBinding(name: string, record: BuilderRecord): AgentBinding;
+  publishDraft(name: string, draft: InstructionDraft): void;
+  freshBuilderId(): string;
+  startBuilder(repo: string, kind: InstructionKind): { name: string };
+  discardBuilder(name: string): Promise<void>;
+  setBuilderModel(name: string, model: string): void;
+  dropBuilderFiles(): void;
+};
 
 export function createBuilders(
-  ctx: Ctx<"resolve" | "workspaceRoot">,
+  state: ManagerState,
+  deps: { resolve: ResolveApi },
 ): BuildersApi {
-  const { store, emit, sessions, builders, flags, fn } = ctx;
-
-  function builderRecord(name: string): BuilderRecord {
-    const record = builders.get(name);
-    if (record === undefined || record.root !== fn.workspaceRoot()) {
-      throw new SessionError("not_found", "That builder is closed", false);
-    }
-    return record;
-  }
+  const { store, emit, sessions, builders, flags } = state;
+  const { resolve } = deps;
 
   function builderBinding(name: string, record: BuilderRecord): AgentBinding {
     return {
@@ -67,11 +72,11 @@ export function createBuilders(
         "Close a builder before you start another",
         false,
       );
-    const target = fn.resolve(repo);
+    const target = resolve.resolve(repo);
     const name = freshBuilderId();
     builders.set(name, {
       repoPath: target.path,
-      root: fn.workspaceRoot(),
+      root: resolve.workspaceRoot(),
       kind,
       model: null,
     });
@@ -93,7 +98,7 @@ export function createBuilders(
   }
 
   function setBuilderModel(name: string, model: string): void {
-    const record = builderRecord(name);
+    const record = resolve.builderRecord(name);
     if (sessions.get(name)?.isBusy() === true) {
       throw new SessionError(
         "conflict",
@@ -116,7 +121,6 @@ export function createBuilders(
   }
 
   return {
-    builderRecord,
     builderBinding,
     publishDraft,
     freshBuilderId,

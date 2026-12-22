@@ -1,3 +1,4 @@
+// A single worktree chat's lifecycle: branches, add (cut or reuse), and remove.
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isWorktreeId } from "../../../shared/ipc.js";
@@ -10,32 +11,45 @@ import {
 } from "../../git/worktrees.js";
 import type { WorktreeRecord } from "../../store/worktree-store.js";
 import { EMPTY_CHAT, isGroup } from "./types.js";
-import type { WorktreeOpsApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { ManagerState } from "./context.js";
+import type { GroupOpsApi } from "./group-ops.js";
+import type { LiveSessionsApi } from "./live-sessions.js";
+import type { ResolveApi } from "./resolve.js";
 
-type WorktreeOpsCalls =
-  | "asSession"
-  | "chosenFolder"
-  | "disposeSession"
-  | "freshId"
-  | "isDirectory"
-  | "parentOf"
-  | "removeGroup"
-  | "scannedParent"
-  | "worktreeLabel";
+export type WorktreeOpsApi = {
+  branches(name: string): Promise<{
+    head: string | null;
+    branches: { name: string; checkedOut: boolean }[];
+  }>;
+  addWorktree(
+    name: string,
+    branch: string,
+    create: boolean,
+    options?: {
+      base?: "head" | "default";
+      reuse?: boolean;
+      fromAgent?: boolean;
+    },
+  ): Promise<{ name: string; label: string }>;
+  removeWorktree(name: string): Promise<void>;
+};
 
-export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
-  const { store, worktrees, sessions, removing, flags, fn } = ctx;
+export function createWorktreeOps(
+  state: ManagerState,
+  deps: { resolve: ResolveApi; live: LiveSessionsApi; groups: GroupOpsApi },
+): WorktreeOpsApi {
+  const { store, worktrees, sessions, removing, flags } = state;
+  const { resolve, live, groups } = deps;
 
   async function branches(name: string): Promise<{
     head: string | null;
     branches: { name: string; checkedOut: boolean }[];
   }> {
-    const parent = fn.parentOf(name);
+    const parent = resolve.parentOf(name);
     try {
       return await listLocalBranches(parent.path);
     } catch (error) {
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
   }
 
@@ -51,8 +65,8 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
   ): Promise<{ name: string; label: string }> {
     if (flags.shuttingDown)
       throw new SessionError("not_ready", "The app is closing", false);
-    const parent = fn.parentOf(name);
-    const scanned = store.listRepos(fn.chosenFolder());
+    const parent = resolve.parentOf(name);
+    const scanned = store.listRepos(resolve.chosenFolder());
     if (options.reuse === true) {
       const existing = worktrees
         .list()
@@ -63,15 +77,15 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
             record.branch === branch &&
             (options.fromAgent !== true || record.fromAgent === true),
         );
-      if (existing !== undefined && fn.isDirectory(existing.path)) {
+      if (existing !== undefined && resolve.isDirectory(existing.path)) {
         return {
           name: existing.id,
-          label: fn.worktreeLabel(parent, branch, scanned.length > 1),
+          label: resolve.worktreeLabel(parent, branch, scanned.length > 1),
         };
       }
       if (existing !== undefined) worktrees.remove(existing.id);
     }
-    const id = fn.freshId();
+    const id = resolve.freshId();
     const dest = path.join(worktrees.dir(), id);
     mkdirSync(path.dirname(dest), { recursive: true });
     let cutFrom: string | null = null;
@@ -86,7 +100,7 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
         await createCheckout({ repoPath: parent.path, branch, create, dest });
       }
     } catch (error) {
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
     let real: string;
     try {
@@ -95,7 +109,7 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
       await deleteCheckout(parent.path, dest, undefined, worktrees.dir()).catch(
         () => undefined,
       );
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
     const record: WorktreeRecord = {
       id,
@@ -112,11 +126,11 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
       await deleteCheckout(parent.path, real, undefined, worktrees.dir()).catch(
         () => undefined,
       );
-      throw fn.asSession(error);
+      throw resolve.asSession(error);
     }
     return {
       name: id,
-      label: fn.worktreeLabel(parent, branch, scanned.length > 1),
+      label: resolve.worktreeLabel(parent, branch, scanned.length > 1),
     };
   }
 
@@ -139,11 +153,11 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
     removing.add(name);
     try {
       if (isGroup(record)) {
-        await fn.removeGroup(record);
+        await groups.removeGroup(record);
         return;
       }
-      const parent = fn.scannedParent(
-        store.listRepos(fn.chosenFolder()),
+      const parent = resolve.scannedParent(
+        store.listRepos(resolve.chosenFolder()),
         record.parentName,
         record.parentPath,
       );
@@ -156,7 +170,7 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
           "Wait for the current message to finish",
           false,
         );
-      await fn.disposeSession(name);
+      await live.disposeSession(name);
       try {
         await deleteCheckout(
           parent.path,
@@ -165,7 +179,7 @@ export function createWorktreeOps(ctx: Ctx<WorktreeOpsCalls>): WorktreeOpsApi {
           worktrees.dir(),
         );
       } catch (error) {
-        throw fn.asSession(error);
+        throw resolve.asSession(error);
       }
       worktrees.remove(name);
       try {

@@ -3,11 +3,28 @@ import { isAgentChatId } from "../../../shared/custom-agents.js";
 import { isBuilderId } from "../../../shared/instruction-draft.js";
 import { inUseMessage, isWorktreeId } from "../../../shared/ipc.js";
 import { SessionError } from "../session/session-error.js";
-import type { LocksApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { ManagerState } from "./context.js";
+import type { RepoListApi } from "./repo-list.js";
+import type { ResolveApi } from "./resolve.js";
 
-export function createLocks(ctx: Ctx<"labelOf" | "workspaceRepo">): LocksApi {
-  const { worktrees, sessions, reserved, fn } = ctx;
+export type LocksApi = {
+  anyBusy(): boolean;
+  busyCount(): number;
+  claimsOf(name: string): string[];
+  lockedBy(name: string, claims: readonly string[]): string | null;
+  refuseIfMembersLocked(
+    memberNames: readonly string[],
+    memberPaths: readonly string[],
+  ): void;
+  firstLockedMember(name: string, claims: readonly string[]): string | null;
+};
+
+export function createLocks(
+  state: ManagerState,
+  deps: { resolve: ResolveApi; repoList: RepoListApi },
+): LocksApi {
+  const { worktrees, sessions, reserved } = state;
+  const { resolve, repoList } = deps;
 
   function anyBusy(): boolean {
     return busyCount() > 0;
@@ -35,7 +52,7 @@ export function createLocks(ctx: Ctx<"labelOf" | "workspaceRepo">): LocksApi {
     }
     if (isAgentChatId(name) || isBuilderId(name)) return [];
     try {
-      return [fn.workspaceRepo(name).path];
+      return [resolve.workspaceRepo(name).path];
     } catch {
       return [];
     }
@@ -54,11 +71,11 @@ export function createLocks(ctx: Ctx<"labelOf" | "workspaceRepo">): LocksApi {
     for (const [other, session] of sessions) {
       if (other === name) continue;
       if (!session.isBusy()) continue;
-      if (overlaps(claims, claimsOf(other))) return fn.labelOf(other);
+      if (overlaps(claims, claimsOf(other))) return repoList.labelOf(other);
     }
     for (const [other, held] of reserved) {
       if (other === name) continue;
-      if (overlaps(claims, held)) return fn.labelOf(other);
+      if (overlaps(claims, held)) return repoList.labelOf(other);
     }
     return null;
   }

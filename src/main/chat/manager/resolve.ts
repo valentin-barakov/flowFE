@@ -9,12 +9,42 @@ import { errorText, SessionError } from "../session/session-error.js";
 import { WorktreeError } from "../../git/worktrees.js";
 import type { CustomAgentStore } from "../../store/agent-store.js";
 import type { RepoRecord } from "../../store/settings-store.js";
-import { isGroup, type GroupRecord, type Resolved } from "./types.js";
-import type { ResolveApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import { isGroup, type BuilderRecord, type GroupRecord, type Resolved } from "./types.js";
+import type { ManagerState } from "./context.js";
 
-export function createResolve(ctx: Ctx<"builderRecord">): ResolveApi {
-  const { options, store, worktrees, fn } = ctx;
+export type ResolveApi = {
+  chosenFolder(): string;
+  workspaceRepo(name: string): RepoRecord;
+  requireAgents(): CustomAgentStore;
+  workspaceRoot(): string;
+  agentChatPath(name: string): string;
+  scannedParent(
+    scanned: readonly RepoRecord[],
+    name: string,
+    repoPath: string,
+  ): RepoRecord | undefined;
+  groupParents(
+    record: GroupRecord,
+    scanned: readonly RepoRecord[],
+  ): RepoRecord[] | undefined;
+  groupFoldersExist(record: GroupRecord): boolean;
+  groupLabel(parents: readonly RepoRecord[], branch: string): string;
+  layoutOf(record: GroupRecord): GroupLayout;
+  inPlaceLabel(parents: readonly RepoRecord[]): string;
+  forRepo(label: string, error: unknown): SessionError;
+  builderRecord(name: string): BuilderRecord;
+  resolve(name: string): Resolved;
+  chatCheckouts(name: string): { name: string; path: string }[];
+  parentOf(name: string): RepoRecord;
+  repoLabel(repo: RepoRecord): string;
+  worktreeLabel(parent: RepoRecord, branch: string, many: boolean): string;
+  freshId(): string;
+  isDirectory(folder: string): boolean;
+  asSession(error: unknown): SessionError;
+};
+
+export function createResolve(state: ManagerState): ResolveApi {
+  const { options, store, worktrees, builders } = state;
 
   function chosenFolder(): string {
     const current = store.view();
@@ -132,9 +162,20 @@ export function createResolve(ctx: Ctx<"builderRecord">): ResolveApi {
     );
   }
 
+  /** The builder's record, or `not_found` when the workspace folder changed or it was discarded.
+   * Moved from builders.ts (D-34): `resolve()` needs it, and it reads only `builders` and
+   * `workspaceRoot()`, which this module already owns. */
+  function builderRecord(name: string): BuilderRecord {
+    const record = builders.get(name);
+    if (record === undefined || record.root !== workspaceRoot()) {
+      throw new SessionError("not_found", "That builder is closed", false);
+    }
+    return record;
+  }
+
   function resolve(name: string): Resolved {
     if (isBuilderId(name))
-      return { name, path: fn.builderRecord(name).repoPath };
+      return { name, path: builderRecord(name).repoPath };
     if (isAgentChatId(name)) return { name, path: agentChatPath(name) };
     const scanned = store
       .listRepos(chosenFolder())
@@ -244,6 +285,7 @@ export function createResolve(ctx: Ctx<"builderRecord">): ResolveApi {
     layoutOf,
     inPlaceLabel,
     forRepo,
+    builderRecord,
     resolve,
     chatCheckouts,
     parentOf,

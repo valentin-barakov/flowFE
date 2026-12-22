@@ -1,3 +1,4 @@
+// Rows for the repo list: label, state, history flag, for a repo, a worktree, a group, or an agent chat.
 import { isAgentChatId } from "../../../shared/custom-agents.js";
 import { isBuilderId } from "../../../shared/instruction-draft.js";
 import type { RepoListItem } from "../../../shared/ipc.js";
@@ -7,22 +8,26 @@ import {
 } from "../../store/agent-store.js";
 import type { RepoRecord } from "../../store/settings-store.js";
 import { isGroup } from "./types.js";
-import type { RepoListApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { ManagerState } from "./context.js";
+import type { ResolveApi } from "./resolve.js";
 
-type RepoListCalls =
-  | "groupFoldersExist"
-  | "groupLabel"
-  | "groupParents"
-  | "inPlaceLabel"
-  | "isDirectory"
-  | "repoLabel"
-  | "scannedParent"
-  | "workspaceRoot"
-  | "worktreeLabel";
+export type RepoListApi = {
+  labelOf(name: string): string;
+  hasOwnChat(name: string): boolean;
+  agentModelOf(
+    agents: CustomAgentStore,
+    agentId: string,
+  ): { agentModel?: string };
+  rowFor(repo: RepoRecord, setupComplete: boolean): RepoListItem;
+  repos(): RepoListItem[];
+};
 
-export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
-  const { options, store, worktrees, sessions, fn } = ctx;
+export function createRepoList(
+  state: ManagerState,
+  deps: { resolve: ResolveApi },
+): RepoListApi {
+  const { options, store, worktrees, sessions } = state;
+  const { resolve } = deps;
 
   function labelOf(name: string): string {
     const row = repos().find((item) => item.name === name);
@@ -56,7 +61,7 @@ export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
       session && session.path() === repo.path ? session.state() : null;
     return {
       name: repo.name,
-      label: fn.repoLabel(repo),
+      label: resolve.repoLabel(repo),
       worktree: false,
       parent: null,
       state: live?.state ?? (setupComplete ? "ready" : "needsSetup"),
@@ -73,9 +78,9 @@ export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
     const rows = scanned.map((repo) => rowFor(repo, current.setupComplete));
     for (const record of worktrees.list()) {
       if (isGroup(record)) {
-        const parents = fn.groupParents(record, scanned);
+        const parents = resolve.groupParents(record, scanned);
         if (parents === undefined) continue;
-        if (!fn.groupFoldersExist(record)) {
+        if (!resolve.groupFoldersExist(record)) {
           worktrees.remove(record.id);
           continue;
         }
@@ -86,8 +91,8 @@ export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
           name: record.id,
           label:
             record.inPlace === true
-              ? fn.inPlaceLabel(parents)
-              : fn.groupLabel(parents, record.branch),
+              ? resolve.inPlaceLabel(parents)
+              : resolve.groupLabel(parents, record.branch),
           worktree: true,
           parent: null,
           members: record.members.map((member) => member.parentName),
@@ -99,13 +104,13 @@ export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
         });
         continue;
       }
-      const parent = fn.scannedParent(
+      const parent = resolve.scannedParent(
         scanned,
         record.parentName,
         record.parentPath,
       );
       if (parent === undefined) continue;
-      if (!fn.isDirectory(record.path)) {
+      if (!resolve.isDirectory(record.path)) {
         worktrees.remove(record.id);
         continue;
       }
@@ -114,7 +119,7 @@ export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
         session && session.path() === record.path ? session.state() : null;
       rows.push({
         name: record.id,
-        label: fn.worktreeLabel(parent, record.branch, many),
+        label: resolve.worktreeLabel(parent, record.branch, many),
         worktree: true,
         parent: parent.name,
         state: live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
@@ -124,7 +129,7 @@ export function createRepoList(ctx: Ctx<RepoListCalls>): RepoListApi {
     }
     const customAgents = options.customAgents;
     if (customAgents !== undefined) {
-      const root = fn.workspaceRoot();
+      const root = resolve.workspaceRoot();
       for (const record of customAgents.listChats(root, "open")) {
         const live = sessions.get(record.id)?.state() ?? null;
         rows.push({

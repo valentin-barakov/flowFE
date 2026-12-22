@@ -110,43 +110,67 @@ export type Delegates = {
 
 ```ts
 const delegates: Delegates = builder
-  ? { propose: (draft) => fn.publishDraft(name, draft) }
-  : { runAgent: (agentName, prompt) => fn.runAgentChat(name, agentName, prompt), ... };
+  ? { propose: (draft) => builders.publishDraft(name, draft) }
+  : { runAgent: (agentName, prompt) => callbacks().runAgentChat(name, agentName, prompt), ... };
 ```
 
 Then it passes `delegates` into `options.createAgents(...)`. The adapter hands them to `customTools(ask, runSide, delegates, ...)`, which builds only the tools whose member is present. Permission to use a tool is therefore a value that was injected, not a check somewhere deeper.
 
 The question tool follows the same shape. A session does not exist yet when its agent is built, so `sessions.ts` creates a `bridge: { ask: AskUser | null }`, passes an `ask` that reads the bridge, then sets `bridge.ask` once the session exists. If a tool asks before that, the question is rejected as cancelled.
 
-### Level 4: modules inside the manager
+### Level 4: modules inside the manager (D-34)
 
-The manager is 12 modules that all need the same state and call each other. Importing each other would make cycles, so they share a context instead.
+The manager is 13 modules that all need the same state and call each other in one direction, except one real two-way call.
 
-- `manager/context.ts` builds one `ManagerContext`: the options, the `sessions` map, the `builders` map, the flags, and a table `fn`.
-- `manager/api.ts` holds the function types each module owns (`LocksApi`, `ResolveApi`, `ChatOpsApi`, ...). `Bound` is the union of all of them. The types live there so that no module imports another module.
-- Each module is `createX(ctx: Ctx<"a" | "b" | ...>)`. `Ctx<K>` is the context with `fn` cut down to the keys `K`. A module can call only the functions it lists.
-- `session-manager.ts` builds every module, then fills `ctx.fn` in one loop:
+- `manager/context.ts` builds one `ManagerState`: the options, the `sessions` map, the `builders` map, and the flags. No function table.
+- Each module's own function type (`LocksApi`, `ResolveApi`, `ChatOpsApi`, ...) lives in that module's own file, next to the functions it describes, so go-to-definition on a call lands on the code.
+- Each module is `createX(state: ManagerState, deps: { a: AApi; b: BApi })`. `deps` names the other modules it calls, and each value is that module's real, already-built return value. A module that imports another module's type is a real import `dependency-cruiser` can see. `resolve.ts` has no manager dependency, so it takes only `state`.
+- `session-manager.ts` builds every module in the order the dependency graph requires — the module with no manager dependency first (`resolve`), the module everything else depends on last (`delegation`):
 
 ```ts
-for (const part of parts) {
-  for (const [name, value] of Object.entries(part)) {
-    if (name in table) throw new Error(`Two manager modules export ${name}`);
-    table[name] = value;
-  }
-}
+const resolve = createResolve(state);
+const repoList = createRepoList(state, { resolve });
+const builders = createBuilders(state, { resolve });
+const live = createLiveSessions(state, { resolve, repoList, builders });
+// locks, settings-ops, agent-chats, group-ops, worktree-ops, cleanup-ops, in that order, each
+// taking only modules already built above it ...
 ```
 
-So `fn.send(...)` in the delegation module reaches `chatOps.send` without any import between them.
+So `deps.resolve.resolve(name)` inside `chat-ops.ts` reaches `resolve.ts`'s `resolve` function through a plain import and a plain parameter.
 
 ```mermaid
 flowchart LR
-  delegation["createDelegation(ctx: Ctx of 'send' | 'reset' | ...)"] -->|"ctx.fn.send"| table["ctx.fn (filled once)"]
-  table --> chatOps["createChatOps"]
-  table --> locks["createLocks"]
-  table --> resolve["createResolve"]
+  chatOps["createChatOps(state, { resolve, repoList, locks, agentChats, builders, live, sessions })"] -->|"deps.resolve.resolve(name)"| resolveMod["resolve.ts"]
+  chatOps -->|"deps.locks.lockedBy(...)"| locksMod["locks.ts"]
+  chatOps -->|"deps.sessions.sessionFor(...)"| sessionsMod["sessions.ts"]
 ```
 
-One rule follows from this. A factory must not call `fn` while it is being built, because the table is empty until `session-manager.ts` finishes the loop. Calls belong inside the functions a module returns.
+One edge stays late-bound on purpose. `sessions.ts` builds a chat's `Delegates`, whose tool closures call back into `delegation.ts`'s six functions (`run_repo`, `ask_agent`, `run_group`, and their matching removes). `sessions.ts` cannot import `delegation.ts`'s type — `delegation` depends on `chatOps`, and `chatOps` depends on `sessions`, so that import would close a cycle. `sessions.ts` declares its own `ToolCallbacks` type naming the six calls, and takes `callbacks: () => ToolCallbacks` instead of the object itself:
+
+```ts
+export type ToolCallbacks = {
+  runRepoChat(repo: string, prompt: string, callerName?: string, branch?: string): Promise<string>;
+  runAgentChat(callerName: string, agentName: string, prompt: string): Promise<string>;
+  runGroupChat(callerName: string, repos: string[], branch: string | null, prompt: string): Promise<string>;
+  removeGroupChat(group: string): Promise<string>;
+  removeWorktreeChat(worktree: string): Promise<string>;
+  clearRepoChat(repo: string): Promise<string>;
+};
+```
+
+`session-manager.ts` wires it with a getter that closes over a `let delegation` binding, set once `delegation.ts` is built (the last module):
+
+```ts
+let delegation: DelegationApi | null = null;
+const sessions = createSessions(state, { resolve, repoList, agentChats, builders, live }, () => {
+  if (delegation === null) throw new Error("The manager is still being built");
+  return delegation;
+});
+// ... chatOps built here ...
+delegation = createDelegation(state, { resolve, repoList, locks, agentChats, chatOps, worktreeOps, groups, live });
+```
+
+`DelegationApi` satisfies `ToolCallbacks` structurally, so typecheck — not an import — is what keeps the two in sync. One rule follows from this, the same rule D-33 had for `fn`: a factory must not call its `deps` (or, for `sessions.ts`, the `callbacks()` getter) while it is being built. The build order above already guarantees every `deps` value exists by the time a factory runs; `callbacks()` is the one call that is still checked at run time, because it is the one call made from inside a chat's tool, long after the manager finished building.
 
 ## Why
 
@@ -186,20 +210,19 @@ Run it after you move a file or add an import. A failure names the rule and the 
 
 ### Types (`npm run typecheck`)
 
-- `Ctx<K>` makes the list of functions a manager module calls part of its type. A new cross-module call that is not in the list does not compile. A removed call that is still listed shows up in review.
+- Each manager module's `deps` type names the other modules it calls. A new cross-module call that is not in `deps` does not compile. A removed call that is still listed shows up in review.
 - `Delegates` has optional members, so a missing tool is a missing value, not a flag.
 - `ManagerOptions` marks `agentRepos`, `customAgents` and `index` optional where the manager has a default or can do without.
 
 ### Runtime
 
-- The loop in `session-manager.ts` throws `Two manager modules export <name>` if two modules export the same function name. Without it, the last one would win silently.
 - The registry's `createUnavailableAgentService` fails each call with a plain `AgentCallError` when a provider has no adapter.
-- `ctx.fn` starts as `{} as Bound`. That is the one cast in the pattern, and it is explained in `context.ts`.
+- `sessions.ts`'s `callbacks()` getter throws `"The manager is still being built"` if called before `delegation` exists (D-34). It is the one run-time check left in the manager; every other wiring mistake is now a build-order compile error (a module cannot reference a `const` before its line runs).
 
 ### What the guards cannot see
 
-- **A call through `ctx.fn`.** dependency-cruiser sees imports, not property calls. Only the `Ctx<K>` key list keeps "who calls whom" true, so keep each list exact.
-- **A call to `fn` while a factory is being built.** It reaches an empty table and fails at run time. Nothing catches it earlier.
+- **The one late-bound edge (D-34).** `sessions.ts` calling `callbacks()` to reach `delegation.ts` is a closure, not an import, so `dependency-cruiser` cannot see it and cannot tell whether `ToolCallbacks` still matches `DelegationApi` — only `npm run typecheck`'s structural check does that. Every other manager-to-manager call is now a real import `check:boundaries` can see.
+- **A call to `callbacks()` before `delegation` is built.** It throws `"The manager is still being built"` instead of reaching a real object. The build order in `session-manager.ts` guarantees this never happens in a real run — the manager is always fully built before any chat can send a message — but nothing stops a bug from calling `callbacks()` from inside a not-yet-returned factory function by mistake.
 - **Mutable state in the root.** `index.ts` has a module-level `host` object and a `preview` window variable. They are the two pieces of root state that `openPreview` and `registerIpc` share.
 
 ### The check scripts
@@ -234,14 +257,14 @@ The `check:*` scripts are the proof that a seam holds. The ones that build a ser
 1. Add the function type and an optional member to `Delegates` in `tools/types.ts`.
 2. Build the tool in `tools/custom-tools.ts`, only when the member is present.
 3. Fill the member in `manager/sessions.ts`, for the kinds of chat that should get it. Capture the chat name in the closure.
-4. Add the manager function it calls to a manager module and to its type in `manager/api.ts`. See [custom-tools.md](custom-tools.md) for the tool side.
+4. Add the manager function it calls to a manager module and to that module's `XApi` type. If a chat's tool must reach `delegation.ts`, add the call to `ToolCallbacks` in `sessions.ts` as well. See [custom-tools.md](custom-tools.md) for the tool side.
 
 ### Add a manager module
 
-1. Add `XApi` to `manager/api.ts` and join it into `Bound`.
-2. Write `createX(ctx: Ctx<"a" | "b">)` and list only the functions it calls from other modules.
-3. Add it to `parts` in `session-manager.ts`. Do not import another manager module.
-4. Do not call `ctx.fn` in the factory body. Call it inside the returned functions.
+1. Write `export type XApi = { ... }` in the new module's own file, next to the functions it describes.
+2. Write `createX(state: ManagerState, deps: { a: AApi; b: BApi }): XApi`, naming only the other modules it calls, and import each one's type from its own file (`import type { AApi } from "./a.js";`).
+3. Build it in `session-manager.ts` after every module in `deps`, and before every module that will need it. If the new module needs something built after it in today's order, that is a sign the order (or the new module's placement) needs to change — see the dependency graph in Level 4 above.
+4. Do not call `deps.x.y()` in the factory body before `deps.x` is guaranteed to exist — which, following the build order above, is always true for everything except the one late-bound edge (`sessions.ts` → `delegation.ts`'s `ToolCallbacks`). A new late-bound edge should not be needed; if one seems necessary, it is worth asking whether the build order can be changed instead.
 
 ### Test something with a fake
 
@@ -271,4 +294,4 @@ The renderer has no injection. State is one reducer in `state.ts`, and the windo
 - [dependency-graph.md](dependency-graph.md): who imports whom, and when the graph has become a tangle
 - [ai-service.md](ai-service.md): how a send runs and how the agent is created
 - [custom-tools.md](custom-tools.md): the tools a chat may get
-- [decisions.md](decisions.md): D-2 for the SDK and D-33 for the chat folders and the import boundaries
+- [decisions.md](decisions.md): D-2 for the SDK, D-33 for the chat folders and the import boundaries, and D-34 for the manager's explicit module dependencies

@@ -1,3 +1,6 @@
+// Builds (or reuses) the live session of one chat: which provider, which tools, and its delegate closures.
+// The chat's tool calls back into delegation, so this module must not import delegation's type (that would
+// close a cycle through chat-ops). It declares the shape it needs instead (D-34).
 import { isAgentChatId } from "../../../shared/custom-agents.js";
 import { isBuilderId } from "../../../shared/instruction-draft.js";
 import {
@@ -11,52 +14,71 @@ import type { RepoSession } from "../session/session-types.js";
 import type { Delegates } from "../tools/types.js";
 import { sharedLines } from "../../instructions/instruction-index.js";
 import { NO_DIRTY } from "./types.js";
-import type { SessionsApi } from "./api.js";
-import type { Ctx } from "./context.js";
+import type { AgentChatsApi } from "./agent-chats.js";
+import type { BuildersApi } from "./builders.js";
+import type { ManagerState } from "./context.js";
+import type { LiveSessionsApi } from "./live-sessions.js";
+import type { RepoListApi } from "./repo-list.js";
+import type { ResolveApi } from "./resolve.js";
 
-type SessionsCalls =
-  | "agentBinding"
-  | "builderBinding"
-  | "builderRecord"
-  | "clearRepoChat"
-  | "dropBuilderFiles"
-  | "publishDraft"
-  | "releaseCaller"
-  | "removeGroupChat"
-  | "removeWorktreeChat"
-  | "resolve"
-  | "runAgentChat"
-  | "runGroupChat"
-  | "runRepoChat"
-  | "workspaceRoot"
-  | "hasOwnChat";
+export type SessionsApi = {
+  sharedBlock(repoPath: string): string[];
+  sessionFor(name: string): Promise<RepoSession>;
+};
 
-export function createSessions(ctx: Ctx<SessionsCalls>): SessionsApi {
-  const { options, store, files, emit, sessions, fn } = ctx;
+/** The six delegation calls a chat's tools can reach. `createDelegation`'s return type satisfies this
+ * structurally (checked by typecheck), so the two stay in sync without an import between them. */
+export type ToolCallbacks = {
+  runRepoChat(
+    repo: string,
+    prompt: string,
+    callerName?: string,
+    branch?: string,
+  ): Promise<string>;
+  runAgentChat(
+    callerName: string,
+    agentName: string,
+    prompt: string,
+  ): Promise<string>;
+  runGroupChat(
+    callerName: string,
+    repos: string[],
+    branch: string | null,
+    prompt: string,
+  ): Promise<string>;
+  removeGroupChat(group: string): Promise<string>;
+  removeWorktreeChat(worktree: string): Promise<string>;
+  clearRepoChat(repo: string): Promise<string>;
+};
+
+export function createSessions(
+  state: ManagerState,
+  deps: {
+    resolve: ResolveApi;
+    repoList: RepoListApi;
+    agentChats: AgentChatsApi;
+    builders: BuildersApi;
+    live: LiveSessionsApi;
+  },
+  callbacks: () => ToolCallbacks,
+): SessionsApi {
+  const { options, store, files, emit, sessions } = state;
+  const { resolve, repoList, agentChats, builders, live } = deps;
 
   // Both providers get the same workspace lines today.
   function sharedBlock(repoPath: string): string[] {
     if (options.index === undefined) return [];
     try {
-      const root = fn.workspaceRoot();
+      const root = resolve.workspaceRoot();
       return root === repoPath ? [] : sharedLines(options.index(root));
     } catch {
       return [];
     }
   }
 
-  /** Drops the live session of a chat. The caller has already decided the chat may stop. */
-  async function disposeSession(name: string): Promise<void> {
-    const session = sessions.get(name);
-    sessions.delete(name);
-    if (session === undefined) return;
-    fn.releaseCaller(name);
-    await session.dispose();
-  }
-
   async function sessionFor(name: string): Promise<RepoSession> {
-    const repo = fn.resolve(name);
-    const chatId = fn.hasOwnChat(name) ? name : undefined;
+    const repo = resolve.resolve(name);
+    const chatId = repoList.hasOwnChat(name) ? name : undefined;
     // A chat with history keeps its provider. A new chat takes the active one.
     const provider = store.readChat(repo.path, chatId).provider ?? store.view().provider;
     const current = sessions.get(repo.name);
@@ -68,30 +90,30 @@ export function createSessions(ctx: Ctx<SessionsCalls>): SessionsApi {
       return current;
     if (current) {
       sessions.delete(repo.name);
-      fn.releaseCaller(repo.name);
+      live.releaseCaller(repo.name);
       await current.dispose();
     }
     const builder = isBuilderId(name);
     const agent = isAgentChatId(name)
-      ? fn.agentBinding(name, repo.path)
+      ? agentChats.agentBinding(name, repo.path)
       : builder
-        ? fn.builderBinding(name, fn.builderRecord(name))
+        ? builders.builderBinding(name, resolve.builderRecord(name))
         : undefined;
     // Every chat can ask a custom agent. Only a custom agent chat can run a repo chat. A builder only proposes.
     const delegates: Delegates = builder
-      ? { propose: (draft) => fn.publishDraft(name, draft) }
+      ? { propose: (draft) => builders.publishDraft(name, draft) }
       : {
           runAgent: (agentName, prompt) =>
-            fn.runAgentChat(name, agentName, prompt),
+            callbacks().runAgentChat(name, agentName, prompt),
           ...(isAgentChatId(name)
             ? {
                 runRepo: (repoName, prompt, branch) =>
-                  fn.runRepoChat(repoName, prompt, name, branch),
+                  callbacks().runRepoChat(repoName, prompt, name, branch),
                 runGroup: (repos, branch, prompt) =>
-                  fn.runGroupChat(name, repos, branch, prompt),
-                removeWorktree: (id) => fn.removeWorktreeChat(id),
-                removeGroup: (group) => fn.removeGroupChat(group),
-                clearRepo: (repoName) => fn.clearRepoChat(repoName),
+                  callbacks().runGroupChat(name, repos, branch, prompt),
+                removeWorktree: (id) => callbacks().removeWorktreeChat(id),
+                removeGroup: (group) => callbacks().removeGroupChat(group),
+                clearRepo: (repoName) => callbacks().clearRepoChat(repoName),
               }
             : {}),
         };
@@ -134,24 +156,5 @@ export function createSessions(ctx: Ctx<SessionsCalls>): SessionsApi {
     return session;
   }
 
-  function existing(name: string): RepoSession | null {
-    const repo = fn.resolve(name);
-    const current = sessions.get(repo.name);
-    if (current === undefined || current.path() !== repo.path) return null;
-    return current;
-  }
-
-  async function disposeAll(): Promise<void> {
-    const closing = [...sessions.entries()];
-    sessions.clear();
-    await Promise.all(
-      closing.map(async ([name, session]) => {
-        fn.releaseCaller(name);
-        await session.dispose();
-      }),
-    );
-    fn.dropBuilderFiles();
-  }
-
-  return { sharedBlock, disposeSession, sessionFor, existing, disposeAll };
+  return { sharedBlock, sessionFor };
 }
