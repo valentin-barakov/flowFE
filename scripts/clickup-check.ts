@@ -7,9 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import type { ChatStateName, RepoListItem, Settings } from "../src/shared/ipc.ts";
 import {
+  CLICKUP_COLUMNS,
   CLICKUP_PAGE_SIZE,
   CLICKUP_TASK_ID,
   CLICKUP_TOKEN,
+  clickupColumn,
   clickupReady,
   clickupStatusCategory,
   clickupTaskUrl,
@@ -149,6 +151,34 @@ test("a status type maps to a category and a column", () => {
   assert.equal(ticketColumn("code review", "In Progress"), "review");
   assert.equal(ticketColumn("open", ""), "todo");
   assert.equal(ticketColumn("mystery", ""), "progress");
+});
+
+test("testing and qa passed have their own ClickUp columns", () => {
+  assert.deepEqual(
+    CLICKUP_COLUMNS.map((column) => column.label),
+    ["To Do", "In Progress", "In Review", "Testing", "QA Passed"],
+  );
+  assert.equal(clickupColumn("testing", "In Progress"), "testing");
+  assert.equal(clickupColumn("Testing", "In Progress"), "testing");
+  assert.equal(clickupColumn("QA Passed", "In Progress"), "qaPassed");
+  assert.equal(clickupColumn("code review", "In Progress"), "review");
+  assert.equal(clickupColumn("to do", "To Do"), "todo");
+  assert.equal(clickupColumn("in progress", "In Progress"), "progress");
+});
+
+test("a done task is kept only when its status is qa passed", () => {
+  const rows = [
+    {
+      id: "86abd1",
+      name: "Verified",
+      status: { status: "qa passed", type: "done" },
+    },
+    { id: "86abd2", name: "Shipped", status: { status: "done", type: "done" } },
+  ];
+  assert.deepEqual(
+    parseTasksResponse({ tasks: rows })?.tasks.map((task) => task.id),
+    ["86abd1"],
+  );
 });
 
 test("a task response keeps good open rows and falls back for the last page", () => {

@@ -5,6 +5,7 @@ import {
   issueBrowseUrl,
   jiraReady,
   siteLabel,
+  TICKET_COLUMNS,
   ticketColumn,
   type TicketColumn,
 } from "../../shared/jira.js";
@@ -167,6 +168,7 @@ export function JiraTickets({ status, onBack, onSetup, onImplement, settingsOpen
     }
     return (
       <TicketBoard
+        order={TICKET_COLUMNS}
         columns={columns}
         next={load.next}
         loadingMore={loadingMore}

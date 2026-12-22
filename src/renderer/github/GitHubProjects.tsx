@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { itemUrl, projectColumn, projectsReady, shortRepoName } from "../../shared/github.js";
 import { summaryTicket } from "../../shared/implement.js";
 import type { GithubItem, GithubStatus } from "../../shared/ipc.js";
-import type { TicketColumn } from "../../shared/jira.js";
+import { TICKET_COLUMNS, type TicketColumn } from "../../shared/jira.js";
 import type { ImplementInput } from "../implement/types.js";
 import { ImplementSettingsButton } from "../implement/ImplementSettingsButton.js";
 import { useImplementClick } from "../implement/use-implement-click.js";
@@ -166,6 +166,7 @@ export function GitHubProjects({ status, onBack, onSetup, onImplement, settingsO
     for (const item of load.items) columns[projectColumn(item.status)].push(item);
     return (
       <TicketBoard
+        order={TICKET_COLUMNS}
         columns={columns}
         next={load.next}
         loadingMore={loadingMore}
