@@ -82,7 +82,7 @@ export function useSetup(options: {
   }, []);
 
   useEffect(() => {
-    if (!keySet || (modelsScreen !== "setup" && modelsScreen !== "chat")) return;
+    if (!keySet || (modelsScreen !== "setup" && modelsScreen !== "chat" && modelsScreen !== "instructions")) return;
     let cancelled = false;
     void window.flow.invoke("flow:models.list", {}).then((result) => {
       if (cancelled) return;

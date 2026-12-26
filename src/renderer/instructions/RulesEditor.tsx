@@ -212,6 +212,7 @@ export function RulesEditor({ repo, builder: api, showScope, onChanged, onDirty 
         api={api}
         scope={scope}
         editing={builder.editing}
+        current={builder.editing === null ? null : { kind: "rule", ...draft }}
         showScope={showScope && builder.editing === null}
         onScope={changeScope}
         replaces={draftName !== undefined && rules.some((rule) => rule.name === draftName)}

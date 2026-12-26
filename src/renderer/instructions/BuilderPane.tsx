@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { draftFile, type InstructionDraft, type InstructionKind, type InstructionScope } from "../../shared/instruction-draft.js";
+import { draftFile, type InstructionDraft, type InstructionDraftShape, type InstructionKind, type InstructionScope } from "../../shared/instruction-draft.js";
 import { BlockView } from "../chat/BlockView.js";
 import { buildBlocks } from "../chat/segments.js";
 import { useStickToBottom } from "../chat/use-stick-to-bottom.js";
@@ -26,6 +26,8 @@ type BuilderPaneProps = {
   kind: InstructionKind;
   /** The saved file this builder changes, or null when it writes a new one. */
   editing: string | null;
+  /** The saved file named by `editing`, previewed until there is a proposal. */
+  current: InstructionDraftShape | null;
   api: BuilderApi;
   scope: InstructionScope;
   showScope: boolean;
@@ -67,6 +69,7 @@ export function BuilderPane(props: BuilderPaneProps) {
   }, [proposal, scope]);
   const noun = kind === "skill" ? "skill" : "rule";
   const editing = props.editing;
+  const scopeLabel = scope === "workspace" ? "Workspace folder" : "This repo";
 
   async function send(value: string): Promise<void> {
     const trimmed = value.trim();
@@ -225,10 +228,17 @@ export function BuilderPane(props: BuilderPaneProps) {
       <section className="builder-side" aria-label="Preview">
         {props.showScope ? <ScopeSwitch scope={scope} disabled={saving} onScope={props.onScope} /> : null}
         {proposal === null ? (
-          <p className="meta">The draft appears here. Nothing is saved until you click Save.</p>
+          props.current === null ? (
+            <p className="meta">The draft appears here. Nothing is saved until you click Save.</p>
+          ) : (
+            <>
+              <p className="meta">The saved {noun}. A draft replaces it here, and nothing changes until you click Save.</p>
+              <InstructionPreview draft={props.current} scopeLabel={scopeLabel} />
+            </>
+          )
         ) : (
           <>
-            <InstructionPreview draft={proposal} scopeLabel={scope === "workspace" ? "Workspace folder" : "This repo"} />
+            <InstructionPreview draft={proposal} scopeLabel={scopeLabel} />
             {props.replaces ? <p className="warn">Saving replaces the existing {noun} at {draftFile(proposal)}.</p> : null}
             {scope === "workspace" && props.shadowed ? (
               <p className="warn">This repo has its own {noun} with that name. It wins in this repo.</p>

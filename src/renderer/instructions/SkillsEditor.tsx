@@ -200,6 +200,7 @@ export function SkillsEditor({ repo, builder: api, showScope, onChanged, onDirty
         api={api}
         scope={scope}
         editing={builder.editing}
+        current={builder.editing === null ? null : { kind: "skill", ...draft }}
         showScope={showScope && builder.editing === null}
         onScope={changeScope}
         replaces={draftName !== undefined && skills.some((skill) => skill.name === draftName)}
