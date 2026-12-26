@@ -1,5 +1,9 @@
 import type { Answers, Failure } from "../../shared/ipc.js";
-import type { InstructionDraft, InstructionKind } from "../../shared/instruction-draft.js";
+import type {
+  InstructionDraft,
+  InstructionKind,
+  InstructionTarget,
+} from "../../shared/instruction-draft.js";
 import type { ChatSlice, ModelChoice } from "../state.js";
 
 export type SaveOutcome = { ok: true; pending: boolean } | { ok: false; message: string };
@@ -11,7 +15,8 @@ export type BuilderApi = {
   models: ModelChoice[];
   /** The app model. A builder with no pick of its own uses this one. Empty when none is set. */
   defaultModel: string;
-  start(repo: string, kind: InstructionKind): Promise<{ name: string } | { error: string }>;
+  /** With `edit` the builder changes that saved file. */
+  start(repo: string, kind: InstructionKind, edit?: InstructionTarget): Promise<{ name: string } | { error: string }>;
   send(name: string, text: string): Promise<Failure | null>;
   stop(name: string): Promise<void>;
   answer(name: string, questionId: string, answers: Answers): Promise<string | null>;

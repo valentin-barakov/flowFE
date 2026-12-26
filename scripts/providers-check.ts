@@ -22,11 +22,14 @@ import {
 import { AgentCallError } from "../src/main/chat/agent/errors.ts";
 import type { AgentHooks, AgentService } from "../src/main/chat/agent/types.ts";
 import { createSessionManager } from "../src/main/chat/manager/session-manager.ts";
+import { buildAgentPrompt } from "../src/main/chat/prompts/agent-prompt.ts";
 import { buildPrompt, linesFor } from "../src/main/chat/prompts/prompt.ts";
 import { SessionError } from "../src/main/chat/session/session-error.ts";
 import { customTools } from "../src/main/chat/tools/custom-tools.ts";
 import { SONNET_MODEL } from "../src/main/chat/agent/cursor/cursor-options.ts";
+import { buildInstructionIndex } from "../src/main/instructions/instruction-index.ts";
 import { createRulesSkills } from "../src/main/instructions/rules-skills-service.ts";
+import { createCustomAgentStore } from "../src/main/store/agent-store.ts";
 import {
   createSettingsStore,
   type SecretBox,
@@ -498,3 +501,135 @@ test("Setup cannot select a provider that is not in this build", async () => {
     await manager.shutdown();
   }
 });
+
+test("a repo chat is told the picked reviews folder, and only when one is picked", async () => {
+  const store = freshStore();
+  store.save({ folder: box.root, model: "composer" });
+  store.setKey("cursor-key");
+  const prompts: string[] = [];
+  let reviews: string | null = null;
+  const manager = createSessionManager({
+    store,
+    worktrees: createWorktreeStore({ userDataDir: data }),
+    files: { seenDirty: () => 0, clearDirty: () => undefined },
+    emit: () => undefined,
+    listModels: async () => [],
+    reviewsDir: () => reviews,
+    createAgents: () => ({
+      ...fakeAgents("cursor", []),
+      async beginSend(input) {
+        prompts.push(input.prompt);
+        input.onEvent({ type: "done", stopReason: "end" });
+      },
+    }),
+  });
+  try {
+    await manager.send("api", "review it");
+    await settled(() => manager.state("api").state, "ready");
+    reviews = "/tmp/my reviews";
+    await manager.send("api", "again");
+    await settled(() => manager.state("api").state, "ready");
+    assert.deepEqual(prompts, [
+      buildPrompt("review it", null),
+      buildPrompt("again", null, [
+        "Save pull request reviews under /tmp/my reviews",
+      ]),
+    ]);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("a custom agent chat gets the reviews folder line only when one is picked", () => {
+  const input = {
+    agentName: "A",
+    prompt: "",
+    skills: [],
+    memoryFile: "/m.md",
+    workspaceRoot: "/w",
+    text: "go",
+    seed: null,
+  };
+  const without = buildAgentPrompt(input);
+  assert.equal(buildAgentPrompt({ ...input, reviewsDir: null }), without);
+  assert.equal(without.includes("Save pull request reviews"), false);
+  assert.ok(
+    buildAgentPrompt({ ...input, reviewsDir: "/r" }).includes(
+      "\nSave pull request reviews under /r\n\ngo",
+    ),
+  );
+});
+
+test("a /name in the message points the agent at that skill's file, and the repo's wins", async () => {
+  const store = freshStore();
+  store.save({ folder: box.root, model: "composer" });
+  store.setKey("cursor-key");
+  const workspaceSkills = path.join(box.root, ".cursor", "skills");
+  const repoSkills = path.join(repoPath, ".cursor", "skills");
+  const userSkills = path.join(box.root, "user-skills");
+  const write = (dir: string, name: string): void => {
+    mkdirSync(path.join(dir, name), { recursive: true });
+    writeFileSync(
+      path.join(dir, name, "SKILL.md"),
+      `---\nname: ${name}\ndescription: d\n---\n\nb\n`,
+    );
+  };
+  write(workspaceSkills, "ship");
+  write(repoSkills, "ship");
+  write(userSkills, "notes");
+  const files = createRulesSkills();
+  const prompts: string[] = [];
+  const manager = createSessionManager({
+    store,
+    worktrees: createWorktreeStore({ userDataDir: data }),
+    files: { seenDirty: () => 0, clearDirty: () => undefined },
+    emit: () => undefined,
+    listModels: async () => [],
+    index: (root) => buildInstructionIndex(files, root),
+    customAgents: createCustomAgentStore({
+      userDataDir: data,
+      userSkillsDir: userSkills,
+    }),
+    createAgents: () => ({
+      ...fakeAgents("cursor", []),
+      async beginSend(input) {
+        prompts.push(input.prompt);
+        input.onEvent({ type: "done", stopReason: "end" });
+      },
+    }),
+  });
+  try {
+    assert.deepEqual(manager.skillMenu(["api"]), [
+      { name: "notes", description: "d", from: "yours" },
+      { name: "ship", description: "d", from: "repo" },
+    ]);
+    assert.deepEqual(
+      manager.skillMenu([]).map((skill) => `${skill.name}:${skill.from}`),
+      ["notes:yours", "ship:workspace"],
+    );
+
+    await manager.send("api", "/ship it");
+    await settled(() => manager.state("api").state, "ready");
+    assert.ok(
+      (prompts[0] ?? "").includes(
+        `- /ship: ${path.join(repoSkills, "ship", "SKILL.md")}`,
+      ),
+    );
+    assert.ok((prompts[0] ?? "").endsWith("\n\n/ship it"));
+    const sent = store.readChat(repoPath).messages[0];
+    assert.equal(sent?.role === "user" ? sent.text : "", "/ship it");
+
+    await manager.send("api", "no skill /nothing");
+    await settled(() => manager.state("api").state, "ready");
+    assert.equal(
+      (prompts[1] ?? "").includes("The user named these skills"),
+      false,
+    );
+  } finally {
+    await manager.shutdown();
+    rmSync(path.join(box.root, ".cursor"), { recursive: true, force: true });
+    rmSync(path.join(repoPath, ".cursor"), { recursive: true, force: true });
+    rmSync(userSkills, { recursive: true, force: true });
+  }
+});
+

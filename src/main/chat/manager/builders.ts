@@ -1,9 +1,13 @@
 // A builder chat's lifecycle: start, bind its prompt, publish a draft, change its model, discard it.
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import {
+  draftFile,
   isBuilderId,
   type InstructionDraft,
   type InstructionKind,
+  type InstructionTarget,
 } from "../../../shared/instruction-draft.js";
 import { SessionError } from "../session/session-error.js";
 import type { AgentBinding } from "../session/session-types.js";
@@ -16,11 +20,24 @@ export type BuildersApi = {
   builderBinding(name: string, record: BuilderRecord): AgentBinding;
   publishDraft(name: string, draft: InstructionDraft): void;
   freshBuilderId(): string;
-  startBuilder(repo: string, kind: InstructionKind): { name: string };
+  startBuilder(repo: string, kind: InstructionKind, edit?: InstructionTarget): { name: string };
   discardBuilder(name: string): Promise<void>;
   setBuilderModel(name: string, model: string): void;
   dropBuilderFiles(): void;
 };
+
+/** The absolute path of the saved file an edit builder changes. */
+function savedFile(
+  kind: InstructionKind,
+  edit: InstructionTarget,
+  repoPath: string,
+  root: string,
+): string {
+  return path.join(
+    edit.scope === "workspace" ? root : repoPath,
+    draftFile({ kind, name: edit.name }),
+  );
+}
 
 export function createBuilders(
   state: ManagerState,
@@ -38,6 +55,18 @@ export function createBuilders(
           kind: record.kind,
           repoPath: record.repoPath,
           workspaceRoot: record.root,
+          edit:
+            record.edit === null
+              ? null
+              : {
+                  name: record.edit.name,
+                  file: savedFile(
+                    record.kind,
+                    record.edit,
+                    record.repoPath,
+                    record.root,
+                  ),
+                },
           text,
           seed,
         }),
@@ -46,8 +75,12 @@ export function createBuilders(
   }
 
   function publishDraft(name: string, draft: InstructionDraft): void {
-    if (!builders.has(name)) return; // discarded while the tool ran
-    emit({ type: "builder.draft", repo: name, draft });
+    const record = builders.get(name);
+    if (record === undefined) return; // discarded while the tool ran
+    // An edit saves back to the file it opened, whatever name the agent passed.
+    const named =
+      record.edit === null ? draft : { ...draft, name: record.edit.name };
+    emit({ type: "builder.draft", repo: name, draft: named });
   }
 
   function freshBuilderId(): string {
@@ -57,7 +90,7 @@ export function createBuilders(
     }
   }
 
-  function startBuilder(repo: string, kind: InstructionKind): { name: string } {
+  function startBuilder(repo: string, kind: InstructionKind, edit?: InstructionTarget): { name: string } {
     if (flags.shuttingDown)
       throw new SessionError("not_ready", "The app is closing", false);
     if (isBuilderId(repo))
@@ -73,11 +106,16 @@ export function createBuilders(
         false,
       );
     const target = resolve.resolve(repo);
+    const root = resolve.workspaceRoot();
+    if (edit !== undefined && !existsSync(savedFile(kind, edit, target.path, root))) {
+      throw new SessionError("not_found", `That ${kind} is missing`, false);
+    }
     const name = freshBuilderId();
     builders.set(name, {
       repoPath: target.path,
-      root: resolve.workspaceRoot(),
+      root,
       kind,
+      edit: edit ?? null,
       model: null,
     });
     return { name };

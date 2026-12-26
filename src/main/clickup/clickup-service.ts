@@ -9,6 +9,7 @@ import {
   CLICKUP_PAGE_SIZE,
   CLICKUP_TASK_ID,
   CLICKUP_WORKSPACE_ID,
+  clickupColumn,
   clickupStatusCategory,
   clickupTaskUrl,
   clickupTaskUrlFor,
@@ -133,7 +134,8 @@ export type ClickupOptions = {
 
 /**
  * Reads a task-list response. A row that does not parse, whose id is odd, or whose status
- * type is done or closed is skipped. `lastPage` falls back to "fewer than a full page".
+ * type is done or closed is skipped, except a `qa passed` task. `lastPage` falls back to
+ * "fewer than a full page".
  */
 export function parseTasksResponse(
   body: unknown,
@@ -145,11 +147,13 @@ export function parseTasksResponse(
     const row = ApiTaskSchema.safeParse(raw);
     if (!row.success || !CLICKUP_TASK_ID.test(row.data.id)) continue;
     const type = row.data.status?.type;
-    if (isFinishedStatusType(type)) continue;
+    const status = row.data.status?.status ?? "";
+    if (isFinishedStatusType(type) && clickupColumn(status, "") !== "qaPassed")
+      continue;
     tasks.push({
       id: row.data.id,
       name: clip(row.data.name ?? "", 500),
-      status: clip(row.data.status?.status ?? "", 100),
+      status: clip(status, 100),
       statusCategory: clickupStatusCategory(type),
       list: clip(row.data.list?.name ?? "", 200),
       updated: isoFromMillis(row.data.date_updated),

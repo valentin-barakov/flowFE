@@ -21,6 +21,9 @@ export type InstructionKind = z.infer<typeof InstructionKindSchema>;
 export const InstructionScopeSchema = z.enum(["repo", "workspace"]);
 export type InstructionScope = z.infer<typeof InstructionScopeSchema>;
 
+/** A saved skill or rule that a builder chat changes. */
+export type InstructionTarget = { name: string; scope: InstructionScope };
+
 const DraftName = z.string().regex(SKILL_NAME, "Use a lowercase name: letters, numbers, and hyphens").max(64);
 const DraftDescription = z
   .string()

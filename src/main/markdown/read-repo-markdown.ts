@@ -1,4 +1,4 @@
-// Reads one markdown file that lives inside one repo. Main process only.
+// Reads a `.md` file inside one repo or that repo's review folder. Main process only.
 // The window sends a path as written in the chat. This file decides whether it may be read.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -33,7 +33,7 @@ export type MarkdownRequest = {
 export type ResolvedMarkdown = {
   /** Real path of the file. Never leaves main. */
   file: string;
-  /** Path from the repo root, with `/` separators. */
+  /** Path from the repo root, with `/` separators. Starts with `..` for a file in the review folder. */
   relativePath: string;
 };
 
@@ -51,7 +51,17 @@ export function isInside(root: string, real: string): boolean {
   return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-function check(root: string, candidate: string): ResolvedMarkdown {
+/** The real path of `folder`, or null when it was not given or is missing. */
+function realFolder(folder: string | undefined): string | null {
+  if (folder === undefined) return null;
+  try {
+    return realpathSync(folder);
+  } catch {
+    return null;
+  }
+}
+
+function check(root: string, reviews: string | null, candidate: string): ResolvedMarkdown {
   let real: string;
   try {
     real = realpathSync(candidate);
@@ -59,7 +69,7 @@ function check(root: string, candidate: string): ResolvedMarkdown {
     throw new MarkdownError("not_found", NOT_FOUND);
   }
   const relative = path.relative(root, real);
-  if (!isInside(root, real)) {
+  if (!isInside(root, real) && (reviews === null || !isInside(reviews, real))) {
     throw new MarkdownError("not_allowed", NOT_MARKDOWN);
   }
   if (path.extname(real).toLowerCase() !== ".md") throw new MarkdownError("not_allowed", NOT_MARKDOWN);
@@ -77,28 +87,36 @@ function check(root: string, candidate: string): ResolvedMarkdown {
 }
 
 /**
- * The real file for `request` inside `repoPath`. A candidate that does not exist is skipped.
- * A candidate that exists but is outside the repo, not a regular `.md` file, or too big is refused at once.
+ * The real file for `request` inside `repoPath`, or inside `reviewsDir` when that is given.
+ * A candidate that does not exist is skipped. A candidate that exists but is outside both, not a
+ * regular `.md` file, or too big is refused at once.
  */
-export function resolveRepoMarkdown(repoPath: string, request: MarkdownRequest): ResolvedMarkdown {
+export function resolveRepoMarkdown(
+  repoPath: string,
+  request: MarkdownRequest,
+  reviewsDir?: string,
+): ResolvedMarkdown {
   let root: string;
   try {
     root = realpathSync(repoPath);
   } catch {
     throw new MarkdownError("not_found", NOT_FOUND);
   }
+  const reviews = realFolder(reviewsDir);
   for (const candidate of candidates(root, request)) {
     try {
-      return check(root, candidate);
+      return check(root, reviews, candidate);
     } catch (error) {
-      if (error instanceof MarkdownError && error.code === "not_found") continue;
+      if (error instanceof MarkdownError && error.code === "not_found")
+        continue;
       throw error;
     }
   }
   throw new MarkdownError("not_found", NOT_FOUND);
 }
 
-export type WorkspaceRepo = { name: string; path: string };
+/** `reviews` is the folder that holds this repo's saved PR reviews. It may be outside the repo. */
+export type WorkspaceRepo = { name: string; path: string; reviews?: string };
 
 export type LocatedMarkdown = {
   /** The repo that owns the file. May differ from the chat's repo. */
@@ -107,15 +125,17 @@ export type LocatedMarkdown = {
   relativePath: string;
 };
 
-function owner(repos: readonly WorkspaceRepo[], real: string): WorkspaceRepo | null {
+function owner(
+  repos: readonly WorkspaceRepo[],
+  real: string,
+): WorkspaceRepo | null {
   for (const repo of repos) {
-    let root: string;
-    try {
-      root = realpathSync(repo.path);
-    } catch {
-      continue;
-    }
-    if (isInside(root, real)) return repo;
+    const root = realFolder(repo.path);
+    if (root !== null && isInside(root, real)) return repo;
+  }
+  for (const repo of repos) {
+    const reviews = realFolder(repo.reviews);
+    if (reviews !== null && isInside(reviews, real)) return repo;
   }
   return null;
 }
@@ -142,14 +162,18 @@ export function locateWorkspaceMarkdown(
     }
     const found = owner(workspace.repos, real);
     if (found === null) throw new MarkdownError("not_allowed", OUTSIDE_REPOS);
-    const resolved = resolveRepoMarkdown(found.path, { path: real });
+    const resolved = resolveRepoMarkdown(found.path, { path: real }, found.reviews);
     return { repo: found.name, relativePath: resolved.relativePath };
   }
   throw new MarkdownError("not_found", NOT_FOUND);
 }
 
-export function readRepoMarkdown(repoPath: string, request: MarkdownRequest): { text: string; relativePath: string } {
-  const resolved = resolveRepoMarkdown(repoPath, request);
+export function readRepoMarkdown(
+  repoPath: string,
+  request: MarkdownRequest,
+  reviewsDir?: string,
+): { text: string; relativePath: string } {
+  const resolved = resolveRepoMarkdown(repoPath, request, reviewsDir);
   let bytes: Buffer;
   try {
     bytes = readFileSync(resolved.file);

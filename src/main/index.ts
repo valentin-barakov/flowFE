@@ -112,16 +112,19 @@ function start(): void {
     // Only https://github.com/settings/tokens/new?... (a fixed table) and
     // https://github.com/<owner>/<repo>/(pull|issues)/<n>, both built in github-service, reach this function.
     openExternal: (url) => shell.openExternal(url),
-    // reviewFile only returns <checkout>/pr-reviews/<number>.md. The preview opens that relative path.
-    reviewFile: (repo, number) => {
+    // reviewFile only returns <reviews folder>/<repo>/gh/<number>.md for a workspace checkout.
+    reviewFile: (repo, number, reviewsDir) => {
       const checkout = localRepoPath(repo, workspaceRepos());
       if (checkout === null) return null;
-      return existingReviewFile(checkout, number);
+      return existingReviewFile(checkout, number, reviewsDir);
     },
-    // Only the repo name (`.` or a child folder) reaches the preview. The window never gets a path.
+    // Only the repo name (`.` or a child folder) reaches the main window. It never gets a path.
     localRepoName: (repo) => localRepoName(repo, workspaceRepos()),
-    openMarkdown: (repo, relativePath) => {
-      host.openPreview(repo, relativePath);
+    openMarkdown: (repo, file) => {
+      const root = workspaceRepos().find((entry) => entry.name === repo)?.path;
+      if (root === undefined) throw new Error("Unknown repo");
+      // The preview gets a path relative to the checkout, never an absolute one (D-21).
+      host.openPreview(repo, path.relative(root, file));
     },
   });
   const providers = createProviderRegistry();
@@ -143,6 +146,7 @@ function start(): void {
     createAgents: (ask, delegates, provider) => providers.create(provider, { ask, ...delegates }),
     customAgents,
     index: (root) => buildInstructionIndex(files, root),
+    reviewsDir: () => github.status().reviewsDir,
   });
   registerIpc(host, manager, files, jira, clickup, github, customAgents, implement);
   attach(createMainWindow(distDir));

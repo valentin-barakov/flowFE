@@ -1,3 +1,5 @@
+import { GROUP_MAX_REPOS } from "../../shared/ipc.js";
+import { findMentions } from "../../shared/mention.js";
 import type { GroupPrompt, WorktreePrompt } from "../state.js";
 import { GroupWorktreeDialog } from "./GroupWorktreeDialog.js";
 import { MentionComposer } from "./MentionComposer.js";
@@ -44,14 +46,17 @@ export function NewChat({
   onWorktreeCreate,
   onWorktreeCancel,
 }: NewChatProps) {
+  const mentioned = [...new Set(findMentions(draft).map((hit) => hit.name))]
+    .filter((name) => repos.includes(name))
+    .slice(0, GROUP_MAX_REPOS);
   return (
     <section className="home">
       <div className="titles">
         <h2>New chat</h2>
         <p className="lead">
           {pickFolder
-            ? "Type the folder name after @, pick it from the list, then Send."
-            : "Type @ and a repo name. Add more @repos to work in several at once."}
+            ? "Type the folder name after @, pick it from the list, then Send. Type / to use a skill."
+            : "Type @ and a repo name. Add more @repos to work in several at once. Type / to use a skill."}
         </p>
       </div>
       {notice ? <p className="notice">{notice}</p> : null}
@@ -69,6 +74,7 @@ export function NewChat({
           id="home-draft"
           value={draft}
           repos={repos}
+          skillChats={mentioned}
           disabled={pending}
           placeholder="Message a repo with @api"
           autoFocus={pickFolder}

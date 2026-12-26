@@ -1,4 +1,4 @@
-// github.bin holds two optional tokens, their logins, and the picked repos and projects,
+// github.bin holds two optional tokens, their logins, the picked repos and projects, and the reviews folder,
 // encrypted with safeStorage. The window never sees a token.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -23,8 +23,12 @@ const GithubDataSchema = z.object({
   repoLogin: z.string().nullable(),
   projectToken: z.string().nullable(),
   projectLogin: z.string().nullable(),
-  selectedRepos: z.array(z.string().refine(isRepoFullName)).max(MAX_SELECTED_REPOS),
+  selectedRepos: z
+    .array(z.string().refine(isRepoFullName))
+    .max(MAX_SELECTED_REPOS),
   selectedProjects: z.array(ProjectRefSchema).max(MAX_SELECTED_PROJECTS),
+  /** The folder picked for saved PR reviews. Null means `pr-reviews` next to each repo. */
+  reviewsDir: z.string().nullable().default(null),
 });
 
 export type GithubData = z.infer<typeof GithubDataSchema>;
@@ -36,6 +40,7 @@ const EMPTY_DATA: GithubData = {
   projectLogin: null,
   selectedRepos: [],
   selectedProjects: [],
+  reviewsDir: null,
 };
 
 export type GithubStore = {

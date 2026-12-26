@@ -155,9 +155,13 @@ export function SkillsEditor({ repo, builder: api, showScope, onChanged, onDirty
       name: proposal.name,
       description: proposal.description,
       body: proposal.body,
+      ...(builder.editing !== null ? { preserveFrontMatter: true } : {}),
     });
     if (!result.ok) return { ok: false, message: result.error.message };
     builder.markSaved(proposal, scope);
+    // The form behind the builder shows this file. Without this, its next Save puts the old text back.
+    if (builder.editing !== null)
+      adopt(toDraft(result.value), result.value.name, false);
     const current = ++token.current;
     await loadList(current);
     return { ok: true, pending: await onChanged() };
@@ -165,8 +169,20 @@ export function SkillsEditor({ repo, builder: api, showScope, onChanged, onDirty
 
   async function editManually(proposal: InstructionDraft): Promise<void> {
     if (proposal.kind !== "skill") return;
+    const editing = builder.editing !== null;
     await builder.end();
-    const next: Draft = { name: proposal.name, description: proposal.description, body: proposal.body };
+    const next: Draft = {
+      name: proposal.name,
+      description: proposal.description,
+      body: proposal.body,
+    };
+    if (editing) {
+      // The file stays selected and its saved text stays the baseline.
+      setDraft(next);
+      setError(null);
+      setStatus(null);
+      return;
+    }
     token.current += 1;
     adopt(next, null, true);
     setBaseline(JSON.stringify(EMPTY)); // the form starts dirty, so Save is enabled
@@ -183,7 +199,9 @@ export function SkillsEditor({ repo, builder: api, showScope, onChanged, onDirty
         kind="skill"
         api={api}
         scope={scope}
-        showScope={showScope}
+        editing={builder.editing}
+        current={builder.editing === null ? null : { kind: "skill", ...draft }}
+        showScope={showScope && builder.editing === null}
         onScope={changeScope}
         replaces={draftName !== undefined && skills.some((skill) => skill.name === draftName)}
         shadowed={draftName !== undefined && shadowing.includes(draftName)}
@@ -274,9 +292,25 @@ export function SkillsEditor({ repo, builder: api, showScope, onChanged, onDirty
                 Save
               </button>
               {selected !== null && !creating ? (
-                <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirming(true)}>
-                  Delete
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy || dirty}
+                    title={dirty ? "Save your changes first" : undefined}
+                    onClick={() => void builder.begin(selected)}
+                  >
+                    Edit with AI
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    disabled={busy}
+                    onClick={() => setConfirming(true)}
+                  >
+                    Delete
+                  </button>
+                </>
               ) : null}
             </div>
           </form>

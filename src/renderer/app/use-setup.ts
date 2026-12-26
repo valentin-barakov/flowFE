@@ -57,6 +57,7 @@ export function useSetup(options: {
       setGithub({
         repos: { tokenSet: false, login: null, selected: [] },
         projects: { tokenSet: false, login: null, selected: [] },
+        reviewsDir: null,
       });
     });
     return () => {
@@ -81,7 +82,7 @@ export function useSetup(options: {
   }, []);
 
   useEffect(() => {
-    if (!keySet || (modelsScreen !== "setup" && modelsScreen !== "chat")) return;
+    if (!keySet || (modelsScreen !== "setup" && modelsScreen !== "chat" && modelsScreen !== "instructions")) return;
     let cancelled = false;
     void window.flow.invoke("flow:models.list", {}).then((result) => {
       if (cancelled) return;
@@ -217,6 +218,7 @@ export function useSetup(options: {
     clickupMessage,
     setClickupMessage,
     github,
+    setGithub,
     githubMessage,
     setGithubMessage,
     saveSettings,

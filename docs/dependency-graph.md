@@ -93,6 +93,7 @@ flowchart TB
   ipc --> session
   ipc --> sessionError[session/session-error]
   ipc --> gh
+  ipc --> reviewFile[pr-review-file]
   ipc --> jira
   ipc --> clickup
   ipc --> cursor[cursor-open]
@@ -206,6 +207,8 @@ Electron is imported by `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts
 |----------|---------|-----|
 | `manager/builders.ts` | `builder-prompt.ts` | The manager builds the builder prompt |
 | `manager/sessions.ts` | `instruction-index.ts` | A repo chat reads the instruction index |
+| `manager/skill-menu.ts` | `skill-merge.ts` | The `/` menu and a send list a chat's skills |
+| `manager/agent-chats.ts` | `skill-merge.ts` | An agent chat attaches the skills its message names |
 | `session/chat-session.ts` | `rules-skills-service.ts` | A send asks whether rules or skills are dirty |
 | `builder-prompt.ts` | `shared/prompt-lines.ts` | The builder prompt reuses `ASK_USER` and `PROJECT_WINS` |
 | `instruction-scope.ts` | `manager/types.ts`, type only | `instructionRoot` takes `Pick<SessionManager, "workspace" \| "repoPath">` |
@@ -236,6 +239,7 @@ flowchart TB
 Two edges are worth a second look:
 
 - `github.ts` imports `ticketColumn` from `jira.ts`. The GitHub project board uses the Jira column helper. `jira.ts` does not import `github.ts`.
+- `clickup.ts` imports `TICKET_COLUMNS` and `ticketColumn` from `jira.ts`. The ClickUp board adds two columns to the Jira three.
 - `task.ts` imports the `Subagent` type from `ipc.ts`. `ipc.ts` does not import `task.ts`. A value import the other way would close a cycle through the catalog.
 
 ## Renderer

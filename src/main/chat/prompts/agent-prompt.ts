@@ -7,6 +7,7 @@ import {
   seedLines,
   type SeedMessage,
 } from "../../../shared/prompt-lines.js";
+import { reviewsDirLines, skillRefLines } from "./prompt.js";
 
 export type { PromptSkill };
 
@@ -17,6 +18,10 @@ export type AgentPromptInput = {
   /** Absolute path of this agent's notes file. The file exists (it can be empty). */
   memoryFile: string;
   workspaceRoot: string;
+  /** The folder picked for saved PR reviews, or null or absent for the default. */
+  reviewsDir?: string | null;
+  /** The agent's skills that this message names with /. */
+  referred?: readonly { name: string; files: readonly string[] }[];
   text: string;
   seed: readonly SeedMessage[] | null;
 };
@@ -88,6 +93,8 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
     ASK_AGENT,
     "",
   );
+  for (const line of reviewsDirLines(input.reviewsDir ?? null)) lines.push(line, "");
+  lines.push(...skillRefLines(input.referred ?? []));
   lines.push(...seedLines(input.seed));
   lines.push(input.text);
   return lines.join("\n");

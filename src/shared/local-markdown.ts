@@ -2,7 +2,7 @@
 
 export const MARKDOWN_PATH_MAX = 1_024;
 
-// A segment has no space. `.` and `..` are segments too; main refuses any path that leaves the repo.
+// A segment has no space. `.` and `..` are segments too; main refuses a path that leaves the repo and that repo's review folder.
 const SEGMENT = "[A-Za-z0-9._@-]+";
 // Absolute (`/a/b.md`) or relative with optional `./` and `../` prefixes, ending in `.md`.
 const PATH = `(?:/|(?:\\.{1,2}/)*)(?:${SEGMENT}/)*${SEGMENT}\\.md`;

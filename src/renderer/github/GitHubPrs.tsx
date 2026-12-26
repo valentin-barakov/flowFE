@@ -3,6 +3,7 @@ import {
   ciLabel,
   prsReady,
   relativeTime,
+  reviewExample,
   reviewLabel,
   reviewPrompt,
   shortRepoName,
@@ -34,6 +35,8 @@ type GitHubPrsProps = {
   onOpenChat: (checkout: string) => void;
   /** Called when a tab shows a checkout, so a run already in progress there can be picked up. */
   onWatch: (checkout: string) => void;
+  /** Picks or resets the reviews folder. A closed dialog returns the status unchanged. */
+  onReviewsDir: (change: "pick" | "reset") => Promise<Result<GithubStatus>>;
 };
 
 type RunningReview = { repo: string; number: number };
@@ -57,12 +60,14 @@ function noteKey(repo: string, number: number): string {
   return `${repo}#${number}`;
 }
 
-export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOpenChat, onWatch }: GitHubPrsProps) {
+export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOpenChat, onWatch, onReviewsDir }: GitHubPrsProps) {
   const ready = prsReady(status);
   const repos = status?.repos.selected ?? [];
   const [picked, setPicked] = useState<string | null>(null);
   const [loads, setLoads] = useState<Partial<Record<string, Load>>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [changingDir, setChangingDir] = useState(false);
+  const reviewsDir = status?.reviewsDir ?? null;
   const cache = useRef<Partial<Record<string, Load>>>({});
   const flights = useRef(new Map<string, Promise<Result<GithubPrsResult>>>());
   const [saved, setSaved] = useState<ReadonlySet<string>>(() => new Set());
@@ -184,7 +189,7 @@ export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOp
         if (ready) return;
         if ((reviewStarts.current.get(key) ?? 0) !== started) return;
         setNotice(
-          `The review of #${item.number} ended without pr-reviews/${item.number}.md. The agent cannot save a file in Plan mode.`,
+          `The review of #${item.number} ended without gh/${item.number}.md in the reviews folder. The agent cannot save a file in Plan mode.`,
         );
       });
     }
@@ -224,6 +229,73 @@ export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOp
     setNotice(null);
     const result = await window.flow.invoke("flow:github.openReview", { repo, number });
     if (!result.ok) setNotice(result.error.message);
+  }
+
+  async function changeReviewsDir(change: "pick" | "reset"): Promise<void> {
+    setNotice(null);
+    setChangingDir(true);
+    try {
+      const result = await onReviewsDir(change);
+      if (!result.ok) {
+        setNotice(result.error.message);
+        return;
+      }
+      if (result.value.reviewsDir === reviewsDir) return;
+      // Every saved mark and verdict came from the old folder.
+      cache.current = {};
+      flights.current.clear();
+      wasRunning.current.clear();
+      setLoads({});
+      setSaved(new Set());
+      setVerdicts(new Map());
+      if (active !== null) await load(active);
+    } finally {
+      setChangingDir(false);
+    }
+  }
+
+  function reviewsFolderRow() {
+    if (!ready || active === null) return null;
+    const checkout = current?.kind === "ready" ? current.checkout : null;
+    const folder =
+      checkout === null || checkout === "." ? shortRepoName(active) : checkout;
+    const number = current?.kind === "ready" ? (current.prs[0]?.number ?? 1) : 1;
+    const busy = running.length > 0;
+    const locked =
+      changingDir || busy || current === undefined || current.kind === "loading";
+    const title = busy ? "Wait for the running review to finish" : undefined;
+    return (
+      <div className="gh-reviews-dir">
+        <div className="gh-reviews-text">
+          <span className="meta">
+            Reviews folder: {reviewsDir ?? "pr-reviews next to each repo"}
+          </span>
+          <span className="meta">
+            Example: {reviewExample(reviewsDir, folder, number)}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="btn"
+          disabled={locked}
+          title={title}
+          onClick={() => void changeReviewsDir("pick")}
+        >
+          Change
+        </button>
+        {reviewsDir !== null ? (
+          <button
+            type="button"
+            className="btn"
+            disabled={locked}
+            title={title}
+            onClick={() => void changeReviewsDir("reset")}
+          >
+            Reset
+          </button>
+        ) : null}
+      </div>
+    );
   }
 
   function body() {
@@ -388,7 +460,7 @@ export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOp
                       <button
                         type="button"
                         className="ticket-chip gh-review-link"
-                        title={`Open pr-reviews/${pr.number}.md in the preview`}
+                        title={`Open the saved review for #${pr.number} in the preview`}
                         onClick={() => void openReview(repo, pr.number)}
                       >
                         See review
@@ -443,6 +515,7 @@ export function GitHubPrs({ status, onBack, onSetup, reviewPhase, onReview, onOp
           </button>
         </div>
       </div>
+      {reviewsFolderRow()}
       {notice ? (
         <p className="error tickets-notice" role="alert">
           {notice}

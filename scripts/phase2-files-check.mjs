@@ -63,6 +63,57 @@ test("rules and skills round-trip inside the folder", () => {
   }
 });
 
+test("preserveFrontMatter keeps extra keys on a second write and drops them otherwise", () => {
+  const root = tempFolder();
+  try {
+    const files = createRulesSkills();
+    files.writeSkill(root, {
+      name: "ship",
+      description: "Ship it",
+      body: "Go.",
+    });
+    files.writeRule(root, {
+      name: "brief",
+      description: "Be brief",
+      alwaysApply: false,
+      globs: "",
+      body: "Short.",
+    });
+    const skillFile = path.join(root, ".cursor", "skills", "ship", "SKILL.md");
+    const ruleFile = path.join(root, ".cursor", "rules", "brief.mdc");
+    const withExtra = (file) => {
+      const text = readFileSync(file, "utf8");
+      writeFileSync(file, text.replace("\n---\n", "\ndisable-model-invocation: true\n---\n"));
+    };
+    withExtra(skillFile);
+    withExtra(ruleFile);
+
+    files.writeSkill(root, { name: "ship", description: "Ship it", body: "Go now." }, true);
+    files.writeRule(root, {
+      name: "brief",
+      description: "Be brief",
+      alwaysApply: false,
+      globs: "",
+      body: "Shorter.",
+    }, true);
+    assert.match(readFileSync(skillFile, "utf8"), /disable-model-invocation: true/);
+    assert.match(readFileSync(ruleFile, "utf8"), /disable-model-invocation: true/);
+
+    files.writeSkill(root, { name: "ship", description: "Ship it", body: "Go now." }, false);
+    files.writeRule(root, {
+      name: "brief",
+      description: "Be brief",
+      alwaysApply: false,
+      globs: "",
+      body: "Shorter.",
+    }, false);
+    assert.doesNotMatch(readFileSync(skillFile, "utf8"), /disable-model-invocation/);
+    assert.doesNotMatch(readFileSync(ruleFile, "utf8"), /disable-model-invocation/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an unchanged save does not mark the folder dirty again", () => {
   const root = tempFolder();
   try {

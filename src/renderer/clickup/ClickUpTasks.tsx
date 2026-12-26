@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
-import { clickupReady, clickupTaskUrlFor, workspaceLabel } from "../../shared/clickup.js";
+import {
+  CLICKUP_COLUMNS,
+  clickupColumn,
+  clickupReady,
+  clickupTaskUrlFor,
+  workspaceLabel,
+  type ClickupColumn,
+} from "../../shared/clickup.js";
 import { summaryTicket } from "../../shared/implement.js";
 import type { ClickupStatus, ClickupTask } from "../../shared/ipc.js";
-import { ticketColumn, type TicketColumn } from "../../shared/jira.js";
 import type { ImplementInput } from "../implement/types.js";
 import { ImplementSettingsButton } from "../implement/ImplementSettingsButton.js";
 import { useImplementClick } from "../implement/use-implement-click.js";
@@ -142,16 +148,19 @@ export function ClickUpTasks({ status, onBack, onSetup, onImplement, settingsOpe
     if (load.tasks.length === 0 && load.next === null) {
       return <p className="tickets-empty">No open tasks are assigned to you.</p>;
     }
-    const columns: Record<TicketColumn, ClickupTask[]> = {
+    const columns: Record<ClickupColumn, ClickupTask[]> = {
       todo: [],
       progress: [],
       review: [],
+      testing: [],
+      qaPassed: [],
     };
     for (const task of load.tasks) {
-      columns[ticketColumn(task.status, task.statusCategory)].push(task);
+      columns[clickupColumn(task.status, task.statusCategory)].push(task);
     }
     return (
       <TicketBoard
+        order={CLICKUP_COLUMNS}
         columns={columns}
         next={load.next}
         loadingMore={loadingMore}

@@ -110,6 +110,16 @@ symlinkSync(path.join(outside, "secret.md"), path.join(repo, "link.md"));
 symlinkSync(outside, path.join(repo, "linkdir"));
 symlinkSync(path.join(repo, "notes.txt"), path.join(repo, "notes-link.md"));
 
+const reviews = path.join(root, "pr-reviews", "repo", "gh");
+const otherReviews = path.join(root, "pr-reviews", "other", "gh");
+mkdirSync(reviews, { recursive: true });
+mkdirSync(otherReviews, { recursive: true });
+writeFileSync(path.join(reviews, "69.md"), "# Review\n");
+writeFileSync(path.join(reviews, "notes.txt"), "text\n");
+writeFileSync(path.join(otherReviews, "1.md"), "# Other review\n");
+writeFileSync(path.join(root, "pr-reviews", "loose.md"), "# Loose\n");
+symlinkSync(path.join(outside, "secret.md"), path.join(reviews, "70.md"));
+
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const workspace = { root, repos: [{ name: "repo", path: repo }, { name: "other", path: other }] };
@@ -180,7 +190,7 @@ test("the main window may call anything, the preview only the two reads, and nob
   assert.equal(senderAllowed("flow:markdown.open", 1, ids), true);
   assert.equal(senderAllowed("flow:markdown.read", 2, ids), true);
   assert.equal(senderAllowed("flow:settings.get", 2, ids), true);
-  for (const channel of ["flow:markdown.open", "flow:chat.send", "flow:key.set", "flow:jira.issues", "flow:github.prs", "flow:cursor.open", "flow:cursor.openFile"] as const) {
+  for (const channel of ["flow:markdown.open", "flow:chat.send", "flow:key.set", "flow:jira.issues", "flow:github.prs", "flow:github.pickReviewsDir", "flow:github.resetReviewsDir", "flow:cursor.open", "flow:cursor.openFile"] as const) {
     assert.equal(senderAllowed(channel, 2, ids), false, channel);
   }
   assert.equal(senderAllowed("flow:markdown.read", 3, ids), false);
@@ -224,6 +234,80 @@ test("a clicked path outside every repo, missing, or not markdown is refused", (
   workspaceRefused("docs/missing.md", "not_found");
   workspaceRefused("notes.txt", "not_allowed");
   workspaceRefused("repo/notes.txt", "not_allowed");
+});
+
+const notAllowed = (error: unknown): boolean =>
+  error instanceof MarkdownError && error.code === "not_allowed";
+
+test("a saved review reads from the review folder, and its relative path reads again", () => {
+  const first = readRepoMarkdown(
+    repo,
+    { path: path.join(reviews, "69.md") },
+    reviews,
+  );
+  assert.deepEqual(first, {
+    text: "# Review\n",
+    relativePath: "../pr-reviews/repo/gh/69.md",
+  });
+  assert.equal(
+    readRepoMarkdown(repo, { path: first.relativePath }, reviews).text,
+    "# Review\n",
+  );
+});
+
+test("only that repo's review folder opens, with the same file checks", () => {
+  for (const target of [
+    path.join(otherReviews, "1.md"),
+    path.join(root, "pr-reviews", "loose.md"),
+    path.join(reviews, "70.md"),
+    path.join(reviews, "notes.txt"),
+    path.join(outside, "secret.md"),
+  ]) {
+    assert.throws(
+      () => readRepoMarkdown(repo, { path: target }, reviews),
+      notAllowed,
+      target,
+    );
+  }
+  refused({ path: path.join(reviews, "69.md") }, "not_allowed");
+});
+
+test("a review path clicked in a chat opens on the repo that owns that review folder", () => {
+  const withFolders = {
+    root,
+    repos: [
+      { name: "repo", path: repo, reviews },
+      { name: "other", path: other, reviews: otherReviews },
+    ],
+  };
+  assert.deepEqual(
+    locateWorkspaceMarkdown(withFolders, repo, {
+      path: path.join(otherReviews, "1.md"),
+    }),
+    {
+      repo: "other",
+      relativePath: "../pr-reviews/other/gh/1.md",
+    },
+  );
+  assert.deepEqual(
+    locateWorkspaceMarkdown(withFolders, repo, {
+      path: "pr-reviews/repo/gh/69.md",
+    }),
+    {
+      repo: "repo",
+      relativePath: "../pr-reviews/repo/gh/69.md",
+    },
+  );
+  for (const target of [
+    path.join(reviews, "70.md"),
+    path.join(root, "pr-reviews", "loose.md"),
+  ]) {
+    assert.throws(
+      () => locateWorkspaceMarkdown(withFolders, repo, { path: target }),
+      notAllowed,
+      target,
+    );
+  }
 });
 
 test("the commands take a repo and a path, never more, and the read returns no absolute path field", () => {

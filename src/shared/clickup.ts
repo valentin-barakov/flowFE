@@ -1,5 +1,7 @@
 // Pure ClickUp checks shared by main, the window, and the check script. No I/O.
 
+import { TICKET_COLUMNS, ticketColumn, type TicketColumn } from "./jira.js";
+
 /** A task id as the API returns it, letters and digits. The task URL is built only from a match. */
 export const CLICKUP_TASK_ID = /^[A-Za-z0-9]{3,40}$/;
 
@@ -58,4 +60,25 @@ export function isFinishedStatusType(type: string | null | undefined): boolean {
 export function clickupStatusCategory(type: string | null | undefined): string {
   if (type === undefined || type === null || type === "") return "";
   return type === "open" ? "To Do" : "In Progress";
+}
+
+export type ClickupColumn = TicketColumn | "testing" | "qaPassed";
+
+/** The Jira columns, then the two ClickUp has on top of them. */
+export const CLICKUP_COLUMNS: readonly { id: ClickupColumn; label: string }[] =
+  [
+    ...TICKET_COLUMNS,
+    { id: "testing", label: "Testing" },
+    { id: "qaPassed", label: "QA Passed" },
+  ];
+
+/** Column for one task. `testing` and `qa passed` are matched by name. Every other status follows `ticketColumn`. */
+export function clickupColumn(
+  status: string,
+  statusCategory: string,
+): ClickupColumn {
+  const name = status.trim().toLowerCase();
+  if (name === "testing") return "testing";
+  if (name === "qa passed") return "qaPassed";
+  return ticketColumn(status, statusCategory);
 }

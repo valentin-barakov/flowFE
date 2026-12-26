@@ -1,5 +1,6 @@
 // GitHub pull requests and Projects for the signed-in account. Main process only.
 // Mango only reads. The window never sees a token.
+import path from "node:path";
 import {
   ENOUGH_ITEMS,
   GITHUB_API_ORIGIN,
@@ -16,7 +17,7 @@ import {
   type GithubItemKind,
   type GithubTokenKind,
 } from "../../shared/github.js";
-import { isSavedReviewPath, PR_REVIEW_DIR, readReviewVerdict } from "./pr-review-file.js";
+import { isSavedReviewPath, readReviewVerdict } from "./pr-review-file.js";
 import type {
   GithubItem,
   GithubItemsResult,
@@ -69,6 +70,8 @@ export type GithubService = {
   clearProjectToken(): GithubStatus;
   repos(): Promise<GithubReposResult>;
   selectRepos(input: { repos: string[] }): GithubStatus;
+  /** Saves the folder for PR reviews, or null for the default. Only main calls this with a path. */
+  setReviewsDir(input: { dir: string | null }): GithubStatus;
   prs(input: { repo: string }): Promise<GithubPrsResult>;
   projects(): Promise<GithubProjectsResult>;
   selectProjects(input: { projects: GithubProjectRef[] }): GithubStatus;
@@ -79,9 +82,9 @@ export type GithubService = {
   open(input: { repo: string; kind: GithubItemKind; number: number }): Promise<void>;
   /** The full issue or pull request for the Implement prompt. */
   ticket(input: { repo: string; kind: GithubItemKind; number: number }): Promise<TicketContext>;
-  /** Opens pr-reviews/<number>.md in the markdown preview when that file is in the local checkout. */
+  /** Opens the saved review in the markdown preview. */
   openReview(input: { repo: string; number: number }): Promise<void>;
-  /** True when pr-reviews/<number>.md is a saved review in the local checkout. Reads the disk only, never GitHub. */
+  /** True when the review is saved in the reviews folder. Reads the disk only, never GitHub. */
   reviewReady(input: { repo: string; number: number }): {
     ready: boolean;
     verdict: "yes" | "no" | null;
@@ -93,15 +96,15 @@ export type GithubOptions = {
   userDataDir: string;
   secrets: SecretBox;
   openExternal(url: string): Promise<void>;
-  /** Absolute path of pr-reviews/<number>.md in the local checkout, or null when there is none. */
-  reviewFile?(repo: string, number: number): string | null;
+  /** Absolute path of the saved review, or null when there is none. `reviewsDir` is the picked folder. */
+  reviewFile?(repo: string, number: number, reviewsDir: string | null): string | null;
   /** The workspace repo name whose origin is `repo`, or null when the workspace has no such checkout. */
   localRepoName?(repo: string): string | null;
   /**
    * Opens the saved review in the markdown preview.
-   * `repo` is the workspace checkout name. `relativePath` is `pr-reviews/<number>.md`.
+   * `repo` is the workspace checkout name. `file` is the absolute path `reviewFile` found.
    */
-  openMarkdown?(repo: string, relativePath: string): void;
+  openMarkdown?(repo: string, file: string): void;
   fetch?: typeof globalThis.fetch;
 };
 
@@ -128,6 +131,7 @@ export function createGithubService(options: GithubOptions): GithubService {
           title: project.title,
         })),
       },
+      reviewsDir: data.reviewsDir,
     };
   }
 
@@ -229,6 +233,14 @@ export function createGithubService(options: GithubOptions): GithubService {
     return status();
   }
 
+  function setReviewsDir(input: { dir: string | null }): GithubStatus {
+    if (input.dir !== null && !path.isAbsolute(input.dir)) {
+      throw new GithubError("invalid_input", "Choose a folder.", false);
+    }
+    save({ ...load(), reviewsDir: input.dir });
+    return status();
+  }
+
   async function prs(input: { repo: string }): Promise<GithubPrsResult> {
     const token = requireRepoToken();
     if (!isRepoFullName(input.repo) || !load().selectedRepos.includes(input.repo)) {
@@ -249,11 +261,13 @@ export function createGithubService(options: GithubOptions): GithubService {
         false,
       );
     }
+    const reviewsDir = load().reviewsDir;
     return {
       total: page.total,
       checkout: options.localRepoName?.(input.repo) ?? null,
       prs: page.prs.map((pr) => {
-        const file = options.reviewFile?.(input.repo, pr.number) ?? null;
+        const file =
+          options.reviewFile?.(input.repo, pr.number, reviewsDir) ?? null;
         const mark = reviewMark(file, pr.number);
         return { ...pr, hasReview: mark.hasReview, verdict: mark.verdict };
       }),
@@ -366,17 +380,37 @@ export function createGithubService(options: GithubOptions): GithubService {
     return parsed;
   }
 
-  async function openReview(input: { repo: string; number: number }): Promise<void> {
-    if (!isRepoFullName(input.repo) || !load().selectedRepos.includes(input.repo)) {
-      throw new GithubError("invalid_input", "Pick that repository in Setup first.", false);
+  async function openReview(input: {
+    repo: string;
+    number: number;
+  }): Promise<void> {
+    if (
+      !isRepoFullName(input.repo) ||
+      !load().selectedRepos.includes(input.repo)
+    ) {
+      throw new GithubError(
+        "invalid_input",
+        "Pick that repository in Setup first.",
+        false,
+      );
     }
-    const file = options.reviewFile?.(input.repo, input.number) ?? null;
+    const file =
+      options.reviewFile?.(input.repo, input.number, load().reviewsDir) ?? null;
     const checkout = options.localRepoName?.(input.repo) ?? null;
-    if (file === null || checkout === null || !savedReview(file, input.number) || options.openMarkdown === undefined) {
-      throw new GithubError("not_found", "No saved review for that pull request.", false);
+    if (
+      file === null ||
+      checkout === null ||
+      !savedReview(file, input.number) ||
+      options.openMarkdown === undefined
+    ) {
+      throw new GithubError(
+        "not_found",
+        "No saved review for that pull request.",
+        false,
+      );
     }
     try {
-      options.openMarkdown(checkout, `${PR_REVIEW_DIR}/${input.number}.md`);
+      options.openMarkdown(checkout, file);
     } catch {
       throw new GithubError("io_error", "Could not open the review.", true);
     }
@@ -386,10 +420,18 @@ export function createGithubService(options: GithubOptions): GithubService {
     ready: boolean;
     verdict: "yes" | "no" | null;
   } {
-    if (!isRepoFullName(input.repo) || !load().selectedRepos.includes(input.repo)) {
-      throw new GithubError("invalid_input", "Pick that repository in Setup first.", false);
+    if (
+      !isRepoFullName(input.repo) ||
+      !load().selectedRepos.includes(input.repo)
+    ) {
+      throw new GithubError(
+        "invalid_input",
+        "Pick that repository in Setup first.",
+        false,
+      );
     }
-    const file = options.reviewFile?.(input.repo, input.number) ?? null;
+    const file =
+      options.reviewFile?.(input.repo, input.number, load().reviewsDir) ?? null;
     const mark = reviewMark(file, input.number);
     return { ready: mark.ready, verdict: mark.verdict };
   }
@@ -418,6 +460,7 @@ export function createGithubService(options: GithubOptions): GithubService {
     clearProjectToken,
     repos,
     selectRepos,
+    setReviewsDir,
     prs,
     projects,
     selectProjects,

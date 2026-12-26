@@ -11,6 +11,7 @@ import { AgentStoreError, type CustomAgentStore } from "./store/agent-store.js";
 import { implementState } from "./store/implement-state.js";
 import { ImplementStoreError, type ImplementStore } from "./store/implement-store.js";
 import { GithubError, type GithubService } from "./github/github-service.js";
+import { reviewDir } from "./github/pr-review-file.js";
 import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { ClickupError, type ClickupService } from "./clickup/clickup-service.js";
 import { JiraError, type JiraService } from "./jira/jira-service.js";
@@ -164,13 +165,17 @@ async function run<C extends CommandChannel>(
     }
     case "flow:rules.write": {
       const body = input as InputOf<"flow:rules.write">;
-      const saved = files.writeRule(instructionRoot(manager, body.repo, body.scope), {
-        name: body.name,
-        description: body.description,
-        alwaysApply: body.alwaysApply,
-        globs: body.globs,
-        body: body.body,
-      });
+      const saved = files.writeRule(
+        instructionRoot(manager, body.repo, body.scope),
+        {
+          name: body.name,
+          description: body.description,
+          alwaysApply: body.alwaysApply,
+          globs: body.globs,
+          body: body.body,
+        },
+        body.preserveFrontMatter === true,
+      );
       markWorkspaceDirty(manager, files, body.scope);
       return saved as OutputOf<C>;
     }
@@ -190,11 +195,15 @@ async function run<C extends CommandChannel>(
     }
     case "flow:skills.write": {
       const body = input as InputOf<"flow:skills.write">;
-      const saved = files.writeSkill(instructionRoot(manager, body.repo, body.scope), {
-        name: body.name,
-        description: body.description,
-        body: body.body,
-      });
+      const saved = files.writeSkill(
+        instructionRoot(manager, body.repo, body.scope),
+        {
+          name: body.name,
+          description: body.description,
+          body: body.body,
+        },
+        body.preserveFrontMatter === true,
+      );
       markWorkspaceDirty(manager, files, body.scope);
       return saved as OutputOf<C>;
     }
@@ -204,9 +213,13 @@ async function run<C extends CommandChannel>(
       markWorkspaceDirty(manager, files, body.scope);
       return {} as OutputOf<C>;
     }
+    case "flow:skills.menu": {
+      const body = input as InputOf<"flow:skills.menu">;
+      return { skills: manager.skillMenu(body.chats) } as OutputOf<C>;
+    }
     case "flow:builder.start": {
       const body = input as InputOf<"flow:builder.start">;
-      return manager.startBuilder(body.repo, body.kind) as OutputOf<C>;
+      return manager.startBuilder(body.repo, body.kind, body.edit) as OutputOf<C>;
     }
     case "flow:builder.discard":
       await manager.discardBuilder((input as InputOf<"flow:builder.discard">).name);
@@ -296,6 +309,12 @@ async function run<C extends CommandChannel>(
     case "flow:github.openTokenPage":
       await github.openTokenPage(input as InputOf<"flow:github.openTokenPage">);
       return {} as OutputOf<C>;
+    case "flow:github.pickReviewsDir": {
+      const { folder } = await pickFolder(host, "Choose the reviews folder");
+      return (folder === null ? github.status() : github.setReviewsDir({ dir: folder })) as OutputOf<C>;
+    }
+    case "flow:github.resetReviewsDir":
+      return github.setReviewsDir({ dir: null }) as OutputOf<C>;
     case "flow:cursor.open": {
       const body = input as InputOf<"flow:cursor.open">;
       await openCursor(body.target, manager.repoPath(body.repo));
@@ -317,17 +336,19 @@ async function run<C extends CommandChannel>(
       const body = input as InputOf<"flow:markdown.open">;
       const workspace = manager.workspace();
       const root = chatRoot(manager, workspace, body.repo);
-      const owners = { root: workspace.root, repos: chatOwners(manager, workspace, body.repo) };
-      const found = locateWorkspaceMarkdown(owners, root, { path: body.path });
+      const repos = withReviews(chatOwners(manager, workspace, body.repo), github.status().reviewsDir);
+      const found = locateWorkspaceMarkdown({ root: workspace.root, repos }, root, { path: body.path });
       host.openPreview(found.repo, found.relativePath);
       return {} as OutputOf<C>;
     }
     case "flow:markdown.read": {
       const body = input as InputOf<"flow:markdown.read">;
-      return readRepoMarkdown(manager.repoPath(body.repo), {
-        path: body.path,
-        ...(body.from !== undefined ? { from: body.from } : {}),
-      }) as OutputOf<C>;
+      const repoPath = manager.repoPath(body.repo);
+      return readRepoMarkdown(
+        repoPath,
+        { path: body.path, ...(body.from !== undefined ? { from: body.from } : {}) },
+        reviewDir(repoPath, github.status().reviewsDir),
+      ) as OutputOf<C>;
     }
     case "flow:customAgents.list":
       return {
@@ -422,11 +443,25 @@ function chatOwners(
   return extra.length === 0 ? [...workspace.repos] : [...workspace.repos, ...extra];
 }
 
-async function pickFolder(host: IpcHost): Promise<{ folder: string | null }> {
+/** Each owner with the folder its saved PR reviews are in, so a review path in a chat can open. */
+function withReviews(
+  owners: readonly { name: string; path: string }[],
+  selected: string | null,
+): { name: string; path: string; reviews: string }[] {
+  return owners.map((owner) => ({
+    ...owner,
+    reviews: reviewDir(owner.path, selected),
+  }));
+}
+
+async function pickFolder(
+  host: IpcHost,
+  title = "Choose a folder",
+): Promise<{ folder: string | null }> {
   const window = host.window;
   if (window === null) return { folder: null };
   const result = await dialog.showOpenDialog(window, {
-    title: "Choose a folder",
+    title,
     properties: ["openDirectory", "createDirectory"],
   });
   const folder = result.filePaths[0];

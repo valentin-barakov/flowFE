@@ -23,11 +23,11 @@ export class FilesError extends Error {
 export type RulesSkills = {
   listRules(repoPath: string): RuleSummary[];
   readRule(repoPath: string, name: string): Rule;
-  writeRule(repoPath: string, rule: Rule): Rule;
+  writeRule(repoPath: string, rule: Rule, preserveFrontMatter?: boolean): Rule;
   deleteRule(repoPath: string, name: string): void;
   listSkills(repoPath: string): SkillSummary[];
   readSkill(repoPath: string, name: string): Skill;
-  writeSkill(repoPath: string, skill: Skill): Skill;
+  writeSkill(repoPath: string, skill: Skill, preserveFrontMatter?: boolean): Skill;
   deleteSkill(repoPath: string, name: string): void;
   readAgents(repoPath: string): { body: string };
   writeAgents(repoPath: string, body: string): { body: string };
@@ -98,7 +98,7 @@ export function createRulesSkills(): RulesSkills {
     return parseRule(name, readText(root, dir, `${name}.mdc`));
   }
 
-  function writeRule(repoPath: string, rule: Rule): Rule {
+  function writeRule(repoPath: string, rule: Rule, preserveFrontMatter = false): Rule {
     assertName(rule.name);
     assertSize(rule.description, rule.globs, rule.body);
     const root = projectRoot(repoPath);
@@ -110,7 +110,8 @@ export function createRulesSkills(): RulesSkills {
       globs: rule.globs.trim(),
       body: rule.body,
     };
-    commitFile(root, dir, `${rule.name}.mdc`, renderRule(stored), touch);
+    const extra = preserveFrontMatter ? extraLinesOnDisk(root, dir, `${rule.name}.mdc`, RULE_FRONT_MATTER) : [];
+    commitFile(root, dir, `${rule.name}.mdc`, renderRule(stored, extra), touch);
     return parseRule(rule.name, readText(root, dir, `${rule.name}.mdc`));
   }
 
@@ -146,13 +147,14 @@ export function createRulesSkills(): RulesSkills {
     return parseSkill(name, readText(root, dir, "SKILL.md"));
   }
 
-  function writeSkill(repoPath: string, skill: Skill): Skill {
+  function writeSkill(repoPath: string, skill: Skill, preserveFrontMatter = false): Skill {
     assertName(skill.name);
     assertSize(skill.description, "", skill.body);
     const root = projectRoot(repoPath);
     const dir = ensureInside(root, [".cursor", "skills", skill.name]);
     const stored: Skill = { name: skill.name, description: skill.description.trim(), body: skill.body };
-    commitFile(root, dir, "SKILL.md", renderSkill(stored), touch);
+    const extra = preserveFrontMatter ? extraLinesOnDisk(root, dir, "SKILL.md", SKILL_FRONT_MATTER) : [];
+    commitFile(root, dir, "SKILL.md", renderSkill(stored, extra), touch);
     return parseSkill(skill.name, readText(root, dir, "SKILL.md"));
   }
 
@@ -473,16 +475,54 @@ export function parseSkill(name: string, text: string): Skill {
   };
 }
 
-export function renderRule(rule: Rule): string {
+const RULE_FRONT_MATTER = new Set(["description", "globs", "alwaysApply"]);
+const SKILL_FRONT_MATTER = new Set(["name", "description"]);
+
+export function renderRule(rule: Rule, extraFrontMatter: readonly string[] = []): string {
   const lines = ["---", `description: ${yamlString(rule.description)}`];
   if (rule.globs !== "") lines.push(`globs: ${yamlString(rule.globs)}`);
-  lines.push(`alwaysApply: ${rule.alwaysApply ? "true" : "false"}`, "---", "");
+  lines.push(`alwaysApply: ${rule.alwaysApply ? "true" : "false"}`);
+  for (const line of extraFrontMatter) lines.push(line);
+  lines.push("---", "");
   return `${lines.join("\n")}${stripFinalNewline(rule.body)}\n`;
 }
 
-export function renderSkill(skill: Skill): string {
-  const lines = ["---", `name: ${skill.name}`, `description: ${yamlString(skill.description)}`, "---", ""];
+export function renderSkill(skill: Skill, extraFrontMatter: readonly string[] = []): string {
+  const lines = ["---", `name: ${skill.name}`, `description: ${yamlString(skill.description)}`];
+  for (const line of extraFrontMatter) lines.push(line);
+  lines.push("---", "");
   return `${lines.join("\n")}${stripFinalNewline(skill.body)}\n`;
+}
+
+/** Extra front-matter lines already on disk. A missing file has none. */
+function extraLinesOnDisk(root: string, dir: string, filename: string, known: ReadonlySet<string>): string[] {
+  try {
+    return extraFrontMatterLines(readText(root, dir, filename), known);
+  } catch (error) {
+    if (error instanceof FilesError && error.code === "not_found") return [];
+    throw error;
+  }
+}
+
+/** Lines whose key is not one the editor writes, plus those keys' continuation lines. */
+function extraFrontMatterLines(text: string, known: ReadonlySet<string>): string[] {
+  const normalized = text.replace(/^\uFEFF/, "");
+  if (!normalized.startsWith("---")) return [];
+  const close = normalized.indexOf("\n---", 3);
+  if (close === -1) return [];
+  const raw = normalized.slice(normalized.indexOf("\n") + 1, close);
+  const extra: string[] = [];
+  let keep = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^([A-Za-z0-9_-]+):/.exec(line);
+    if (match !== null) {
+      keep = !known.has(match[1] ?? "");
+      if (keep) extra.push(line);
+      continue;
+    }
+    if (keep) extra.push(line);
+  }
+  return extra;
 }
 
 function splitFrontmatter(text: string): { fields: Record<string, string>; body: string } {
