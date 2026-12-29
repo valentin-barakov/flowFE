@@ -19,7 +19,7 @@ import { treesFor } from "./instructions/instruction-index.js";
 import { instructionRoot, markWorkspaceDirty } from "./instructions/instruction-scope.js";
 import type { RulesSkills } from "./instructions/rules-skills-service.js";
 import { FilesError } from "./instructions/rules-skills-service.js";
-import { locateWorkspaceMarkdown, MarkdownError, readRepoMarkdown } from "./markdown/read-repo-markdown.js";
+import { locateWorkspaceMarkdown, MarkdownError, markdownSource, readRepoMarkdown } from "./markdown/read-repo-markdown.js";
 import { senderAllowed } from "./sender-policy.js";
 
 export type IpcHost = {
@@ -359,11 +359,11 @@ async function run<C extends CommandChannel>(
     }
     case "flow:markdown.read": {
       const body = input as InputOf<"flow:markdown.read">;
-      const repoPath = manager.repoPath(body.repo);
+      const source = markdownSource(body.repo, manager.workspace, manager.repoPath);
       return readRepoMarkdown(
-        repoPath,
+        source.root,
         { path: body.path, ...(body.from !== undefined ? { from: body.from } : {}) },
-        reviewDir(repoPath, github.status().reviewsDir),
+        source.hasReviews ? reviewDir(source.root, github.status().reviewsDir) : undefined,
       ) as OutputOf<C>;
     }
     case "flow:customAgents.list":

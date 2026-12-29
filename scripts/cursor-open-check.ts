@@ -107,10 +107,11 @@ test("the openFile command takes a repo, a path, and an optional line and column
   assert.deepEqual(openFile.output.parse({}), {});
 });
 
-const root = mkdtempSync(path.join(tmpdir(), "mango-code-"));
+const base = mkdtempSync(path.join(tmpdir(), "mango-code-"));
+const root = path.join(base, "workspace");
 const repo = path.join(root, "repo");
 const other = path.join(root, "other");
-const outside = path.join(root, "outside");
+const outside = path.join(base, "outside");
 mkdirSync(path.join(repo, "src"), { recursive: true });
 mkdirSync(path.join(other, "src"), { recursive: true });
 mkdirSync(outside, { recursive: true });
@@ -118,8 +119,13 @@ writeFileSync(path.join(repo, "src", "a.ts"), "x\n");
 writeFileSync(path.join(other, "src", "c.ts"), "y\n");
 writeFileSync(path.join(outside, "secret.ts"), "z\n");
 symlinkSync(path.join(outside, "secret.ts"), path.join(repo, "link.ts"));
+mkdirSync(path.join(root, "tools"));
+writeFileSync(path.join(root, "tools", "loose.ts"), "w\n");
+writeFileSync(path.join(root, "package.json"), "{}\n");
+writeFileSync(path.join(repo, "package.json"), "{}\n");
+symlinkSync(path.join(outside, "secret.ts"), path.join(root, "loose-link.ts"));
 
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => rmSync(base, { recursive: true, force: true }));
 
 const workspace: Workspace = { root, repos: [{ name: "repo", path: repo }, { name: "other", path: other }] };
 
@@ -150,11 +156,29 @@ test("a path is tried from the workspace folder first, then the chat's repo", as
   assert.deepEqual(repoFallback, [["--goto", `${realpathSync(path.join(repo, "src", "a.ts"))}:1:1`]]);
 });
 
-test("a path that leaves the repos, a symlink out, a directory, and a missing file are refused", async () => {
+test("a file in the workspace folder that no repo owns opens, unless the chat's repo has that path", async () => {
+  const opened = async (chatFolder: string, rawPath: string): Promise<string | undefined> => {
+    const calls: string[][] = [];
+    await openCursorFile(workspace, chatFolder, { path: rawPath }, recordingIo(calls));
+    return calls[0]?.[1];
+  };
+  const loose = `${realpathSync(path.join(root, "tools", "loose.ts"))}:1:1`;
+  assert.equal(await opened(repo, "tools/loose.ts"), loose);
+  assert.equal(await opened(root, "tools/loose.ts"), loose);
+  assert.equal(await opened(repo, path.join(root, "tools", "loose.ts")), loose);
+  assert.equal(await opened(repo, "package.json"), `${realpathSync(path.join(repo, "package.json"))}:1:1`);
+  assert.equal(await opened(other, "package.json"), `${realpathSync(path.join(root, "package.json"))}:1:1`);
+  assert.equal(await opened(root, "package.json"), `${realpathSync(path.join(root, "package.json"))}:1:1`);
+});
+
+test("a path that leaves the workspace, a symlink out, a directory, and a missing file are refused", async () => {
   await refused(repo, "../outside/secret.ts", "not_allowed");
+  await refused(repo, "../../outside/secret.ts", "not_allowed");
   await refused(repo, path.join(outside, "secret.ts"), "not_allowed");
   await refused(repo, "link.ts", "not_allowed");
+  await refused(repo, "loose-link.ts", "not_allowed");
   await refused(repo, "src", "not_allowed");
+  await refused(repo, "tools", "not_allowed");
   await refused(repo, "src/missing.ts", "not_found");
 });
 

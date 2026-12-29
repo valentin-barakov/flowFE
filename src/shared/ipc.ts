@@ -84,7 +84,7 @@ export function inUseMessage(repoName: string, holder: string): string {
   return `${repo} is in use by ${holder}. Wait for it to finish or stop it.`;
 }
 
-/** A direct child directory name, or "." when the workspace folder is the only repo. */
+/** A direct child directory name, or "." when the workspace folder is the only repo. `flow:markdown.read` also takes "." for the workspace folder when it holds several repos. */
 export const RepoNameSchema = z
   .string()
   .min(1)

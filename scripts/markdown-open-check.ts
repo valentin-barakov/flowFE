@@ -9,6 +9,7 @@ import {
   MARKDOWN_MAX_BYTES,
   MarkdownError,
   locateWorkspaceMarkdown,
+  markdownSource,
   readRepoMarkdown,
   resolveRepoMarkdown,
   type MarkdownRequest,
@@ -87,10 +88,11 @@ test("only a whole markdown path, or a link to one, is a path", () => {
   assert.equal(markdownPathFromHref("docs/a.txt"), null);
 });
 
-const root = mkdtempSync(path.join(tmpdir(), "mango-md-"));
+const base = mkdtempSync(path.join(tmpdir(), "mango-md-"));
+const root = path.join(base, "workspace");
 const repo = path.join(root, "repo");
 const other = path.join(root, "other");
-const outside = path.join(root, "outside");
+const outside = path.join(base, "outside");
 mkdirSync(path.join(repo, "docs"), { recursive: true });
 mkdirSync(path.join(repo, ".cursor", "plans"), { recursive: true });
 mkdirSync(path.join(other, "docs"), { recursive: true });
@@ -103,7 +105,13 @@ writeFileSync(path.join(repo, "big.md"), Buffer.alloc(MARKDOWN_MAX_BYTES + 1, 97
 writeFileSync(path.join(repo, "binary.md"), Buffer.from([35, 32, 0, 10]));
 writeFileSync(path.join(other, "docs", "c.md"), "# C\n");
 writeFileSync(path.join(outside, "secret.md"), "# Secret\n");
-writeFileSync(path.join(root, "stray.md"), "# Stray\n");
+writeFileSync(path.join(root, "stray.md"), "# Stray\n\n[C](other/docs/c.md)\n");
+mkdirSync(path.join(root, "plans"));
+writeFileSync(path.join(root, "plans", "next.md"), "# Next\n");
+writeFileSync(path.join(root, "loose.txt"), "text\n");
+writeFileSync(path.join(root, "loose-big.md"), Buffer.alloc(MARKDOWN_MAX_BYTES + 1, 97));
+symlinkSync(path.join(outside, "secret.md"), path.join(root, "loose-link.md"));
+symlinkSync(path.join(root, "loose.txt"), path.join(root, "loose-text.md"));
 writeFileSync(path.join(root, "shadow.md"), "# Shadow\n");
 writeFileSync(path.join(repo, "shadow.md"), "# Shadow in repo\n");
 symlinkSync(path.join(outside, "secret.md"), path.join(repo, "link.md"));
@@ -120,7 +128,7 @@ writeFileSync(path.join(otherReviews, "1.md"), "# Other review\n");
 writeFileSync(path.join(root, "pr-reviews", "loose.md"), "# Loose\n");
 symlinkSync(path.join(outside, "secret.md"), path.join(reviews, "70.md"));
 
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => rmSync(base, { recursive: true, force: true }));
 
 const workspace = { root, repos: [{ name: "repo", path: repo }, { name: "other", path: other }] };
 
@@ -161,11 +169,11 @@ test("an absolute path inside the repo reads, and the window gets only the relat
 });
 
 test("a path that leaves the repo is refused, by dots, by absolute path, and by symlink", () => {
-  refused({ path: "../outside/secret.md" }, "not_allowed");
+  refused({ path: "../../outside/secret.md" }, "not_allowed");
   refused({ path: path.join(outside, "secret.md") }, "not_allowed");
   refused({ path: "link.md" }, "not_allowed");
   refused({ path: "linkdir/secret.md" }, "not_allowed");
-  refused({ path: "../outside/secret.md", from: "docs/a.md" }, "not_allowed");
+  refused({ path: "../../outside/secret.md", from: "docs/a.md" }, "not_allowed");
 });
 
 test("a file that is not markdown, a directory, a symlink to text, big, or binary is refused", () => {
@@ -217,17 +225,55 @@ test("a clicked path is tried from the workspace folder first, then from the cha
   });
 });
 
-test("a markdown file outside every repo is refused, and the workspace file wins over the same path in the chat repo", () => {
-  const outsideRepos = (error: unknown): boolean =>
-    error instanceof MarkdownError &&
-    error.code === "not_allowed" &&
-    error.message === "That file is outside the workspace's repos.";
-  assert.throws(() => locateWorkspaceMarkdown(workspace, repo, { path: "stray.md" }), outsideRepos);
-  assert.throws(() => locateWorkspaceMarkdown(workspace, repo, { path: "shadow.md" }), outsideRepos);
+test("a markdown file in the workspace folder that no repo owns opens on the workspace folder", () => {
+  // An agent chat works in the workspace folder, so its chat folder is the root.
+  for (const chatFolder of [repo, root]) {
+    for (const target of ["stray.md", path.join(root, "stray.md")]) {
+      assert.deepEqual(locateWorkspaceMarkdown(workspace, chatFolder, { path: target }), {
+        repo: ".",
+        relativePath: "stray.md",
+      });
+    }
+    assert.deepEqual(locateWorkspaceMarkdown(workspace, chatFolder, { path: "plans/next.md" }), {
+      repo: ".",
+      relativePath: "plans/next.md",
+    });
+  }
+  // The preview reads "." from the workspace folder, and its links reach the repos in it.
+  assert.match(readRepoMarkdown(root, { path: "stray.md" }).text, /^# Stray/);
+  assert.equal(readRepoMarkdown(root, { path: "other/docs/c.md", from: "stray.md" }).relativePath, "other/docs/c.md");
 });
 
-test("a clicked path outside every repo, missing, or not markdown is refused", () => {
-  workspaceRefused("../outside/secret.md", "not_allowed");
+test("the chat repo's file wins over a workspace file that no repo owns", () => {
+  assert.deepEqual(locateWorkspaceMarkdown(workspace, repo, { path: "shadow.md" }), {
+    repo: "repo",
+    relativePath: "shadow.md",
+  });
+  assert.deepEqual(locateWorkspaceMarkdown(workspace, root, { path: "shadow.md" }), {
+    repo: ".",
+    relativePath: "shadow.md",
+  });
+});
+
+test("a workspace file gets the same checks, and a path outside the workspace names that reason", () => {
+  workspaceRefused("loose.txt", "not_allowed");
+  workspaceRefused("loose-text.md", "not_allowed");
+  workspaceRefused("loose-big.md", "invalid_input");
+  workspaceRefused("plans", "not_allowed");
+  for (const target of ["loose-link.md", "../outside/secret.md", path.join(outside, "secret.md")]) {
+    assert.throws(
+      () => locateWorkspaceMarkdown(workspace, repo, { path: target }),
+      (error: unknown) =>
+        error instanceof MarkdownError &&
+        error.code === "not_allowed" &&
+        error.message === "That file is outside the workspace.",
+      target,
+    );
+  }
+});
+
+test("a clicked path outside the workspace, missing, or not markdown is refused", () => {
+  workspaceRefused("../../outside/secret.md", "not_allowed");
   workspaceRefused("link.md", "not_allowed");
   workspaceRefused("linkdir/secret.md", "not_allowed");
   workspaceRefused(path.join(outside, "secret.md"), "not_allowed");
@@ -298,16 +344,34 @@ test("a review path clicked in a chat opens on the repo that owns that review fo
       relativePath: "../pr-reviews/repo/gh/69.md",
     },
   );
-  for (const target of [
-    path.join(reviews, "70.md"),
-    path.join(root, "pr-reviews", "loose.md"),
-  ]) {
-    assert.throws(
-      () => locateWorkspaceMarkdown(withFolders, repo, { path: target }),
-      notAllowed,
-      target,
-    );
-  }
+  assert.throws(
+    () => locateWorkspaceMarkdown(withFolders, repo, { path: path.join(reviews, "70.md") }),
+    notAllowed,
+  );
+  // No review folder owns it, but it is in the workspace folder.
+  assert.deepEqual(locateWorkspaceMarkdown(withFolders, repo, { path: "pr-reviews/loose.md" }), {
+    repo: ".",
+    relativePath: "pr-reviews/loose.md",
+  });
+});
+
+test("the preview reads \".\" from the workspace folder, with a review folder only when that folder is the repo", () => {
+  const repoPath = (name: string): string => {
+    assert.equal(name, "repo");
+    return repo;
+  };
+  assert.deepEqual(markdownSource("repo", () => workspace, repoPath), { root: repo, hasReviews: true });
+  assert.deepEqual(markdownSource(".", () => workspace, repoPath), { root, hasReviews: false });
+  const single = { root: repo, repos: [{ name: ".", path: repo }] };
+  assert.deepEqual(markdownSource(".", () => single, repoPath), { root: repo, hasReviews: true });
+  // The folder a review of a repo named like the workspace would be in. No repo in the workspace owns it.
+  const unowned = path.join(base, "pr-reviews", "workspace", "gh");
+  mkdirSync(unowned, { recursive: true });
+  writeFileSync(path.join(unowned, "5.md"), "# Unowned\n");
+  assert.throws(
+    () => readRepoMarkdown(root, { path: "../pr-reviews/workspace/gh/5.md", from: "stray.md" }),
+    notAllowed,
+  );
 });
 
 test("the commands take a repo and a path, never more, and the read returns no absolute path field", () => {
