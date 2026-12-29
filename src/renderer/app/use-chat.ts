@@ -1,7 +1,7 @@
 // Sending, stopping, resetting, and answering. Each call holds that repo's events until main replies.
 import type { Dispatch } from "react";
 import { composePrompt, ticketBranch } from "../../shared/implement.js";
-import type { InstructionKind, InstructionTarget } from "../../shared/instruction-draft.js";
+import type { InstructionKind, InstructionTarget, InstructionTool } from "../../shared/instruction-draft.js";
 import {
   BUSY_CAP_MESSAGE,
   GROUP_MAX_REPOS,
@@ -13,6 +13,8 @@ import {
   type Failure,
 } from "../../shared/ipc.js";
 import { parseMention } from "../../shared/mention.js";
+import { type ProviderId } from "../../shared/providers.js";
+import { chatAgent, homeAgent, pinRefusal, sendPicks } from "../chat/chat-agent.js";
 import type { ImplementInput } from "../implement/types.js";
 import { busyRepoNames, emptySlice, isBusyState, lockedRepoNames, shouldLeaveAfterReset, workspaceRepos, type Action, type AppState } from "../state.js";
 import { bannerFrom } from "./banner.js";
@@ -28,7 +30,11 @@ export function useChat(options: {
   const { dispatch, state, stateRef, setPending, session } = options;
 
   /** Resolves to the failure, or null when the run started. `restoreDraft: false` keeps the failed text out of the chat box. */
-  async function sendRepo(repo: string, text: string, sendOptions: { restoreDraft?: boolean } = {}): Promise<Failure | null> {
+  async function sendRepo(
+    repo: string,
+    text: string,
+    sendOptions: { restoreDraft?: boolean; provider?: ProviderId } = {},
+  ): Promise<Failure | null> {
     if (!isWorktreeId(repo)) {
       const locked = lockedRepoNames(stateRef.current);
       if (locked.includes(repo)) {
@@ -40,7 +46,10 @@ export function useChat(options: {
     box.hold = true;
     dispatch({ type: "sending", repo, text });
     setPending(true);
-    const result = await window.flow.invoke("flow:chat.send", { repo, text });
+    const row = stateRef.current.repos.find((item) => item.name === repo);
+    const setup = stateRef.current.settings ?? { provider: "cursor" as const };
+    const picks = sendPicks(row, stateRef.current.chats[repo] ?? emptySlice(), sendOptions.provider, setup);
+    const result = await window.flow.invoke("flow:chat.send", { repo, text, ...picks });
     if (!result.ok) {
       const [history, chat] = await Promise.all([
         window.flow.invoke("flow:chat.history", { repo }),
@@ -56,7 +65,8 @@ export function useChat(options: {
         chatState: chat.ok ? chat.value.state : "ready",
         banner: bannerFrom(result.error),
       });
-      if (result.error.code === "not_found") void session.refreshRepos();
+      // Main may have pinned the chat before the send failed, or the chat may be gone. The list says which.
+      void session.refreshRepos();
       if (sendOptions.restoreDraft !== false && !messages.some((message) => message.role === "user" && message.text === text)) {
         dispatch({ type: "draft", repo, draft: text });
       }
@@ -73,9 +83,25 @@ export function useChat(options: {
       agentMessageId: result.value.agentMessageId,
       text,
       restored: result.value.restored,
+      provider: result.value.provider,
+      ...(picks.model === undefined ? {} : { model: picks.model }),
     });
     session.replayHold(queued);
     return null;
+  }
+
+  /** The first message of a chat that New chat opened. It goes to the agent the select showed, and New chat goes back to the Setup agent. */
+  async function sendFromHome(repo: string, text: string, picked: ProviderId | null): Promise<Failure | null> {
+    dispatch({ type: "home-provider", provider: null });
+    const provider = homeAgent(picked, stateRef.current.settings);
+    // If the send fails, the header of a chat with no agent yet shows the same one.
+    const row = stateRef.current.repos.find((item) => item.name === repo);
+    const choice = stateRef.current.chats[repo]?.providerChoice ?? null;
+    const setup = stateRef.current.settings ?? { provider };
+    if (row?.provider === undefined && chatAgent(row, choice, setup).provider !== provider) {
+      dispatch({ type: "chat-provider", repo, provider });
+    }
+    return sendRepo(repo, text, { provider });
   }
 
   /** The Review button on a pull request card. Resolves to an error text, or null when the run started. */
@@ -101,6 +127,7 @@ export function useChat(options: {
     let handedOff = false;
     try {
       const text = stateRef.current.homeDraft;
+      const provider = stateRef.current.homeProvider;
       const names = workspaceRepos(stateRef.current.repos).map((row) => row.name);
       const parsed = parseMention(text, names);
       if (!parsed.ok) {
@@ -166,6 +193,11 @@ export function useChat(options: {
         });
         return;
       }
+      const refusal = pinRefusal(stateRef.current.repos.find((row) => row.name === repo), provider);
+      if (refusal !== null) {
+        dispatch({ type: "home-notice", notice: refusal });
+        return;
+      }
       const slice = stateRef.current.chats[repo];
       if (slice?.loaded !== true) {
         const loaded = await session.loadRepo(repo);
@@ -177,7 +209,7 @@ export function useChat(options: {
       dispatch({ type: "home-draft", draft: "" });
       dispatch({ type: "open-repo", repo });
       handedOff = true;
-      await sendRepo(repo, parsed.text);
+      await sendFromHome(repo, parsed.text, provider);
     } finally {
       if (!handedOff) setPending(false);
     }
@@ -243,6 +275,7 @@ export function useChat(options: {
 
   /** The group dialog's Create. Resolves to an error text, or null when the group exists (a failed send then shows in its chat). */
   async function startGroup(repos: string[], branch: string, text: string): Promise<string | null> {
+    const provider = stateRef.current.homeProvider;
     const result = await window.flow.invoke("flow:worktree.addGroup", { repos, branch });
     if (!result.ok) return result.error.message;
     try {
@@ -260,12 +293,13 @@ export function useChat(options: {
     dispatch({ type: "home-draft", draft: "" });
     dispatch({ type: "home-use-worktree", on: false });
     dispatch({ type: "home-worktree-branch", branch: null });
-    await sendRepo(result.value.name, text);
+    await sendFromHome(result.value.name, text, provider);
     return null;
   }
 
   /** New chat in-place start. Resolves to an error text, or null when the chat opened (a failed send then shows in its chat). */
   async function startInPlace(repos: string[], text: string): Promise<string | null> {
+    const provider = stateRef.current.homeProvider;
     const made = await window.flow.invoke("flow:worktree.addInPlace", { repos });
     if (!made.ok) return made.error.message;
     dispatch({ type: "home-draft", draft: "" });
@@ -273,11 +307,12 @@ export function useChat(options: {
     dispatch({ type: "home-worktree-branch", branch: null });
     await session.refreshRepos();
     await session.openChat(made.value.name);
-    await sendRepo(made.value.name, text);
+    await sendFromHome(made.value.name, text, provider);
     return null;
   }
 
   async function startHomeWorktree(repo: string, branch: string, text: string, reuse: boolean): Promise<string | null> {
+    const provider = stateRef.current.homeProvider;
     const result = await window.flow.invoke("flow:worktree.add", {
       repo,
       branch,
@@ -286,6 +321,9 @@ export function useChat(options: {
       ...(reuse ? { reuse: true } : {}),
     });
     if (!result.ok) return result.error.message;
+    // `reuse` can hand back a worktree chat that has an agent already.
+    const refusal = pinRefusal(stateRef.current.repos.find((row) => row.name === result.value.name), provider);
+    if (refusal !== null) return refusal;
     try {
       await session.refreshRepos();
       await session.openChat(result.value.name);
@@ -300,7 +338,7 @@ export function useChat(options: {
     dispatch({ type: "home-draft", draft: "" });
     dispatch({ type: "home-use-worktree", on: false });
     dispatch({ type: "home-worktree-branch", branch: null });
-    await sendRepo(result.value.name, text);
+    await sendFromHome(result.value.name, text, provider);
     return null;
   }
 
@@ -438,11 +476,13 @@ export function useChat(options: {
   async function startBuilder(
     repo: string,
     kind: InstructionKind,
+    tool: InstructionTool,
     edit?: InstructionTarget,
   ): Promise<{ name: string } | { error: string }> {
     const started = await window.flow.invoke("flow:builder.start", {
       repo,
       kind,
+      tool,
       ...(edit === undefined ? {} : { edit }),
     });
     if (!started.ok) return { error: started.error.message };

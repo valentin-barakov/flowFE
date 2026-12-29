@@ -5,6 +5,8 @@ import test from "node:test";
 import { EventSchema } from "../src/shared/ipc.ts";
 import type { ChatStateName, RepoListItem, Settings } from "../src/shared/ipc.ts";
 import { emptySlice, initialState, lockedRepoNames, reducer, screenOf, shouldLeaveAfterReset, sidebarRows, sidebarVisible, type AppState, type ChatSlice } from "../src/renderer/state.ts";
+import { agentOptions, chatAgent, chatModel, homeAgent, pinRefusal, sendPicks } from "../src/renderer/chat/chat-agent.ts";
+import type { ProviderId } from "../src/shared/providers.ts";
 
 function repo(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return {
@@ -481,4 +483,141 @@ test("the group prompt closes when a repo it names leaves the list", () => {
   assert.notEqual(kept.groupPrompt, null);
   const dropped = reducer(open, { type: "repos", repos: [repo("api", false)] });
   assert.equal(dropped.groupPrompt, null);
+});
+
+test("a sign-in banner goes away when the models load, and another banner stays", () => {
+  const start = app([], { kind: "home" }, {});
+  const out = reducer(start, { type: "models-error", message: "Claude Code is not signed in", code: "auth" });
+  assert.equal(out.banner?.title, "Not signed in");
+  assert.equal(reducer(out, { type: "models", models: [{ id: "opus", label: "Opus" }] }).banner, null);
+  const folder = { ...start, banner: { title: "Folder missing", body: "", retryable: false, setup: true } };
+  assert.equal(reducer(folder, { type: "models", models: [] }).banner?.title, "Folder missing");
+});
+
+test("which agent a chat shows, and when the user can still pick it", () => {
+  const setup = { provider: "cursor" } as const;
+  const row = (patch: Partial<RepoListItem>): RepoListItem => ({ ...repo("api", false), ...patch });
+  assert.deepEqual(chatAgent(row({}), null, setup), { provider: "cursor", fixed: false, note: "" });
+  assert.equal(chatAgent(row({}), "claude", setup).provider, "claude");
+  // A pin wins over a choice.
+  const pinned = chatAgent(row({ hasHistory: true, provider: "claude" }), "cursor", setup);
+  assert.equal(pinned.provider, "claude");
+  assert.equal(pinned.fixed, true);
+  // A custom agent chat follows its agent, then Setup. A choice wins over both until the first message.
+  assert.equal(chatAgent(row({ agent: true, agentProvider: "claude" }), null, setup).provider, "claude");
+  assert.equal(chatAgent(row({ agent: true, agentProvider: "claude" }), "cursor", setup).provider, "cursor");
+  assert.equal(chatAgent(row({ agent: true }), null, setup).provider, "cursor");
+  assert.equal(chatAgent(row({ agent: true }), null, setup).fixed, false);
+});
+
+test("which model a chat shows, and what its default is", () => {
+  const saved = { models: { cursor: "composer", claude: "opus" } };
+  const list = [{ id: "opus", label: "Opus" }, { id: "haiku", label: "Haiku" }];
+  const row = (patch: Partial<RepoListItem>): RepoListItem => ({ ...repo("api", false), ...patch });
+  assert.deepEqual(chatModel(row({}), null, "claude", saved, list), { value: "", fallback: "opus", note: "" });
+  assert.equal(chatModel(row({ model: "haiku" }), null, "claude", saved, list).value, "haiku");
+  // A pick wins over the saved one, and "" is a pick too: back to the default.
+  assert.equal(chatModel(row({ model: "haiku" }), "opus", "claude", saved, list).value, "opus");
+  assert.equal(chatModel(row({ model: "haiku" }), "", "claude", saved, list).value, "");
+  assert.equal(chatModel(row({ agent: true, agentModel: "haiku" }), null, "claude", saved, list).fallback, "haiku");
+  // A custom agent's Cursor model does not exist on Claude: the Setup model of Claude answers, and the header says so.
+  const moved = chatModel(row({ agent: true, agentModel: "composer" }), null, "claude", saved, list);
+  assert.equal(moved.fallback, "opus");
+  assert.ok(moved.note.includes("composer"));
+  // Nothing is called missing before the list is there.
+  assert.equal(chatModel(row({ model: "haiku" }), null, "claude", saved, []).note, "");
+});
+
+test("an agent with no model is listed but not ready", () => {
+  const options = agentOptions({ keys: { cursor: true, claude: true }, models: { cursor: "composer", claude: null } });
+  assert.deepEqual(
+    options.map((option) => [option.id, option.ready]),
+    [["cursor", true], ["claude", false]],
+  );
+});
+
+test("a run pins the chat to the agent main used and spends the choice, and a reset clears both", () => {
+  const start = app([repo("api", false)], { kind: "repo", repo: "api" }, { api: chat({ providerChoice: "claude", modelChoice: "haiku" }) });
+  const after = reducer(start, {
+    type: "run-started",
+    repo: "api",
+    runId: "run-1",
+    userMessageId: "u1",
+    agentMessageId: "a1",
+    text: "hi",
+    restored: false,
+    provider: "claude",
+    model: "haiku",
+  });
+  assert.equal(after.repos.find((row) => row.name === "api")?.model, "haiku");
+  assert.equal(after.chats["api"]?.modelChoice, null);
+  assert.equal(after.repos.find((row) => row.name === "api")?.provider, "claude");
+  assert.equal(after.chats["api"]?.providerChoice, null);
+  const picked = reducer(after, { type: "chat-provider", repo: "api", provider: "cursor" });
+  assert.equal(picked.chats["api"]?.providerChoice, "cursor");
+  // A model id belongs to one agent, so picking another agent drops the model pick.
+  const withModel = reducer(picked, { type: "chat-model", repo: "api", model: "opus" });
+  assert.equal(withModel.chats["api"]?.modelChoice, "opus");
+  assert.equal(reducer(withModel, { type: "chat-provider", repo: "api", provider: "claude" }).chats["api"]?.modelChoice, null);
+  const reset = reducer(picked, { type: "reset-chat", repo: "api" });
+  assert.equal(reset.repos.find((row) => row.name === "api")?.provider, undefined);
+  assert.equal(reset.repos.find((row) => row.name === "api")?.model, undefined);
+  assert.equal(reset.chats["api"]?.providerChoice, null);
+});
+
+test("a load that finds no messages keeps the row's pin, and only a reset clears it", () => {
+  // An old chat file can hold an agent id and no messages. Main reads that as a pinned chat.
+  const state = app([{ ...repo("api", false), provider: "cursor" }], { kind: "home" });
+  const loaded = reducer(state, { type: "repo-loaded", repo: "api", messages: [], chatState: "ready", instructionsPending: false, contextTokens: null });
+  assert.equal(loaded.repos[0]?.provider, "cursor");
+  assert.equal(reducer(loaded, { type: "reset-chat", repo: "api" }).repos[0]?.provider, undefined);
+});
+
+test("a failed first send leaves the header on the pinned agent once the list is read again", () => {
+  const sending = app([repo("api", false)], { kind: "repo", repo: "api" }, { api: chat({ chatState: "streaming" }) });
+  const failed = reducer(sending, {
+    type: "send-failed",
+    repo: "api",
+    messages: [],
+    chatState: "ready",
+    banner: { title: "Key rejected", body: "", retryable: false, setup: true },
+  });
+  // What the window asks for next: flow:repos.list, where main's pin is.
+  const listed = reducer(failed, { type: "repos", repos: [{ ...repo("api", true), provider: "cursor" }] });
+  const agent = chatAgent(listed.repos[0], listed.chats.api?.providerChoice ?? null, { provider: "claude" });
+  assert.deepEqual([agent.provider, agent.fixed], ["cursor", true]);
+});
+
+test("New chat asks for the agent its select shows", () => {
+  assert.equal(homeAgent(null, settings), "cursor");
+  assert.equal(homeAgent(null, { provider: "claude" }), "claude");
+  assert.equal(homeAgent("claude", settings), "claude");
+  assert.equal(homeAgent(null, null), "cursor");
+});
+
+test("New chat holds a send only when the user picked an agent the chat does not have", () => {
+  const pinned: RepoListItem = { ...repo("api", true), provider: "claude" };
+  // The select left alone: its default is no choice against a pin.
+  assert.equal(pinRefusal(pinned, null), null);
+  assert.equal(pinRefusal(pinned, "claude"), null);
+  assert.equal(pinRefusal(repo("api", false), "claude"), null);
+  assert.equal(pinRefusal(undefined, "claude"), null);
+  assert.equal(pinRefusal(pinned, "cursor"), "The api chat uses Claude Code. Pick Claude Code to send there, or reset the chat to move it.");
+});
+
+test("a send carries an agent only for a chat with none, and a model pick only for the agent it was made on", () => {
+  const header = (providerChoice: ProviderId | null, modelChoice: string | null = null) => ({ providerChoice, modelChoice });
+  const setup = { provider: "cursor" } as const;
+  const unpinned = repo("api", false);
+  const pinned: RepoListItem = { ...repo("api", true), provider: "claude" };
+  // A send from the chat: its own choice and model go.
+  assert.deepEqual(sendPicks(unpinned, header(null), undefined, setup), {});
+  assert.deepEqual(sendPicks(unpinned, header("claude", "haiku"), undefined, setup), { provider: "claude", model: "haiku" });
+  assert.deepEqual(sendPicks(pinned, header(null, ""), undefined, setup), { model: null });
+  // From New chat its agent wins over an earlier pick in the header, and the model of that pick stays behind.
+  assert.deepEqual(sendPicks(unpinned, header("claude", "haiku"), "cursor", setup), { provider: "cursor" });
+  assert.deepEqual(sendPicks(unpinned, header(null, "fast"), "cursor", setup), { provider: "cursor", model: "fast" });
+  assert.deepEqual(sendPicks(unpinned, header(null, "fast"), "claude", setup), { provider: "claude" });
+  // A chat with an agent is sent none, and keeps the model picked in its header.
+  assert.deepEqual(sendPicks(pinned, header(null, "haiku"), "cursor", setup), { model: "haiku" });
 });

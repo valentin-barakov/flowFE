@@ -30,6 +30,7 @@ import {
   InstructionDraftSchema,
   InstructionKindSchema,
   InstructionScopeSchema,
+  InstructionToolSchema,
 } from "./instruction-draft.js";
 import { ImplementConfigSchema, ImplementStateSchema, TicketContextSchema } from "./implement.js";
 import { ProviderIdSchema } from "./providers.js";
@@ -132,6 +133,12 @@ export const RepoListItemSchema = z.object({
   agent: z.boolean().optional(),
   /** The model saved on the chat's custom agent. Absent for other chats, and when the agent uses the app model. */
   agentModel: z.string().min(1).max(200).optional(),
+  /** The provider saved on the chat's custom agent. Absent for other chats, and when the agent follows the Setup agent. */
+  agentProvider: ProviderIdSchema.optional(),
+  /** The provider the chat is pinned to. Absent until its first message, and after a reset. */
+  provider: ProviderIdSchema.optional(),
+  /** The model picked for this chat. Absent means the default. */
+  model: AgentModelSchema.optional(),
   state: ChatStateSchema,
   pendingQuestion: z.boolean(),
   hasHistory: z.boolean(),
@@ -226,6 +233,8 @@ export type RuleSummary = z.infer<typeof RuleSummarySchema>;
 const BuilderNameSchema = z.string().regex(BUILDER_ID, "Unknown builder");
 /** Omitted means the repo. */
 const ScopeField = InstructionScopeSchema.optional();
+/** Omitted means Cursor. */
+const ToolField = InstructionToolSchema.optional();
 
 export const RuleSchema = z.object({
   name: NameSchema,
@@ -235,6 +244,10 @@ export const RuleSchema = z.object({
   body: z.string().max(INSTRUCTION_BODY_MAX),
 });
 export type Rule = z.infer<typeof RuleSchema>;
+
+/** When a rule applies. A save sends what the form showed when it opened the rule. */
+export const RuleScopeSchema = RuleSchema.pick({ alwaysApply: true, globs: true }).strict();
+export type RuleScope = z.infer<typeof RuleScopeSchema>;
 
 export const SkillSummarySchema = z.object({
   name: NameSchema,
@@ -432,6 +445,8 @@ const SendResultSchema = z.object({
   userMessageId: z.string().min(1),
   agentMessageId: z.string().min(1),
   restored: z.boolean(),
+  /** The agent that answered. The first message pins the chat to it. */
+  provider: ProviderIdSchema,
 });
 
 export type { Answers, PendingQuestion, Question } from "./questions.js";
@@ -452,6 +467,8 @@ export const COMMANDS = {
         mode: AgentModeSchema.optional(),
         theme: ThemeSchema.optional(),
         provider: ProviderIdSchema.optional(),
+        /** The provider `model` belongs to. Absent means the provider this save ends on. */
+        modelProvider: ProviderIdSchema.optional(),
       })
       .strict(),
     output: SettingsSchema,
@@ -534,7 +551,16 @@ export const COMMANDS = {
     }),
   },
   "flow:chat.send": {
-    input: z.object({ repo: RepoNameSchema, text: z.string().trim().min(1).max(DELEGATE_PROMPT_MAX) }).strict(),
+    input: z
+      .object({
+        repo: RepoNameSchema,
+        text: z.string().trim().min(1).max(DELEGATE_PROMPT_MAX),
+        /** The agent for a chat that has none yet. Absent means the custom agent's, else the Setup agent. */
+        provider: ProviderIdSchema.optional(),
+        /** The chat's own model from this message on. Null goes back to the default. Absent keeps what the chat has. */
+        model: AgentModelSchema.nullable().optional(),
+      })
+      .strict(),
     output: SendResultSchema,
   },
   "flow:chat.stop": { input: z.object({ repo: RepoNameSchema }).strict(), output: None },
@@ -543,6 +569,8 @@ export const COMMANDS = {
     output: z.object({
       messages: z.array(MessageSchema),
       contextTokens: z.number().int().nonnegative().nullable(),
+      /** The window the last run reported. Null means the default one. */
+      contextWindow: z.number().int().positive().nullable(),
     }),
   },
   "flow:chat.reset": { input: z.object({ repo: RepoNameSchema }).strict(), output: None },
@@ -565,44 +593,65 @@ export const COMMANDS = {
     input: z.object({ repo: RepoNameSchema, questionId: z.string().min(1).max(80) }).strict(),
     output: None,
   },
-  "flow:rules.list": { input: z.object({ repo: RepoNameSchema, scope: ScopeField }).strict(), output: z.array(RuleSummarySchema) },
+  "flow:rules.list": { input: z.object({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField }).strict(), output: z.array(RuleSummarySchema) },
   "flow:rules.read": {
-    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField, name: NameSchema }).strict(),
     output: RuleSchema,
   },
   "flow:rules.write": {
     input: RuleSchema.extend({
       repo: RepoNameSchema,
       scope: ScopeField,
-      /** Edit with AI: keep extra front-matter lines already on the saved file. */
+      tool: ToolField,
+      /** Edit with AI: keep extra front-matter lines already on the saved file. A Claude file always keeps them. */
       preserveFrontMatter: z.boolean().optional(),
+      /** The rule as the form opened it. A file whose Always apply or Globs say otherwise by now is left as it is. */
+      opened: RuleScopeSchema.optional(),
+      /** The "Also save to" write. The file keeps what the other tool cannot say, and `opened` is that other rule. */
+      copy: z.boolean().optional(),
     }).strict(),
     output: RuleSchema,
   },
+  "flow:rules.copyCheck": {
+    /** `was` is the rule as the form opened it, or as the builder last saved it. */
+    input: RuleSchema.extend({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField, was: RuleSchema.optional() }).strict(),
+    output: z.object({ replaces: z.boolean() }),
+  },
   "flow:rules.delete": {
-    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField, name: NameSchema }).strict(),
     output: None,
   },
-  "flow:skills.list": { input: z.object({ repo: RepoNameSchema, scope: ScopeField }).strict(), output: z.array(SkillSummarySchema) },
+  "flow:skills.list": { input: z.object({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField }).strict(), output: z.array(SkillSummarySchema) },
   "flow:skills.read": {
-    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField, name: NameSchema }).strict(),
     output: SkillSchema,
   },
   "flow:skills.write": {
     input: SkillSchema.extend({
       repo: RepoNameSchema,
       scope: ScopeField,
-      /** Edit with AI: keep extra front-matter lines already on the saved file. */
+      tool: ToolField,
+      /** Keep extra front-matter lines already on the saved file. A Claude file always keeps them. */
       preserveFrontMatter: z.boolean().optional(),
     }).strict(),
     output: SkillSchema,
   },
+  "flow:skills.copyCheck": {
+    input: SkillSchema.extend({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField, was: SkillSchema.optional() }).strict(),
+    output: z.object({ replaces: z.boolean() }),
+  },
   "flow:skills.delete": {
-    input: z.object({ repo: RepoNameSchema, scope: ScopeField, name: NameSchema }).strict(),
+    input: z.object({ repo: RepoNameSchema, scope: ScopeField, tool: ToolField, name: NameSchema }).strict(),
     output: None,
   },
   "flow:skills.menu": {
-    input: z.object({ chats: z.array(RepoNameSchema).max(GROUP_MAX_REPOS) }).strict(),
+    input: z
+      .object({
+        chats: z.array(RepoNameSchema).max(GROUP_MAX_REPOS),
+        /** The agent the window shows for the chat. Absent means the Setup agent. */
+        provider: ProviderIdSchema.optional(),
+      })
+      .strict(),
     output: z.object({ skills: z.array(SkillMenuItemSchema) }),
   },
   "flow:builder.start": {
@@ -611,6 +660,7 @@ export const COMMANDS = {
         repo: RepoNameSchema,
         kind: InstructionKindSchema,
         edit: z.object({ name: NameSchema, scope: InstructionScopeSchema }).strict().optional(),
+        tool: ToolField,
       })
       .strict(),
     output: z.object({ name: BuilderNameSchema }),
@@ -620,9 +670,9 @@ export const COMMANDS = {
     input: z.object({ name: BuilderNameSchema, model: z.string().min(1).max(200) }).strict(),
     output: None,
   },
-  "flow:agentsmd.read": { input: z.object({ repo: RepoNameSchema }).strict(), output: z.object({ body: z.string() }) },
+  "flow:agentsmd.read": { input: z.object({ repo: RepoNameSchema, tool: ToolField }).strict(), output: z.object({ body: z.string() }) },
   "flow:agentsmd.write": {
-    input: z.object({ repo: RepoNameSchema, body: z.string().max(200_000) }).strict(),
+    input: z.object({ repo: RepoNameSchema, tool: ToolField, body: z.string().max(200_000) }).strict(),
     output: z.object({ body: z.string() }),
   },
   "flow:customAgents.list": {
@@ -640,6 +690,7 @@ export const COMMANDS = {
         name: AgentNameSchema,
         prompt: z.string().max(AGENT_PROMPT_MAX),
         model: AgentModelSchema.optional(),
+        provider: ProviderIdSchema.optional(),
         picks: z.array(SkillPickSchema).max(AGENT_MAX_PICKS),
       })
       .strict(),
@@ -650,7 +701,8 @@ export const COMMANDS = {
     output: None,
   },
   "flow:customAgents.skillChoices": {
-    input: None,
+    /** The agent the choices are for. Absent means the Cursor folders only (the Implement settings). */
+    input: z.object({ provider: ProviderIdSchema.optional() }).strict(),
     output: z.object({ skills: z.array(SkillChoiceSchema) }),
   },
   "flow:customAgents.skillList": {
@@ -924,6 +976,8 @@ export const EventSchema = z.discriminatedUnion("type", [
     repo: RepoNameSchema,
     runId: RunId,
     inputTokens: z.number().int().nonnegative().nullable(),
+    /** Absent means unchanged. */
+    contextWindow: z.number().int().positive().optional(),
   }),
   z.object({
     type: z.literal("side.started"),

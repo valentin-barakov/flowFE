@@ -778,6 +778,7 @@ textarea { resize: vertical; min-height: 44px; }
 .setup .secret .btn { flex: none; display: inline-flex; align-items: center; }
 .setup .secret input { min-width: 0; }
 .setup select { min-height: 36px; }
+.setup-field > .meta + select, .setup-field > .secret + select { margin-top: 8px; }
 .setup .key-state {
   flex: 1;
   display: flex;

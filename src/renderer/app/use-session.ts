@@ -99,6 +99,7 @@ export function useSession(options: {
           repo,
           messages: history.ok ? history.value.messages : [],
           contextTokens: history.ok ? history.value.contextTokens : null,
+          contextWindow: history.ok ? history.value.contextWindow : null,
           chatState: chat.ok ? chat.value.state : "needsSetup",
           ...(chat.ok && chat.value.runId ? { runId: chat.value.runId } : {}),
           instructionsPending: chat.ok ? chat.value.instructionsPending : false,
@@ -175,6 +176,7 @@ export function useSession(options: {
         repo,
         messages: history.value.messages,
         contextTokens: history.value.contextTokens,
+        contextWindow: history.value.contextWindow,
         contextSerial,
       });
     }
@@ -224,6 +226,7 @@ export function useSession(options: {
       repo,
       messages: history.value.messages,
       contextTokens: history.value.contextTokens,
+      contextWindow: history.value.contextWindow,
       chatState: chat.value.state,
       ...(chat.value.runId ? { runId: chat.value.runId } : {}),
       instructionsPending: chat.value.instructionsPending,

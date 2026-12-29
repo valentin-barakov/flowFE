@@ -1,14 +1,14 @@
 # Dependency graph
 
-A snapshot of who imports whom under `src/`, taken from the source on 2026-12-21. Use it to see whether a change is still a layer, or whether folders have started pointing at each other.
+A snapshot of who imports whom under `src/`, taken from the source on 2026-12-28. Use it to see whether a change is still a layer, or whether folders have started pointing at each other.
 
-Count: 171 files under `src/` (169 `.ts`/`.tsx` files, plus `index.html` and `styles.css`), 628 imports of another file in `src`. Packages (`react`, `zod`, `electron`, `@cursor/sdk`, `node:*`) are not in that count. A `import type` counts, because that file still has to typecheck when the other changes. There is no file-level cycle.
+Count: 188 files under `src/` (186 `.ts`/`.tsx` files, plus `index.html` and `styles.css`), 731 imports of another file in `src`. Packages (`react`, `zod`, `electron`, `@cursor/sdk`, `@anthropic-ai/claude-agent-sdk`, `node:*`) are not in that count. A `import type` counts, because that file still has to typecheck when the other changes. There is no file-level cycle.
 
 `docs/`, `scripts/`, and the package config are outside this graph. Nothing in the app imports them. The single picture of every folder is [project-graph.md](project-graph.md).
 
 ## The shape
 
-Four layers. `shared` is schemas and types with no I/O. `main`, `renderer`, and `preload` import `shared` and their own files. Nothing else crosses.
+Four layers. `shared` is schemas and types with no I/O. `main`, `renderer`, and `preload` import `shared` and their own files. The one other crossing is a type import: `renderer/global.d.ts` takes the bridge type from `preload/bridge.ts`.
 
 ```mermaid
 flowchart LR
@@ -19,11 +19,12 @@ flowchart LR
 
 | From | To | Imports |
 |------|----|---------|
-| `renderer` | `shared` | 59 |
-| `main` | `shared` | 44 |
+| `renderer` | `shared` | 88 |
+| `main` | `shared` | 133 |
 | `preload` | `shared` | 2 |
+| `renderer` | `preload` | 1, type only |
 
-No file in `renderer` imports `main`. No file in `main` imports `renderer`. `shared` imports neither, and it does not import Electron or `@cursor/sdk`. `preload` imports `shared/ipc.ts` and its own `bridge.ts`.
+No file in `renderer` imports `main`. No file in `main` imports `renderer`. `shared` imports neither, and it does not import Electron or an agent SDK. `preload` imports `shared/ipc.ts` and its own `bridge.ts`.
 
 ```mermaid
 flowchart TB
@@ -85,6 +86,7 @@ flowchart TB
   index --> session[manager/session-manager]
   index --> registry[agent/registry]
   registry --> cursorAdapter["chat/agent/cursor/*"]
+  registry --> claudeAdapter["chat/agent/claude/*"]
   index --> store
   index --> rules[rules-skills-service]
   index --> gh[github-service]
@@ -99,6 +101,7 @@ flowchart TB
   ipc --> cursor[cursor-open]
   ipc --> markdown[read-repo-markdown]
   ipc --> scope[instruction-scope]
+  ipc --> instructionIndex[instruction-index]
   ipc --> rules
   session --> store
   session --> rules
@@ -107,6 +110,7 @@ flowchart TB
   chatSession --> rules
   chatSession --> settings[settings-store]
   cursorAdapter --> agentSeam
+  claudeAdapter --> agentSeam
   gh --> store
   jira --> store
   clickup --> store
@@ -117,7 +121,7 @@ flowchart TB
   cursor -.->|isInside| markdown
 ```
 
-Inside `chat/`, the calls go one way: `manager` calls `session`, `tools` and `prompts`; `session` also calls `prompts`; `session` and `tools` call only the contract in `agent/types.ts`; `agent/cursor` implements the contract, builds the tool map from `tools/`, and is the only folder that imports `@cursor/sdk`; only `index.ts` imports the registry, and only the registry imports an adapter. Inside `manager/`, modules call each other through plain imports and parameters, in the dependency order `resolve → repo-list → builders → live-sessions → locks → settings-ops → agent-chats → group-ops → worktree-ops → cleanup-ops → sessions → chat-ops → delegation` (D-34). The one edge the import graph cannot show is `sessions.ts` calling a `() => ToolCallbacks` getter to reach `delegation.ts` — the chat tool layer's one real two-way call, kept out of the import graph on purpose so `sessions` and `delegation` do not form a type cycle through `chat-ops`. The new `live-sessions.ts` file sits in that order between `builders` and `locks`.
+Inside `chat/`, the calls go one way: `manager` calls `session`, `tools` and `prompts`; `session` also calls `prompts`; `session` and `tools` call only the contract in `agent/types.ts`; `agent/cursor` and `agent/claude` implement the contract and build the tool map from `tools/`, and each is the only folder that imports its SDK (`@cursor/sdk`, `@anthropic-ai/claude-agent-sdk`); only `index.ts` imports the registry, and only the registry imports an adapter. Inside `manager/`, modules call each other through plain imports and parameters, in the dependency order `resolve → repo-list → builders → live-sessions → locks → settings-ops → agent-chats → group-ops → worktree-ops → cleanup-ops → sessions → chat-ops → delegation` (D-34). The one edge the import graph cannot show is `sessions.ts` calling a `() => ToolCallbacks` getter to reach `delegation.ts` — the chat tool layer's one real two-way call, kept out of the import graph on purpose so `sessions` and `delegation` do not form a type cycle through `chat-ops`. The new `live-sessions.ts` file sits in that order between `builders` and `locks`.
 
 ```mermaid
 flowchart TB
@@ -195,9 +199,15 @@ flowchart TB
   stream --> errors
   cursorAdapter --> sdk["@cursor/sdk"]
   stream --> sdk
+  claudeAdapter["chat/agent/claude/*"] --> tools
+  claudeAdapter --> claudeStream[claude-stream]
+  claudeStream --> summary
+  claudeStream --> errors
+  claudeAdapter --> claudeSdk["@anthropic-ai/claude-agent-sdk"]
+  claudeStream --> claudeSdk
 ```
 
-Electron is imported by `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts`. `@cursor/sdk` is imported by the files in `chat/agent/cursor/`. The comment in `tools/custom-tools.ts` names the SDK; the file does not import it.
+Electron is imported by `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts`. `@cursor/sdk` is imported by the files in `chat/agent/cursor/`, and `@anthropic-ai/claude-agent-sdk` by the files in `chat/agent/claude/`. The comment in `tools/custom-tools.ts` names the SDK; the file does not import it.
 
 ### The two main edges that point back
 
@@ -207,8 +217,8 @@ Electron is imported by `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts
 |----------|---------|-----|
 | `manager/builders.ts` | `builder-prompt.ts` | The manager builds the builder prompt |
 | `manager/sessions.ts` | `instruction-index.ts` | A repo chat reads the instruction index |
-| `manager/skill-menu.ts` | `skill-merge.ts` | The `/` menu and a send list a chat's skills |
-| `manager/agent-chats.ts` | `skill-merge.ts` | An agent chat attaches the skills its message names |
+| `manager/skill-menu.ts` | `skill-merge.ts`, `instruction-index.ts` | The `/` menu and a send list a chat's skills, from the trees of the chat's agent |
+| `manager/agent-chats.ts` | `skill-merge.ts`, `instruction-index.ts` | An agent chat attaches the skills its message names |
 | `session/chat-session.ts` | `rules-skills-service.ts` | A send asks whether rules or skills are dirty |
 | `builder-prompt.ts` | `shared/prompt-lines.ts` | The builder prompt reuses `ASK_USER` and `PROJECT_WINS` |
 | `instruction-scope.ts` | `manager/types.ts`, type only | `instructionRoot` takes `Pick<SessionManager, "workspace" \| "repoPath">` |
@@ -219,7 +229,7 @@ Electron is imported by `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts
 
 ## Shared
 
-`shared/ipc.ts` is the catalog. 60 files import it, and it imports the other shared modules that define a command or an event. That fan-in is the contract, not a tangle, while `ipc.ts` stays types and schemas.
+`shared/ipc.ts` is the catalog. 69 files import it, and it imports the other shared modules that define a command or an event. That fan-in is the contract, not a tangle, while `ipc.ts` stays types and schemas.
 
 ```mermaid
 flowchart TB
@@ -231,7 +241,14 @@ flowchart TB
   ipc --> agents[custom-agents]
   ipc --> draft[instruction-draft]
   ipc --> localMd[local-markdown]
+  ipc --> implement
+  ipc --> skillCommand[skill-command]
+  ipc --> providers
   draft --> agents
+  draft --> providers
+  agents --> providers
+  implement --> agents
+  clickup --> jira
   github --> jira
   task --> ipc
 ```
@@ -244,7 +261,7 @@ Two edges are worth a second look:
 
 ## Renderer
 
-`main.tsx` picks `App` or the markdown preview. `App` holds the hooks. `AppScreen.tsx` is the renderer composition root: it mounts the panes. It imports 22 other files in `src`. Growth there means a new pane, which is the same job `index.ts` has in main.
+`main.tsx` picks `App` or the markdown preview. `App` holds the hooks. `AppScreen.tsx` is the renderer composition root: it mounts the panes. It imports 26 other files in `src`. Growth there means a new pane, which is the same job `index.ts` has in main.
 
 ```mermaid
 flowchart TB
@@ -293,20 +310,20 @@ The only pair that points both ways is `chat/` and `setup/`. The files still do 
 
 `ClickUpTasks.tsx` and `GitHubProjects.tsx` import `TicketBoard` from `jira/`. The board component is shared; the folder name is Jira's.
 
-`state.ts` is the renderer hub: 19 files import it. That matches "one reducer, no global state library."
+`state.ts` is the renderer hub: 23 files import it. That matches "one reducer, no global state library."
 
 ## Boundaries are enforced
 
 `.dependency-cruiser.cjs` holds the rules and `npm run check:boundaries` runs them. The rules that matter most:
 
 - A renderer file does not import main, a main file does not import the renderer, and `shared` imports nothing else.
-- The Cursor SDK is imported by one folder (`agent/cursor`). Two adapter folders do not import each other, and an adapter does not import a session, the manager or the registry.
+- Each agent SDK is imported by one folder: the Cursor SDK by `agent/cursor`, and the Claude Agent SDK by `agent/claude` (the rule `claude-sdk-only-in-claude-provider`). Two adapter folders do not import each other, and an adapter does not import a session, the manager or the registry.
 - Only the registry imports an adapter, and only `index.ts` imports the registry. Sessions, tools, prompts and the manager reach a provider through the contract in `agent/types.ts`.
 - A session does not import the manager. A tool does not import a session, the manager or a prompt. A prompt file does not import a session, the manager or a tool.
 - Only `index.ts` and the manager folder import `manager/session-manager.ts`.
 - An import that does not resolve fails the check, so a broken path cannot hide a broken rule.
 
-Allowed on purpose: `agent/cursor` imports `tools/` (it builds the tool map), and `agent/types.ts` imports `tools/types.ts` (`AgentHooks`). A new edge that breaks a rule fails the check. A rule that has to change is a decision: write it in `decisions.md`.
+Allowed on purpose: `agent/cursor` and `agent/claude` import `tools/` (they build the tool map), and `agent/types.ts` imports `tools/types.ts` (`AgentHooks`). A new edge that breaks a rule fails the check. A rule that has to change is a decision: write it in `decisions.md`.
 
 ## Files that already know a lot
 
@@ -314,26 +331,27 @@ Imports of other files in `src`. The roots are supposed to be wide. The ones to 
 
 | File | Imports | Role |
 |------|---------|------|
-| `renderer/app/AppScreen.tsx` | 25 | Renderer composition root |
-| `main/ipc.ts` | 18 | Command adapter |
-| `renderer/chat/Chat.tsx` | 16 | The thread screen |
-| `main/chat/manager/session-manager.ts` | 16 | Builds the manager modules |
+| `renderer/app/AppScreen.tsx` | 26 | Renderer composition root |
+| `main/ipc.ts` | 19 | Command adapter |
+| `renderer/chat/Chat.tsx` | 19 | The thread screen |
+| `main/chat/manager/session-manager.ts` | 17 | Builds the manager modules |
 | `main/index.ts` | 15 | Main composition root |
-| `main/chat/manager/types.ts` | 14 | Manager types |
+| `main/chat/manager/types.ts` | 15 | Manager types |
 | `renderer/chat/BlockView.tsx` | 11 | One block of a thread |
 | `renderer/instructions/BuilderPane.tsx` | 11 | The builder screen |
-| `main/github/github-service.ts` | 9 | GitHub feature facade |
+| `main/github/github-service.ts` | 10 | GitHub feature facade |
 
 | File | Imported by | Role |
 |------|-------------|------|
-| `shared/ipc.ts` | 60 | Command and event catalog |
-| `shared/instruction-draft.ts` | 25 | Builder draft schema |
-| `renderer/state.ts` | 21 | The reducer |
-| `shared/custom-agents.ts` | 12 | Agent ids and skill names |
+| `shared/ipc.ts` | 69 | Command and event catalog |
+| `shared/providers.ts` | 37 | Provider ids and their facts |
+| `shared/instruction-draft.ts` | 28 | Builder draft schema and instruction trees |
+| `renderer/state.ts` | 23 | The reducer |
+| `shared/custom-agents.ts` | 22 | Agent ids and skill names |
+| `main/store/settings-store.ts` | 15 | Settings, chats, key |
+| `shared/questions.ts` | 12 | Question schema |
 | `shared/github.ts` | 11 | GitHub shapes |
-| `main/instructions/rules-skills-service.ts` | 8 | Allowlisted file access |
-| `shared/questions.ts` | 8 | Question schema |
-| `main/store/settings-store.ts` | 7 | Settings, chats, key |
+| `main/instructions/rules-skills-service.ts` | 7 | Allowlisted file access |
 
 ## When it has become spaghetti
 
@@ -341,7 +359,7 @@ The graph above is still a set of layers with two folder pairs that point both w
 
 - A file cycle. The first likely ones are `Setup.tsx` importing `Chat.tsx`, `rules-skills-service.ts` importing `agent-store.ts` or `manager/session-manager.ts`, and `ipc.ts` in `shared` importing `task.ts` while `task.ts` still imports `ipc.ts`.
 - `renderer` importing `main`, or `main` importing `renderer`, or `shared` importing either.
-- A file outside `chat/agent/cursor/` importing `@cursor/sdk`, or an Electron import outside `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts`.
+- A file outside `chat/agent/cursor/` importing `@cursor/sdk`, a file outside `chat/agent/claude/` importing `@anthropic-ai/claude-agent-sdk`, or an Electron import outside `index.ts`, `ipc.ts`, `window.ts`, and `preload/index.ts`.
 - A feature service importing `manager/session-manager.ts` or `ipc.ts` for a value. `instruction-scope.ts` already type-imports the session. A value import there would pull the session into the instructions folder.
 - `manager/session-manager.ts` or `Chat.tsx` growing because a new feature was folded in, instead of the feature staying behind the root (`index.ts`, `ipc.ts`, `AppScreen.tsx`).
 - Another feature folder importing a second feature's screen. Reuse of a widget (`Bot`, `TicketBoard`, `Confirm`, `modelChoices`) is the current exception. A second screen import is the point to move that widget out of the feature folder.

@@ -2,6 +2,7 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/context-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   BASELINE_PROMPT_TOKENS,
   CONTEXT_WINDOW_TOKENS,
@@ -17,6 +18,7 @@ import { emptySlice, initialState, reducer, type AppState, type ChatSlice } from
 import type { ChatStateName, RepoListItem } from "../src/shared/ipc.ts";
 import { contextUpdate, emitMessage, modelCallCount } from "../src/main/chat/agent/cursor/cursor-stream.ts";
 import type { AgentStreamEvent } from "../src/main/chat/agent/types.ts";
+import { createStreamState, translateMessage } from "../src/main/chat/agent/claude/claude-stream.ts";
 
 function repoRow(name: string, hasHistory: boolean, state: ChatStateName = "ready"): RepoListItem {
   return {
@@ -310,4 +312,41 @@ test("a completed summary clears context, and a failed one does not", () => {
   );
   assert.deepEqual(taken({ type: "summary", agent_id: "agent", run_id: "run", status: "error" }), []);
   assert.deepEqual(taken({ type: "summary", agent_id: "agent", run_id: "run", status: "running" }), []);
+});
+
+test("the glass counts against the window it is given, and 200 000 without one", () => {
+  assert.equal(remainingPercent(100_000), 50);
+  assert.equal(remainingPercent(100_000, 1_000_000), 90);
+  assert.equal(remainingFraction(1_000_000, 1_000_000), 0);
+  // 250 000 empties a 200 000 window. In a window of a million it is an ordinary prompt.
+  const big = applyPrompt(meterFrom(40_000), 250_000, 1, 1_000_000);
+  assert.equal(meterTokens(big), 250_000);
+  assert.equal(meterTokens(applyPrompt(meterFrom(40_000), 250_000)), 40_000);
+});
+
+function claudeTaken(message: unknown): AgentStreamEvent[] {
+  const events: AgentStreamEvent[] = [];
+  translateMessage(message as SDKMessage, createStreamState(), "/w/repo", (event) => events.push(event));
+  return events;
+}
+
+function claudeAssistant(usage: unknown) {
+  return { type: "assistant", parent_tool_use_id: null, message: { id: "m1", content: [], usage } };
+}
+
+test("a Claude assistant message gives the prompt size: new input plus both cache counts", () => {
+  assert.deepEqual(claudeTaken(claudeAssistant({ input_tokens: 10, cache_read_input_tokens: 90, cache_creation_input_tokens: 5 })), [
+    { type: "usage", inputTokens: 105 },
+  ]);
+});
+
+test("a Claude message with no usable count sends no usage event, and a subagent's message is ignored", () => {
+  assert.deepEqual(claudeTaken(claudeAssistant({ input_tokens: 0 })), []);
+  assert.deepEqual(claudeTaken(claudeAssistant({ input_tokens: -4, cache_read_input_tokens: Number.NaN })), []);
+  assert.deepEqual(claudeTaken(claudeAssistant(undefined)), []);
+  assert.deepEqual(claudeTaken({ ...claudeAssistant({ input_tokens: 500 }), parent_tool_use_id: "t1" }), []);
+});
+
+test("a Claude compaction empties the meter on purpose", () => {
+  assert.deepEqual(claudeTaken({ type: "system", subtype: "compact_boundary" }), [{ type: "contextReset" }]);
 });

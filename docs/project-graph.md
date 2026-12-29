@@ -106,6 +106,7 @@ flowchart TB
   rMain --> rMd
   rApp --> rScreen
   rApp --> rState
+  rApp --> rChat
   rScreen --> rState
   rScreen --> rSide
   rScreen --> rChat

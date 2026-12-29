@@ -14,7 +14,7 @@ import {
 import path from "node:path";
 import { z } from "zod";
 import { writeAtomic } from "./atomic-write.js";
-import { AGENT_CHAT_ID } from "../../shared/custom-agents.js";
+import { AGENT_CHAT_ID, AgentModelSchema } from "../../shared/custom-agents.js";
 import { BUILDER_ID } from "../../shared/instruction-draft.js";
 import {
   MessageSchema,
@@ -48,8 +48,9 @@ type SettingsFile = {
 
 export type SettingsPatch = {
   folder?: string;
-  /** The model of the provider after this patch is applied: the new `provider` when one is given, else the active one. */
+  /** The model of `modelProvider`, else of the provider after this patch is applied. */
   model?: string;
+  modelProvider?: ProviderId;
   mode?: AgentMode;
   theme?: Theme;
   provider?: ProviderId;
@@ -59,6 +60,10 @@ export type ChatFile = {
   agentId: string | null;
   messages: Message[];
   contextTokens: number | null;
+  /** The context window the last run reported. Absent means the default one. */
+  contextWindow?: number;
+  /** The model picked for this chat. Absent means the default: the custom agent's model, else the Setup model. */
+  model?: string;
   /** The provider this chat is pinned to. Null until the first message. */
   provider: ProviderId | null;
 };
@@ -81,6 +86,15 @@ const ChatFileSchema = z
       (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null),
       z.number().int().nonnegative().nullable(),
     ),
+    contextWindow: z.preprocess(
+      (value) => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined),
+      z.number().int().positive().optional(),
+    ),
+    // An odd value reads as absent, so the file is not set aside.
+    model: z.preprocess(
+      (value) => (AgentModelSchema.safeParse(value).success ? value : undefined),
+      AgentModelSchema.optional(),
+    ),
     // An unknown value reads as absent, so the rule below picks the default and the file is not quarantined.
     provider: z.preprocess(
       (value) => (ProviderIdSchema.safeParse(value).success || value === null ? value : undefined),
@@ -92,6 +106,8 @@ const ChatFileSchema = z
       agentId: chat.agentId,
       messages: chat.messages,
       contextTokens: chat.contextTokens,
+      ...(chat.contextWindow === undefined ? {} : { contextWindow: chat.contextWindow }),
+      ...(chat.model === undefined ? {} : { model: chat.model }),
       // A file from before providers existed: a chat with history is a Cursor chat, an empty one is not pinned. A null pin is the same as a missing one.
       provider:
         chat.provider != null
@@ -105,7 +121,10 @@ const ChatFileSchema = z
 const EMPTY_SETTINGS: SettingsFile = { folder: null, model: null, claudeModel: null, provider: DEFAULT_PROVIDER, mode: "agent", theme: "system" };
 export const EMPTY_CHAT: ChatFile = { agentId: null, messages: [], contextTokens: null, provider: null };
 
-const SECRET_FILES: Record<ProviderId, string> = { cursor: "secrets.bin", claude: "anthropic.bin" };
+/** A provider with its own sign-in on this Mac. There is no key to save, read or miss. */
+function hasOwnLogin(provider: ProviderId): boolean {
+  return PROVIDERS[provider].signIn === "login";
+}
 
 /** The saved provider, unless its adapter is not in this build (a settings file from a newer build). Then Cursor. */
 function activeProvider(file: SettingsFile): ProviderId {
@@ -133,7 +152,7 @@ export type SettingsStore = {
   /** `src` always passes the provider (`settings-ops.ts`). The Cursor default keeps the check scripts' `setKey("test-key")` calls as they are. */
   setKey(key: string, provider?: ProviderId): void;
   clearKey(provider?: ProviderId): void;
-  /** The provider is required on purpose: reading the wrong key is the one mistake this type should not allow. */
+  /** Null when a key is missing. An empty string for a provider with its own login. The provider is required on purpose. */
   readKey(provider: ProviderId): string | null;
   listRepos(root: string): RepoRecord[];
   readChat(repoPath: string, chatId?: string): ChatFile;
@@ -147,7 +166,7 @@ export type SettingsStore = {
 export function createSettingsStore(options: { userDataDir: string; secrets: SecretBox }): SettingsStore {
   const settingsPath = path.join(options.userDataDir, "settings.json");
   const chatsDir = path.join(options.userDataDir, "chats");
-  const secretPath = (provider: ProviderId): string => path.join(options.userDataDir, SECRET_FILES[provider]);
+  const secretPath = path.join(options.userDataDir, "secrets.bin");
 
   function readSettings(): SettingsFile {
     return readJson(settingsPath, SettingsFileSchema, EMPTY_SETTINGS);
@@ -157,10 +176,10 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
     const file = readSettings();
     const provider = activeProvider(file);
     const folderOk = file.folder !== null && isDirectory(file.folder);
-    // view() runs on every state refresh. Only the active key is decrypted; the other one counts when its file is not empty.
+    // view() runs on every state refresh. The Cursor key is decrypted only when Cursor is active; else a file that is not empty counts.
     const keys = {
-      cursor: provider === "cursor" ? readKey("cursor") !== null : hasKeyFile("cursor"),
-      claude: provider === "claude" ? readKey("claude") !== null : hasKeyFile("claude"),
+      cursor: provider === "cursor" ? readKey("cursor") !== null : hasKeyFile(),
+      claude: readKey("claude") !== null,
     };
     const models = { cursor: file.model, claude: file.claudeModel };
     return {
@@ -180,11 +199,11 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
   function save(partial: SettingsPatch): Settings {
     const current = readSettings();
     const provider = partial.provider === undefined ? activeProvider(current) : partial.provider;
+    const target = partial.modelProvider ?? provider;
     const next: SettingsFile = {
       folder: partial.folder === undefined ? current.folder : resolveFolder(partial.folder),
-      // `model` is the model of the provider this patch ends on.
-      model: partial.model !== undefined && provider === "cursor" ? partial.model : current.model,
-      claudeModel: partial.model !== undefined && provider === "claude" ? partial.model : current.claudeModel,
+      model: partial.model !== undefined && target === "cursor" ? partial.model : current.model,
+      claudeModel: partial.model !== undefined && target === "claude" ? partial.model : current.claudeModel,
       provider,
       mode: partial.mode === undefined ? current.mode : partial.mode,
       theme: partial.theme === undefined ? current.theme : partial.theme,
@@ -194,36 +213,36 @@ export function createSettingsStore(options: { userDataDir: string; secrets: Sec
   }
 
   function setKey(key: string, provider: ProviderId = DEFAULT_PROVIDER): void {
+    if (hasOwnLogin(provider)) throw new Error(`${PROVIDERS[provider].label} uses its own login. There is no key to save.`);
     if (!options.secrets.isEncryptionAvailable()) {
       throw new Error("This Mac cannot encrypt the key right now.");
     }
-    writeBytes(secretPath(provider), options.secrets.encryptString(key));
+    writeBytes(secretPath, options.secrets.encryptString(key));
   }
 
   function clearKey(provider: ProviderId = DEFAULT_PROVIDER): void {
-    const file = secretPath(provider);
-    if (!existsSync(file)) return;
+    if (hasOwnLogin(provider) || !existsSync(secretPath)) return;
     try {
-      renameSync(file, `${file}.${Date.now()}.cleared`);
+      renameSync(secretPath, `${secretPath}.${Date.now()}.cleared`);
     } catch {
       // A failed rename leaves the old key in place. The next setKey overwrites it.
     }
   }
 
-  function hasKeyFile(provider: ProviderId): boolean {
+  function hasKeyFile(): boolean {
     try {
-      return statSync(secretPath(provider)).size > 0;
+      return statSync(secretPath).size > 0;
     } catch {
       return false;
     }
   }
 
   function readKey(provider: ProviderId): string | null {
-    const file = secretPath(provider);
-    if (!existsSync(file)) return null;
+    if (hasOwnLogin(provider)) return "";
+    if (!existsSync(secretPath)) return null;
     if (!options.secrets.isEncryptionAvailable()) return null;
     try {
-      const encrypted = readFileSync(file);
+      const encrypted = readFileSync(secretPath);
       if (encrypted.length === 0) return null;
       const key = options.secrets.decryptString(encrypted).trim();
       return key === "" ? null : key;

@@ -7,19 +7,12 @@ import {
 } from "@cursor/sdk";
 import type { SideRole } from "../../../../shared/ipc.js";
 import { AgentCallError, Cancelled } from "../errors.js";
-import type { SideUpdate } from "../types.js";
+import type { SideContext } from "../types.js";
 import { dirsOption, SONNET_MODEL } from "./cursor-options.js";
 import { consume, translate } from "./cursor-stream.js";
 
 const REVIEW_TOOLS: ToolName[] = ["read", "grep", "glob", "ls", "shell"];
 const NO_TASK: ToolName[] = ["task"];
-
-export type SideContext = {
-  apiKey: string;
-  cwd: string;
-  dirs: readonly string[];
-  onSide: ((event: SideUpdate) => void) | null;
-};
 
 export type SideHost = {
   isCancelRequested(): boolean;

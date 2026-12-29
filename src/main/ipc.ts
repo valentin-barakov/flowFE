@@ -15,6 +15,7 @@ import { reviewDir } from "./github/pr-review-file.js";
 import { CursorOpenError, openCursor, openCursorFile } from "./cursor/cursor-open.js";
 import { ClickupError, type ClickupService } from "./clickup/clickup-service.js";
 import { JiraError, type JiraService } from "./jira/jira-service.js";
+import { treesFor } from "./instructions/instruction-index.js";
 import { instructionRoot, markWorkspaceDirty } from "./instructions/instruction-scope.js";
 import type { RulesSkills } from "./instructions/rules-skills-service.js";
 import { FilesError } from "./instructions/rules-skills-service.js";
@@ -133,7 +134,7 @@ async function run<C extends CommandChannel>(
     }
     case "flow:chat.send": {
       const body = input as InputOf<"flow:chat.send">;
-      return manager.send(body.repo, body.text) as Promise<OutputOf<C>>;
+      return manager.send(body.repo, body.text, body.provider, body.model) as Promise<OutputOf<C>>;
     }
     case "flow:chat.stop":
       await manager.stop((input as InputOf<"flow:chat.stop">).repo);
@@ -157,11 +158,11 @@ async function run<C extends CommandChannel>(
     }
     case "flow:rules.list": {
       const body = input as InputOf<"flow:rules.list">;
-      return files.listRules(instructionRoot(manager, body.repo, body.scope)) as OutputOf<C>;
+      return files.listRules(instructionRoot(manager, body.repo, body.scope), body.tool) as OutputOf<C>;
     }
     case "flow:rules.read": {
       const body = input as InputOf<"flow:rules.read">;
-      return files.readRule(instructionRoot(manager, body.repo, body.scope), body.name) as OutputOf<C>;
+      return files.readRule(instructionRoot(manager, body.repo, body.scope), body.name, body.tool) as OutputOf<C>;
     }
     case "flow:rules.write": {
       const body = input as InputOf<"flow:rules.write">;
@@ -175,23 +176,30 @@ async function run<C extends CommandChannel>(
           body: body.body,
         },
         body.preserveFrontMatter === true,
+        body.tool,
+        { opened: body.opened, copy: body.copy === true },
       );
       markWorkspaceDirty(manager, files, body.scope);
       return saved as OutputOf<C>;
     }
+    case "flow:rules.copyCheck": {
+      const body = input as InputOf<"flow:rules.copyCheck">;
+      const root = instructionRoot(manager, body.repo, body.scope);
+      return { replaces: files.ruleCopyReplaces(root, body, body.tool, body.was) } as OutputOf<C>;
+    }
     case "flow:rules.delete": {
       const body = input as InputOf<"flow:rules.delete">;
-      files.deleteRule(instructionRoot(manager, body.repo, body.scope), body.name);
+      files.deleteRule(instructionRoot(manager, body.repo, body.scope), body.name, body.tool);
       markWorkspaceDirty(manager, files, body.scope);
       return {} as OutputOf<C>;
     }
     case "flow:skills.list": {
       const body = input as InputOf<"flow:skills.list">;
-      return files.listSkills(instructionRoot(manager, body.repo, body.scope)) as OutputOf<C>;
+      return files.listSkills(instructionRoot(manager, body.repo, body.scope), body.tool) as OutputOf<C>;
     }
     case "flow:skills.read": {
       const body = input as InputOf<"flow:skills.read">;
-      return files.readSkill(instructionRoot(manager, body.repo, body.scope), body.name) as OutputOf<C>;
+      return files.readSkill(instructionRoot(manager, body.repo, body.scope), body.name, body.tool) as OutputOf<C>;
     }
     case "flow:skills.write": {
       const body = input as InputOf<"flow:skills.write">;
@@ -203,23 +211,29 @@ async function run<C extends CommandChannel>(
           body: body.body,
         },
         body.preserveFrontMatter === true,
+        body.tool,
       );
       markWorkspaceDirty(manager, files, body.scope);
       return saved as OutputOf<C>;
     }
+    case "flow:skills.copyCheck": {
+      const body = input as InputOf<"flow:skills.copyCheck">;
+      const root = instructionRoot(manager, body.repo, body.scope);
+      return { replaces: files.skillCopyReplaces(root, body, body.tool, body.was) } as OutputOf<C>;
+    }
     case "flow:skills.delete": {
       const body = input as InputOf<"flow:skills.delete">;
-      files.deleteSkill(instructionRoot(manager, body.repo, body.scope), body.name);
+      files.deleteSkill(instructionRoot(manager, body.repo, body.scope), body.name, body.tool);
       markWorkspaceDirty(manager, files, body.scope);
       return {} as OutputOf<C>;
     }
     case "flow:skills.menu": {
       const body = input as InputOf<"flow:skills.menu">;
-      return { skills: manager.skillMenu(body.chats) } as OutputOf<C>;
+      return { skills: manager.skillMenu(body.chats, body.provider) } as OutputOf<C>;
     }
     case "flow:builder.start": {
       const body = input as InputOf<"flow:builder.start">;
-      return manager.startBuilder(body.repo, body.kind, body.edit) as OutputOf<C>;
+      return manager.startBuilder(body.repo, body.kind, body.edit, body.tool) as OutputOf<C>;
     }
     case "flow:builder.discard":
       await manager.discardBuilder((input as InputOf<"flow:builder.discard">).name);
@@ -229,11 +243,13 @@ async function run<C extends CommandChannel>(
       manager.setBuilderModel(body.name, body.model);
       return {} as OutputOf<C>;
     }
-    case "flow:agentsmd.read":
-      return files.readAgents(manager.repoPath((input as InputOf<"flow:agentsmd.read">).repo)) as OutputOf<C>;
+    case "flow:agentsmd.read": {
+      const body = input as InputOf<"flow:agentsmd.read">;
+      return files.readAgents(manager.repoPath(body.repo), body.tool) as OutputOf<C>;
+    }
     case "flow:agentsmd.write": {
       const body = input as InputOf<"flow:agentsmd.write">;
-      return files.writeAgents(manager.repoPath(body.repo), body.body) as OutputOf<C>;
+      return files.writeAgents(manager.repoPath(body.repo), body.body, body.tool) as OutputOf<C>;
     }
     case "flow:jira.status":
       return jira.status() as OutputOf<C>;
@@ -363,6 +379,7 @@ async function run<C extends CommandChannel>(
         name: body.name,
         prompt: body.prompt,
         ...(body.model === undefined ? {} : { model: body.model }),
+        ...(body.provider === undefined ? {} : { provider: body.provider }),
         picks: body.picks,
       }) as OutputOf<C>;
     }
@@ -370,8 +387,15 @@ async function run<C extends CommandChannel>(
       // Through the manager: it also deletes the agent's closed chats and their files.
       manager.deleteAgent((input as InputOf<"flow:customAgents.delete">).id);
       return {} as OutputOf<C>;
-    case "flow:customAgents.skillChoices":
-      return { skills: customAgents.skillChoices(manager.workspace().root) } as OutputOf<C>;
+    case "flow:customAgents.skillChoices": {
+      const { provider } = input as InputOf<"flow:customAgents.skillChoices">;
+      return {
+        skills: customAgents.skillChoices(
+          manager.workspace().root,
+          provider === undefined ? undefined : treesFor(provider),
+        ),
+      } as OutputOf<C>;
+    }
     case "flow:customAgents.skillList":
       return { skills: customAgents.listSkills((input as InputOf<"flow:customAgents.skillList">).id) } as OutputOf<C>;
     case "flow:customAgents.skillRead": {
@@ -480,6 +504,7 @@ function saveInput(input: InputOf<"flow:settings.save">): SettingsPatch {
   if (input.mode !== undefined) partial.mode = input.mode;
   if (input.theme !== undefined) partial.theme = input.theme;
   if (input.provider !== undefined) partial.provider = input.provider;
+  if (input.modelProvider !== undefined) partial.modelProvider = input.modelProvider;
   return partial;
 }
 

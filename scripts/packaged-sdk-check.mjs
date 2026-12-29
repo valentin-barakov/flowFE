@@ -33,6 +33,28 @@ if ((statSync(rg).mode & 0o111) === 0) {
   process.exit(1);
 }
 
+const claudeRoot = path.join(app, "Contents", "Resources", "app.asar.unpacked", "node_modules", "@anthropic-ai");
+const claudeDir = findClaudeDir(claudeRoot);
+if (claudeDir === null) {
+  console.error("The Claude Code binary package is still inside the asar, or missing:", claudeRoot);
+  process.exit(1);
+}
+const claudeBinary = path.join(claudeDir, "claude");
+if (!existsSync(claudeBinary)) {
+  console.error("Missing unpacked file:", claudeBinary);
+  process.exit(1);
+}
+if ((statSync(claudeBinary).mode & 0o111) === 0) {
+  console.error("claude is not executable:", claudeBinary);
+  process.exit(1);
+}
+const claudeVersion = await finished(spawn(claudeBinary, ["--version"]));
+if (claudeVersion.code !== 0) {
+  console.error(claudeVersion.stderr || claudeVersion.stdout);
+  process.exit(1);
+}
+console.log("claude-ok", claudeVersion.stdout.trim());
+
 const binary = path.join(app, "Contents", "MacOS", path.basename(app, ".app"));
 const probe = spawn(binary, ["-e", probeSource(rg, bindings)], {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
@@ -97,6 +119,14 @@ function findSdkDir(root) {
   if (!existsSync(root)) return null;
   for (const name of readdirSync(root)) {
     if (name.startsWith("sdk-darwin-")) return path.join(root, name);
+  }
+  return null;
+}
+
+function findClaudeDir(root) {
+  if (!existsSync(root)) return null;
+  for (const name of readdirSync(root)) {
+    if (name.startsWith("claude-agent-sdk-darwin-")) return path.join(root, name);
   }
   return null;
 }

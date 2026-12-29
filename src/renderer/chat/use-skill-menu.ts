@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ProviderId } from "../../shared/providers.js";
 import type { SkillMenuItem } from "../../shared/skill-command.js";
 
 const NONE: readonly SkillMenuItem[] = [];
@@ -6,9 +7,11 @@ const NONE: readonly SkillMenuItem[] = [];
 /** The skills `/` offers in these chats. Read again each time the menu opens, so a new skill shows without a reload. */
 export function useSkillMenu(
   chats: readonly string[],
+  provider: ProviderId,
   open: boolean,
 ): readonly SkillMenuItem[] {
-  const key = chats.join("\n");
+  const names = chats.join("\n");
+  const key = `${provider}\n${names}`;
   const [loaded, setLoaded] = useState<{
     key: string;
     skills: readonly SkillMenuItem[];
@@ -16,9 +19,8 @@ export function useSkillMenu(
   useEffect(() => {
     if (!open) return;
     let live = true;
-    const names = key === "" ? [] : key.split("\n");
     void window.flow
-      .invoke("flow:skills.menu", { chats: names })
+      .invoke("flow:skills.menu", { chats: names === "" ? [] : names.split("\n"), provider })
       .then((result) => {
         if (live)
           setLoaded({ key, skills: result.ok ? result.value.skills : NONE });
@@ -26,6 +28,6 @@ export function useSkillMenu(
     return () => {
       live = false;
     };
-  }, [key, open]);
+  }, [key, names, provider, open]);
   return open && loaded.key === key ? loaded.skills : NONE;
 }

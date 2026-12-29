@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { draftFile, type InstructionDraft, type InstructionDraftShape, type InstructionKind, type InstructionScope } from "../../shared/instruction-draft.js";
+import { draftFile, type InstructionDraft, type InstructionDraftShape, type InstructionKind, type InstructionScope, type InstructionTool } from "../../shared/instruction-draft.js";
 import { BlockView } from "../chat/BlockView.js";
 import { buildBlocks } from "../chat/segments.js";
 import { useStickToBottom } from "../chat/use-stick-to-bottom.js";
@@ -24,6 +24,8 @@ const EDIT_EXAMPLES: readonly string[] = [
 type BuilderPaneProps = {
   name: string;
   kind: InstructionKind;
+  /** Whose files the builder writes. */
+  tool: InstructionTool;
   /** The saved file this builder changes, or null when it writes a new one. */
   editing: string | null;
   /** The saved file named by `editing`, previewed until there is a proposal. */
@@ -85,6 +87,7 @@ export function BuilderPane(props: BuilderPaneProps) {
     setMessage(null);
     const outcome = await props.onSave(proposal);
     setSaving(false);
+    if (outcome === null) return;
     setMessage(
       outcome.ok
         ? { kind: "ok", text: outcome.pending ? "Saved. It applies to the next message." : "Saved." }
@@ -233,13 +236,13 @@ export function BuilderPane(props: BuilderPaneProps) {
           ) : (
             <>
               <p className="meta">The saved {noun}. A draft replaces it here, and nothing changes until you click Save.</p>
-              <InstructionPreview draft={props.current} scopeLabel={scopeLabel} />
+              <InstructionPreview draft={props.current} scopeLabel={scopeLabel} tool={props.tool} />
             </>
           )
         ) : (
           <>
-            <InstructionPreview draft={proposal} scopeLabel={scopeLabel} />
-            {props.replaces ? <p className="warn">Saving replaces the existing {noun} at {draftFile(proposal)}.</p> : null}
+            <InstructionPreview draft={proposal} scopeLabel={scopeLabel} tool={props.tool} />
+            {props.replaces ? <p className="warn">Saving replaces the existing {noun} at {draftFile(proposal, props.tool)}.</p> : null}
             {scope === "workspace" && props.shadowed ? (
               <p className="warn">This repo has its own {noun} with that name. It wins in this repo.</p>
             ) : null}

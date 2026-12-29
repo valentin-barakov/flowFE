@@ -1,6 +1,10 @@
 // The session manager's public type, its options, and the records and constants its modules share. No state.
 import type { AgentChatSummary } from "../../../shared/custom-agents.js";
-import type { InstructionKind, InstructionTarget } from "../../../shared/instruction-draft.js";
+import type {
+  InstructionKind,
+  InstructionTarget,
+  InstructionTool,
+} from "../../../shared/instruction-draft.js";
 import type {
   ChatStateName,
   FlowEvent,
@@ -48,15 +52,18 @@ export type SessionManager = {
   listModels(provider?: ProviderId): Promise<{ id: string; label: string }[]>;
   repos(): RepoListItem[];
   /** The skills the composer offers after `/`. No chats means the workspace's and the user's. */
-  skillMenu(chats: readonly string[]): SkillMenuItem[];
+  skillMenu(chats: readonly string[], provider?: ProviderId): SkillMenuItem[];
   send(
     repo: string,
     text: string,
+    provider?: ProviderId,
+    model?: string | null,
   ): Promise<{
     runId: string;
     userMessageId: string;
     agentMessageId: string;
     restored: boolean;
+    provider: ProviderId;
   }>;
   stop(repo: string): Promise<void>;
   reset(repo: string): Promise<void>;
@@ -120,8 +127,14 @@ export type SessionManager = {
   /**
    * Opens a builder chat for one repo. It has no row and is gone when it is discarded or the app closes.
    * With `edit` it changes that saved file, and `not_found` means the file is not there.
+   * `tool` picks the tree it writes. Absent means Cursor.
    */
-  startBuilder(repo: string, kind: InstructionKind, edit?: InstructionTarget): { name: string };
+  startBuilder(
+    repo: string,
+    kind: InstructionKind,
+    edit?: InstructionTarget,
+    tool?: InstructionTool,
+  ): { name: string };
   /** Stops a builder chat and deletes its file. Closing one that is already gone is fine. */
   discardBuilder(name: string): Promise<void>;
   /** Sets the model one builder chat uses from its next message. `conflict` while it is busy, `not_found` when it is closed. */
@@ -136,7 +149,7 @@ export type SessionManager = {
   agentChats(agentId: string): AgentChatSummary[];
   /** Deletes the agent, its memory, and its closed chats. Chats still in the menu stay. */
   deleteAgent(agentId: string): void;
-  history(repo: string): { messages: Message[]; contextTokens: number | null };
+  history(repo: string): { messages: Message[]; contextTokens: number | null; contextWindow: number | null };
   state(repo: string): {
     state: ChatStateName;
     runId?: string;
@@ -159,6 +172,8 @@ export type BuilderRecord = {
   repoPath: string;
   root: string;
   kind: InstructionKind;
+  /** Whose files the builder writes. */
+  tool: InstructionTool;
   /** The saved file this builder changes, or null when it writes a new one. */
   edit: InstructionTarget | null;
   /** null means the app model. */ model: string | null;
@@ -185,7 +200,7 @@ export type ManagerOptions = {
   createAgents(ask: AskUser, delegates: Delegates | undefined, provider: ProviderId): AgentService;
   customAgents?: CustomAgentStore;
   /** Builds the workspace's instruction index for repo prompts. */
-  index?: (root: string) => InstructionIndex;
+  index?: (root: string, tools: readonly InstructionTool[]) => InstructionIndex;
   /** The folder picked for saved PR reviews, or null. Read on every send. */
   reviewsDir?: () => string | null;
 };

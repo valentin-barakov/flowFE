@@ -4,6 +4,7 @@ import { busyRepoMessage, type GithubProjectRef } from "../../shared/ipc.js";
 import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady, type GithubTokenKind } from "../../shared/github.js";
 import { CustomAgents } from "../agents/CustomAgents.js";
+import { agentOptions, homeAgent } from "../chat/chat-agent.js";
 import { assignChatFruits, loadFruitMemory, saveFruitMemory, type ChatFruit } from "../chat/fruits.js";
 import { NewChat } from "../chat/NewChat.js";
 import { SideThread } from "../chat/SideThread.js";
@@ -88,6 +89,9 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       onDraft={(draft) => dispatch({ type: "home-draft", draft })}
       onSend={() => void chat.sendHome()}
       onUseWorktree={(on) => dispatch({ type: "home-use-worktree", on })}
+      agent={homeAgent(state.homeProvider, settings)}
+      agentOptions={settings === null ? [] : agentOptions(settings)}
+      onAgent={(provider) => dispatch({ type: "home-provider", provider })}
       group={state.groupPrompt}
       groupBranch={
         state.homeWorktreeBranch ?? (state.groupPrompt === null ? "" : branchFromText(state.groupPrompt.text))
@@ -226,8 +230,9 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       {...implementPane}
     />
   );
-  const customAgentsPane = (
+  const customAgentsPane = settings === null ? null : (
     <CustomAgents
+      settings={settings}
       onBack={() => dispatch({ type: "close-custom-agents" })}
       onChanged={() => void session.refreshRepos()}
       onStart={chat.startCustomAgent}
@@ -257,6 +262,7 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
       repoName={repo}
       settings={settings}
       state={state}
+      otherModels={setup.otherModels}
       pending={pending}
       hasSidebar={hasSidebar}
       github={setup.github}
@@ -318,15 +324,16 @@ export function AppScreen({ state, pending, dispatch, session, setup, chat }: Pr
           ) : null}
           <Setup
             settings={settings}
-            models={state.models}
-            modelsError={state.modelsError}
+            listOf={(id) => (id === settings.provider ? { models: state.models, error: state.modelsError } : setup.otherModels)}
             pending={pending}
             repos={state.repos}
             locked={anyBusy(state)}
             onSaveKey={setup.saveKey}
             onClearKey={setup.clearKey}
             onPickFolder={setup.pickFolder}
-            onModel={(model) => setup.saveSettings({ model })}
+            onModel={(id, model) => setup.saveSettings({ model, modelProvider: id })}
+            onProvider={(provider) => void setup.saveSettings({ provider })}
+            onReload={setup.reloadModels}
             onTheme={(theme) => void setup.saveSettings({ theme })}
             onMode={(mode) => void setup.saveSettings({ mode })}
             onBack={

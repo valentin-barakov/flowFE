@@ -4,6 +4,7 @@ import { AppScreen } from "./app/AppScreen.js";
 import { useChat } from "./app/use-chat.js";
 import { useSession } from "./app/use-session.js";
 import { useSetup } from "./app/use-setup.js";
+import { chatAgent } from "./chat/chat-agent.js";
 import { initialState, reducer, screenOf, type AppState, type Screen } from "./state.js";
 
 export function App() {
@@ -18,7 +19,9 @@ export function App() {
     stateRef,
     setPending,
     modelsScreen: modelsScreenFor(screen, state),
-    keySet: state.settings?.keySet === true,
+    keys: state.settings?.keys ?? null,
+    provider: state.settings?.provider ?? "cursor",
+    otherNeeded: otherAgentShown(modelsScreenFor(screen, state), state),
     theme: state.settings?.theme,
     session,
   });
@@ -39,4 +42,13 @@ function modelsScreenFor(screen: Screen, state: AppState): Screen {
   if (state.instructionsOpen && state.view.kind === "repo") return "instructions";
   if (state.view.kind === "home") return "home";
   return "chat";
+}
+
+/** Whether the model list of the agent that is not the Setup agent is on screen. */
+function otherAgentShown(screen: Screen, state: AppState): boolean {
+  if (screen === "setup") return true;
+  if (screen !== "chat" || state.settings === null || state.view.kind !== "repo") return false;
+  const name = state.view.repo;
+  const row = state.repos.find((item) => item.name === name);
+  return chatAgent(row, state.chats[name]?.providerChoice ?? null, state.settings).provider !== state.settings.provider;
 }

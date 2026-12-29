@@ -414,18 +414,25 @@ function fakeAgents(prompts: string[]): (ask: AskUser) => AgentService {
   });
 }
 
-function managerFor(box: Sandbox, prompts: string[]) {
+function managerFor(box: Sandbox, prompts: string[], providers: string[] = []) {
   const store = createSettingsStore({ userDataDir: box.data, secrets });
   store.save({ folder: box.root, model: "composer-2" });
   store.setKey("test-key");
-  const customAgents = createCustomAgentStore({ userDataDir: box.data, userSkillsDir: box.userSkills });
+  const customAgents = createCustomAgentStore({
+    userDataDir: box.data,
+    userSkillsDir: box.userSkills,
+    claudeSkillsDir: path.join(box.root, "claude-user-skills"),
+  });
   const manager = createSessionManager({
     store,
     worktrees: createWorktreeStore({ userDataDir: box.data }),
     files: { seenDirty: () => false, clearDirty: () => {} } as never,
     emit: () => {},
     listModels: async () => [],
-    createAgents: fakeAgents(prompts),
+    createAgents: (ask, _delegates, provider) => {
+      providers.push(provider);
+      return fakeAgents(prompts)(ask);
+    },
     customAgents,
   });
   return { manager, customAgents, store };
@@ -1841,3 +1848,97 @@ test("the user's own skills are listed with their files", () => {
   }
 });
 
+
+test("a Claude agent finds its picks in .claude first and in .cursor second, and a Cursor agent never reads .claude", () => {
+  const box = sandbox();
+  try {
+    const claudeSkills = path.join(box.root, "claude-user-skills");
+    writeSkill(path.join(box.root, ".cursor", "skills"), "ship", "Cursor project");
+    writeSkill(path.join(box.root, ".claude", "skills"), "ship", "Claude project");
+    writeSkill(box.userSkills, "notes", "Cursor user");
+    writeSkill(claudeSkills, "only-claude", "Claude user");
+    const store = createCustomAgentStore({
+      userDataDir: box.data,
+      userSkillsDir: box.userSkills,
+      claudeSkillsDir: claudeSkills,
+    });
+    const agent = store.save({
+      name: "A",
+      prompt: "",
+      picks: [
+        { source: "project", name: "ship" },
+        { source: "user", name: "notes" },
+        { source: "user", name: "only-claude" },
+      ],
+    });
+    const both = ["claude", "cursor"] as const;
+    assert.deepEqual(store.resolveSkills(agent, box.root, both).map((skill) => skill.description), [
+      "Claude project",
+      "Cursor user",
+      "Claude user",
+    ]);
+    assert.deepEqual(store.resolveSkills(agent, box.root).map((skill) => skill.description), [
+      "Cursor project",
+      "Cursor user",
+    ]);
+    assert.deepEqual(store.userSkills(both).map((skill) => skill.name), ["notes", "only-claude"]);
+    assert.deepEqual(store.userSkills().map((skill) => skill.name), ["notes"]);
+    assert.deepEqual(
+      store.skillChoices(box.root, both).map((choice) => [choice.source, choice.name]),
+      [["project", "ship"], ["user", "notes"], ["user", "only-claude"]],
+    );
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test("an agent keeps its provider, and a value this build does not know reads as none without setting the file aside", () => {
+  const box = sandbox();
+  try {
+    const store = createCustomAgentStore({ userDataDir: box.data, userSkillsDir: box.userSkills });
+    const saved = store.save({ name: "A", prompt: "", provider: "claude", picks: [] });
+    assert.equal(store.read(saved.id).provider, "claude");
+    const cleared = store.save({ id: saved.id, name: "A", prompt: "", picks: [] });
+    assert.equal("provider" in cleared, false);
+    const file = path.join(box.data, "custom-agents.json");
+    const rows = JSON.parse(readFileSync(file, "utf8")) as Array<Record<string, unknown>>;
+    writeFileSync(file, JSON.stringify(rows.map((row) => ({ ...row, provider: "gemini" }))));
+    assert.equal(store.read(saved.id).provider, undefined);
+    assert.deepEqual(readdirSync(box.data).filter((name) => name.endsWith(".corrupt")), []);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test("an agent chat answers on its agent's provider, follows Setup when the agent has none, and takes a choice for one chat", async () => {
+  const box = sandbox();
+  const seen: string[] = [];
+  const { manager, customAgents, store } = managerFor(box, [], seen);
+  try {
+    store.save({ provider: "claude", model: "claude-model" });
+    store.save({ provider: "cursor" });
+    const onClaude = customAgents.save({ name: "OnClaude", prompt: "", provider: "claude", picks: [] });
+    const plain = customAgents.save({ name: "Plain", prompt: "", picks: [] });
+    const first = manager.startAgent(onClaude.id).name;
+    const second = manager.startAgent(plain.id).name;
+    const rows = manager.repos();
+    assert.equal(rows.find((row) => row.name === first)?.agentProvider, "claude");
+    assert.equal(rows.find((row) => row.name === second)?.agentProvider, undefined);
+    assert.equal((await manager.send(first, "hi")).provider, "claude");
+    assert.equal((await manager.send(second, "hi")).provider, "cursor");
+    // The user picked the other agent for this chat. The custom agent itself stays on Claude.
+    const third = manager.startAgent(onClaude.id).name;
+    assert.equal((await manager.send(third, "hi", "cursor")).provider, "cursor");
+    assert.equal(customAgents.read(onClaude.id).provider, "claude");
+    // A started chat keeps its agent when the agent changes, refuses another one, and a reset moves it.
+    customAgents.save({ id: onClaude.id, name: "OnClaude", prompt: "", provider: "cursor", picks: [] });
+    assert.equal((await manager.send(first, "again")).provider, "claude");
+    await assert.rejects(() => manager.send(first, "again", "cursor"), /belongs to Claude Code/);
+    await manager.reset(first);
+    assert.equal((await manager.send(first, "after reset")).provider, "cursor");
+    assert.ok(seen.includes("claude") && seen.includes("cursor"));
+  } finally {
+    await manager.shutdown();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});

@@ -2,7 +2,7 @@
 
 How Mango gives a module the things it needs, why it does it this way, and what stops a change from breaking it. Every claim here is taken from the source, the import rules in `.dependency-cruiser.cjs`, and the check scripts in `scripts/`.
 
-There is no container, no decorator, and no injection library. `package.json` has three runtime dependencies: `@cursor/sdk`, `react`, `zod`. Injection here is a plain function that takes what it needs as a parameter, and one file that decides what to pass.
+There is no container, no decorator, and no injection library. `package.json` has seven runtime dependencies: `@cursor/sdk`, `@anthropic-ai/claude-agent-sdk` and the two packages it asks for as peers (`@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`), `react`, `react-dom`, and `zod`. None of them injects anything. Injection here is a plain function that takes what it needs as a parameter, and one file that decides what to pass.
 
 ## The pattern
 
@@ -20,7 +20,7 @@ flowchart TB
   index -->|"builds"| registry[agent/registry]
   index -->|"passes options and the registry's functions"| manager[manager/session-manager]
   index -->|"passes the services"| ipc["ipc.ts: registerIpc"]
-  manager -->|"createAgents(ask, delegates, provider)"| adapter["agent/cursor adapter"]
+  manager -->|"createAgents(ask, delegates, provider)"| adapter["agent/cursor or agent/claude adapter"]
   manager -->|"builds"| session[session/chat-session]
 ```
 
@@ -44,7 +44,7 @@ const manager = createSessionManager({
   listModels: (provider, key) => providers.listModels(provider, key),
   createAgents: (ask, delegates, provider) => providers.create(provider, { ask, ...delegates }),
   customAgents,
-  index: (root) => buildInstructionIndex(files, root),
+  index: (root, tools) => buildInstructionIndex(files, root, tools),
 });
 registerIpc(host, manager, files, jira, clickup, github, customAgents, implement);
 ```
@@ -84,7 +84,7 @@ export type AgentHooks = { ask: AskUser } & Delegates;
 export function createProviderRegistry(factories: AgentFactories = FACTORIES) { ... }
 ```
 
-`index.ts` passes nothing and gets the real table. A check passes a table of fakes. A provider that has no adapter yet gets `createUnavailableAgentService(message)`. It fails every call with an `AgentCallError` the session already knows how to show, so "not built yet" is a normal state, not a missing key in a map.
+`index.ts` passes nothing and gets the real table. A check passes a table of fakes. Both providers have an adapter today. One that had none yet could be given `createUnavailableAgentService(message)`. It fails every call with an `AgentCallError` the session already knows how to show, so "not built yet" is a normal state, not a missing key in a map.
 
 The manager never imports the registry. `index.ts` passes it the two functions it needs, `listModels` and `createAgents`. That is why the manager can be built in a check with no SDK at all.
 
@@ -176,8 +176,8 @@ delegation = createDelegation(state, { resolve, repoList, locks, agentChats, cha
 ## Why
 
 - **A check runs the real code with no Electron, no SDK, and no network.** `scripts/providers-check.ts` builds the real `createSessionManager` with `createAgents` returning a fake `AgentService`. `scripts/jira-check.ts` builds the real Jira service with a fake `fetch`, a fake `secrets` box, and a fake `openExternal`. No mock library is used, because each seam is a small type.
-- **The SDK is a public beta.** Decision D-2 limits its blast radius to `chat/agent/cursor/*`. Injection is what keeps it there: nothing else is handed an SDK type.
-- **A second provider has a place to stand.** A new provider is a folder that implements `agent/types.ts`, one registry entry, and one id in `shared/providers.ts`. No session, tool, or prompt changes.
+- **Each agent SDK stays in one folder.** The Cursor SDK is a public beta, and decision D-2 limits its blast radius to `chat/agent/cursor/*`. The Claude Agent SDK stays in `chat/agent/claude/*` the same way (D-38). Injection is what keeps them there: nothing else is handed an SDK type.
+- **A new provider has a place to stand.** It is a folder that implements `agent/types.ts`, one registry entry, one id in `shared/providers.ts`, and an entry in `INSTRUCTION_TREES`. Claude Code (D-38) was added this way, with its own prompt lines on top.
 - **Authority is explicit.** A service gets `openExternal`, not `shell`. A chat gets `runRepo`, not the manager. What a part can reach is what it was handed.
 - **No import cycles.** The manager modules, the tools, and the sessions depend on types and parameters, so the graph stays a set of layers. See [dependency-graph.md](dependency-graph.md).
 - **It stays plain.** A factory function and an options type need no framework and read the same as any other function. Where a value comes from is visible in `index.ts`.
@@ -194,6 +194,7 @@ These rules in `.dependency-cruiser.cjs` are what make injection the only way to
 |------|---------------|
 | `electron-only-in-shell` | A service importing `electron`. It must take `secrets` or `openExternal` as a parameter. Only `index.ts`, `ipc.ts`, `window.ts` and `preload/index.ts` may import it |
 | `cursor-sdk-only-in-cursor-provider` | Anything outside `chat/agent/cursor/` importing `@cursor/sdk` |
+| `claude-sdk-only-in-claude-provider` | Anything outside `chat/agent/claude/` importing `@anthropic-ai/claude-agent-sdk` |
 | `registry-only-in-index` | Any file but `index.ts` importing the registry. Everyone else gets functions |
 | `only-the-registry-knows-the-adapters` | Anything but the registry reaching into `agent/cursor/` or `agent/claude/` |
 | `session-tools-prompts-use-the-seam` | A session, tool, prompt or the manager importing an adapter or the registry. They use `AgentService` only |
@@ -251,7 +252,8 @@ The `check:*` scripts are the proof that a seam holds. The ones that build a ser
 1. Create `src/main/chat/agent/<name>/` with a `createXAgentService(hooks: AgentHooks): AgentService`.
 2. Add one entry to `FACTORIES` in `agent/registry.ts` and one id in `src/shared/providers.ts`.
 3. Add the SDK to a rule next to `cursor-sdk-only-in-cursor-provider`.
-4. Nothing else changes. The manager already takes `createAgents`.
+4. Add an entry to `INSTRUCTION_TREES` in `shared/instruction-draft.ts`, because the instruction tools are the provider ids.
+5. Settings hold a key flag and a model for each id (`keys` and `models` in `shared/ipc.ts`), so add the new one there. The manager does not change: it already takes `createAgents`. `agent/cursor/` and `agent/claude/` are the two worked examples.
 
 ### Give a chat a new tool
 
@@ -295,4 +297,4 @@ The renderer has no injection. State is one reducer in `state.ts`, and the windo
 - [dependency-graph.md](dependency-graph.md): who imports whom, and when the graph has become a tangle
 - [ai-service.md](ai-service.md): how a send runs and how the agent is created
 - [custom-tools.md](custom-tools.md): the tools a chat may get
-- [decisions.md](decisions.md): D-2 for the SDK, D-33 for the chat folders and the import boundaries, and D-34 for the manager's explicit module dependencies
+- [decisions.md](decisions.md): D-2 for the SDK, D-33 for the chat folders and the import boundaries, D-34 for the manager's explicit module dependencies, and D-38 for Claude Code

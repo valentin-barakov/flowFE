@@ -1,18 +1,18 @@
-/** Fixed context window. The SDK does not report a per-model limit. */
+/** The window used until a run reports its own. A Cursor chat always uses it: that SDK reports none. */
 export const CONTEXT_WINDOW_TOKENS = 200_000;
 
 /** Share of the window still free, from 0 to 1. `null` means no usage has been reported. */
-export function remainingFraction(inputTokens: number | null): number {
+export function remainingFraction(inputTokens: number | null, windowTokens: number = CONTEXT_WINDOW_TOKENS): number {
   if (inputTokens === null) return 1;
   if (!Number.isFinite(inputTokens) || inputTokens <= 0) return 1;
-  const used = inputTokens / CONTEXT_WINDOW_TOKENS;
+  const used = inputTokens / windowTokens;
   if (used >= 1) return 0;
   return 1 - used;
 }
 
 /** `remainingFraction` as a whole percent from 0 to 100. */
-export function remainingPercent(inputTokens: number | null): number {
-  return Math.round(remainingFraction(inputTokens) * 100);
+export function remainingPercent(inputTokens: number | null, windowTokens: number = CONTEXT_WINDOW_TOKENS): number {
+  return Math.round(remainingFraction(inputTokens, windowTokens) * 100);
 }
 
 /**
@@ -72,20 +72,25 @@ export function applyTokenDelta(meter: ContextMeter, tokens: number): ContextMet
  * `calls` must be the number of model calls behind `inputTokens`. A total with
  * no call count is read as one prompt.
  */
-export function applyPrompt(meter: ContextMeter, inputTokens: number, calls = 1): ContextMeter {
+export function applyPrompt(
+  meter: ContextMeter,
+  inputTokens: number,
+  calls = 1,
+  windowTokens: number = CONTEXT_WINDOW_TOKENS,
+): ContextMeter {
   if (!Number.isFinite(inputTokens) || inputTokens < 0) return meter;
   const count = Number.isFinite(calls) && calls > 1 ? Math.floor(calls) : 1;
   const next = Math.floor(count === 1 ? inputTokens : inputTokens / count);
   const tracked = meterTokens(meter) ?? 0;
   if (next <= 0 || next < meter.streamed) return meter;
   const summed =
-    next >= CONTEXT_WINDOW_TOKENS && tracked < CONTEXT_WINDOW_TOKENS && next > Math.max(tracked, 1) * 2;
+    next >= windowTokens && tracked < windowTokens && next > Math.max(tracked, 1) * 2;
   if (!summed) {
     const level = count === 1 ? next : Math.max(next, tracked);
     if (meter.prompt === level && meter.streamed === 0) return meter;
     return { prompt: level, streamed: 0 };
   }
-  if (meter.prompt === null && tracked >= CONTEXT_WINDOW_TOKENS) return meterFrom(null);
-  if (meter.prompt !== null && tracked >= CONTEXT_WINDOW_TOKENS) return meterFrom(meter.prompt);
+  if (meter.prompt === null && tracked >= windowTokens) return meterFrom(null);
+  if (meter.prompt !== null && tracked >= windowTokens) return meterFrom(meter.prompt);
   return meter;
 }

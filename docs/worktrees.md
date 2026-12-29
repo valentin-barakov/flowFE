@@ -35,7 +35,7 @@ All three kinds use ids shaped like `wt_` plus 8 hex characters (`WORKTREE_ID` i
 | Chat history | `userData/chats/<repoId>.json` | `settings-store`. `repoId` is a hash of the checkout's real path, so each worktree chat has its own file |
 | Orchestration | `src/main/chat/manager/session-manager.ts`, with the work in `manager/worktree-ops.ts`, `manager/group-ops.ts`, `manager/cleanup-ops.ts`, `manager/resolve.ts`, and `manager/repo-list.ts` | `addWorktree`, `addWorktreeGroup`, `addInPlaceGroup`, `removeWorktree`, `removeGroup`, `removeInPlace`, `cleanupScan`, `cleanup`, `resolve`, `repos` |
 | Prompt lines for a group | `src/main/chat/prompts/prompt.ts` (`groupLines`) | Tells the agent the layout |
-| Extra folders for the agent | `src/main/chat/agent/cursor/cursor-options.ts` (`dirs`) | Passes `local.dirs` to the SDK |
+| Extra folders for the agent | `src/main/chat/agent/cursor/cursor-options.ts` (`dirs`), `src/main/chat/agent/claude/claude-options.ts` (`additionalDirectories`) | Passes them to the chat's SDK |
 | Window code | `WorktreeDialog.tsx`, `GroupWorktreeDialog.tsx`, `RunInWorktreeDialog.tsx`, `WorktreeCleanupDialog.tsx`, `NewChat.tsx`, `use-chat.ts`, `RepoSidebar.tsx` (**Clean up worktrees**) | The window never sees a path |
 
 `userData` is Electron's per-app data folder (on macOS, under `~/Library/Application Support/`).
@@ -48,7 +48,7 @@ flowchart LR
     Manager --> Store["worktree-store.ts: worktrees.json"]
     Manager --> Session["RepoSession per worktree id"]
     Git --> Disk["userData/worktrees/&lt;id&gt;/"]
-    Session --> Agent["agent/cursor/cursor-agent-service.ts: cwd and dirs"]
+    Session --> Agent["the chat's adapter (agent/cursor or agent/claude): cwd and dirs"]
 ```
 
 ## Rules that never change
@@ -179,10 +179,13 @@ One record, one id for the whole group:
 ## What the agent sees
 
 - **Single worktree:** the agent's `cwd` is the checkout. Nothing else changes.
-- **Group:** the agent's `cwd` is the group folder, which is not a git repo. Each copy is passed as an extra workspace folder (`local.dirs`), so each repo's own `.cursor` rules and skills load. `groupLines` adds a prompt block that names each repo folder, the branch, and the base, and says to run git commands inside a repo folder.
+- **Group:** the agent's `cwd` is the group folder, which is not a git repo. Each copy is passed as an extra workspace folder. With Cursor (`local.dirs`), each repo's own `.cursor` rules and skills load. `groupLines` adds a prompt block that names each repo folder, the branch, and the base, and says to run git commands inside a repo folder.
 - **In-place group:** the agent's `cwd` is the empty container. `dirs` are the real checkouts. `groupLines` says the chat works in the current checkouts.
 - The open agent is reused only while `cwd` and `dirs` both match (`sameDirs`). The architect and reviewer side agents get the same folders.
-- A worktree or group chat is pinned to a provider like any other chat. Its extra folders go to the adapter as `dirs`.
+- In Plan mode a Claude chat's shell runs no `cd`. Its gate takes `git -C <folder>` for the run's own `cwd` and `dirs`, not for a folder inside one, so a group chat can still read the git of each repo ([ai-service.md](ai-service.md#the-claude-adapter)).
+- A worktree or group chat is pinned to a provider like any other chat. Its extra folders go to the adapter as `dirs`. The Cursor adapter passes them as additional workspace folders and the Claude adapter as `additionalDirectories`.
+
+With Claude, an added folder's `.claude/skills` are listed, but its `CLAUDE.md`, `AGENTS.md`, and `.claude/rules` do not load, and `.cursor` never does. By Claude Code's documentation (not yet tried in Mango), a worktree copy's `CLAUDE.md` still loads once Claude reads a file in that copy, because the copy is under `cwd`. So a Claude group chat's prompt names each repo's `CLAUDE.md` (or `AGENTS.md` when there is none), its rules from `.claude` and `.cursor` (the `.claude` one wins a shared name), and its `.cursor` skills that have no `.claude` twin, and says to read them before working in that repo (`memberLines`). The service reads no symlink, so a `CLAUDE.md` that links to `AGENTS.md` is named as `AGENTS.md`. Mango does not set `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`: it loads no `AGENTS.md`.
 
 The `local.dirs` behavior with a working folder that is not a git repo is **not yet proven by a manual run**. That check is still open, now for both in-place and worktree group chats. If rules do not load, the fallback is to list each repo's rules and skills in `groupLines`.
 

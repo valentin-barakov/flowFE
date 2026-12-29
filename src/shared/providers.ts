@@ -9,6 +9,8 @@ export const DEFAULT_PROVIDER: ProviderId = "cursor";
 
 export type ProviderFacts = {
   label: string;
+  /** "key": the user saves an API key in Setup. "login": the agent has its own sign-in on this Mac and Mango stores nothing. */
+  signIn: "key" | "login";
   /** False while the adapter is not in this build. The settings never pick such a provider and a chat on it gets a plain message. */
   available: boolean;
 };
@@ -16,14 +18,22 @@ export type ProviderFacts = {
 export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
   cursor: {
     label: "Cursor",
+    signIn: "key",
     available: true,
   },
   claude: {
     label: "Claude Code",
-    // Turned on when the Claude adapter is registered.
-    available: false,
+    signIn: "login",
+    available: true,
   },
 };
+
+/** Every provider, in the order a switch shows them. */
+export const PROVIDER_IDS: readonly ProviderId[] = ProviderIdSchema.options;
+
+export function otherProvider(provider: ProviderId): ProviderId {
+  return provider === "cursor" ? "claude" : "cursor";
+}
 
 /** The message a chat or the settings show when a provider's adapter is not in this build. */
 export function unavailableProviderMessage(provider: ProviderId): string {
@@ -40,6 +50,5 @@ export type ProviderCapabilities = {
 
 export const PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities> = {
   cursor: { planMode: true, sideAgent: true },
-  // Starting values until a spike confirms them.
   claude: { planMode: true, sideAgent: true },
 };

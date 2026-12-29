@@ -4,34 +4,18 @@ import type { AgentMode, Answers, ClickupStatus, Failure, GithubStatus, Settings
 import { clickupReady } from "../../shared/clickup.js";
 import { projectsReady, prsReady } from "../../shared/github.js";
 import { Chat } from "../chat/Chat.js";
+import { agentOptions, chatAgent, chatModel } from "../chat/chat-agent.js";
 import type { ChatFruit } from "../chat/fruits.js";
 import type { BuilderApi } from "../instructions/builder-api.js";
 import { Instructions } from "../instructions/Instructions.js";
 import { anyBusy, canRetry, emptySlice, type Action, type AppState } from "../state.js";
 
-/**
- * The header model of an agent chat. Main sends with the agent's own model when it is in the models list
- * and with the app model otherwise (`resolveModel` in chat-session.ts), so the header shows the same.
- */
-function agentModelLock(
-  agentModel: string | undefined,
-  appModel: string | null,
-  models: AppState["models"],
-): { value: string; note: string } | null {
-  if (agentModel === undefined) return null;
-  if (models.some((item) => item.id === agentModel)) {
-    return { value: agentModel, note: "This agent's model. Change it on the Agents screen." };
-  }
-  return {
-    value: appModel ?? "",
-    note: `This agent's model (${agentModel}) is not in the model list, so the app model is used. Change it on the Agents screen.`,
-  };
-}
-
 type ChatPaneProps = {
   repoName: string;
   settings: Settings;
   state: AppState;
+  /** The model list of the agent that is not the Setup agent. */
+  otherModels: { models: AppState["models"]; error: string | null };
   pending: boolean;
   hasSidebar: boolean;
   github: GithubStatus | null;
@@ -40,7 +24,7 @@ type ChatPaneProps = {
   dispatch: Dispatch<Action>;
   sendRepo: (repo: string, text: string) => Promise<Failure | null>;
   stop: () => Promise<void>;
-  saveSettings: (partial: { model?: string; mode?: AgentMode; theme?: Theme }) => Promise<boolean>;
+  saveSettings: (partial: { mode?: AgentMode; theme?: Theme }) => Promise<boolean>;
   resetChat: (repo: string) => Promise<void>;
   loadWorktreeBranches: (repo: string) => Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] } | string>;
   addWorktree: (repo: string, branch: string, create: boolean) => Promise<string | null>;
@@ -54,6 +38,7 @@ export function ChatPane({
   repoName,
   settings,
   state,
+  otherModels,
   pending,
   hasSidebar,
   github,
@@ -72,16 +57,21 @@ export function ChatPane({
   retryFor,
 }: ChatPaneProps) {
   const slice = state.chats[repoName] ?? emptySlice();
+  const row = state.repos.find((item) => item.name === repoName);
+  const agent = chatAgent(row, slice.providerChoice, settings);
+  // The list of the agent that answers this chat. Setup keeps the list of the default agent, and the other one is loaded for this pane.
+  const list = agent.provider === settings.provider ? { models: state.models, error: state.modelsError } : otherModels;
+  const model = chatModel(row, slice.modelChoice, agent.provider, settings, list.models);
   return (
     <Chat
       repoName={repoName}
-      heading={state.repos.find((item) => item.name === repoName)?.label ?? repoName}
+      heading={row?.label ?? repoName}
       workspaceBusy={anyBusy(state)}
       folder={settings.folder ?? ""}
-      model={settings.model ?? ""}
-      modelLock={agentModelLock(state.repos.find((item) => item.name === repoName)?.agentModel, settings.model, state.models)}
+      model={model}
       mode={settings.mode}
-      models={state.models}
+      models={list.models}
+      modelsError={list.error}
       theme={settings.theme}
       items={slice.items}
       chatState={slice.chatState}
@@ -100,7 +90,10 @@ export function ChatPane({
       onStop={() => void stop()}
       onTheme={(theme) => void saveSettings({ theme })}
       onMode={(mode) => void saveSettings({ mode })}
-      onModel={(model) => saveSettings({ model })}
+      onModel={(id) => dispatch({ type: "chat-model", repo: repoName, model: id })}
+      agent={agent}
+      agentOptions={agentOptions(settings)}
+      onAgent={(provider) => dispatch({ type: "chat-provider", repo: repoName, provider })}
       onReset={() => void resetChat(repoName)}
       onWorktreeBranches={() => loadWorktreeBranches(repoName)}
       onWorktreeAdd={(branch, create) => addWorktree(repoName, branch, create)}
@@ -111,7 +104,7 @@ export function ChatPane({
       onGithubPrs={hasSidebar || !prsReady(github) ? null : () => dispatch({ type: "open-github-prs" })}
       onGithubProjects={hasSidebar || !projectsReady(github) ? null : () => dispatch({ type: "open-github-projects" })}
       agentChat={isAgentChatId(repoName)}
-      groupChat={state.repos.find((item) => item.name === repoName)?.members !== undefined}
+      groupChat={row?.members !== undefined}
       onCustomAgents={() => dispatch({ type: "open-custom-agents" })}
       onOpenAgent={() => void openInCursor(repoName, "agent")}
       onOpenFolder={hasSidebar ? null : () => void openInCursor(repoName, "editor")}
@@ -122,6 +115,7 @@ export function ChatPane({
       onSkip={skip}
       fruit={fruit}
       contextTokens={slice.contextTokens}
+      contextWindow={slice.contextWindow}
     />
   );
 }
@@ -142,6 +136,13 @@ export function InstructionsPane({ repoName, builder, state, dispatch, retryFor,
       repo={repoName}
       builder={builder}
       showScope={repoName !== "." && !isAgentChatId(repoName)}
+      defaultTool={
+        chatAgent(
+          state.repos.find((item) => item.name === repoName),
+          slice.providerChoice,
+          { provider: state.settings?.provider ?? "cursor" },
+        ).provider
+      }
       banner={slice.banner}
       canRetry={canRetry(slice)}
       onBack={() => dispatch({ type: "close-instructions" })}

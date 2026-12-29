@@ -38,6 +38,8 @@ export type AgentStreamEvent =
     }
   | { type: "usage"; inputTokens: number; calls?: number }
   | { type: "usage-delta"; tokens: number }
+  /** The context window of the main agent's model, when the SDK reports one. */
+  | { type: "window"; tokens: number }
   | { type: "contextReset" };
 
 export type SideUpdate =
@@ -66,3 +68,11 @@ export type AgentService = {
 
 /** What a provider needs to build one agent: how to ask the user, and what the chat may delegate to. */
 export type AgentHooks = { ask: AskUser } & Delegates;
+
+/** What a provider's side agent needs to know about the chat that called it. */
+export type SideContext = {
+  apiKey: string;
+  cwd: string;
+  dirs: readonly string[];
+  onSide: ((event: SideUpdate) => void) | null;
+};

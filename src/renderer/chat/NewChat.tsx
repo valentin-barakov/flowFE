@@ -1,6 +1,8 @@
 import { GROUP_MAX_REPOS } from "../../shared/ipc.js";
 import { findMentions } from "../../shared/mention.js";
+import type { ProviderId } from "../../shared/providers.js";
 import type { GroupPrompt, WorktreePrompt } from "../state.js";
+import { agentOptionLabel, type AgentOption } from "./chat-agent.js";
 import { GroupWorktreeDialog } from "./GroupWorktreeDialog.js";
 import { MentionComposer } from "./MentionComposer.js";
 import { RunInWorktreeDialog } from "./RunInWorktreeDialog.js";
@@ -15,6 +17,9 @@ type NewChatProps = {
   onDraft: (draft: string) => void;
   onSend: () => void;
   onUseWorktree: (on: boolean) => void;
+  agent: ProviderId;
+  agentOptions: AgentOption[];
+  onAgent: (provider: ProviderId) => void;
   group: GroupPrompt | null;
   groupBranch: string;
   onGroupCreate: (branch: string) => Promise<string | null>;
@@ -36,6 +41,9 @@ export function NewChat({
   onDraft,
   onSend,
   onUseWorktree,
+  agent,
+  agentOptions,
+  onAgent,
   group,
   groupBranch,
   onGroupCreate,
@@ -75,6 +83,7 @@ export function NewChat({
           value={draft}
           repos={repos}
           skillChats={mentioned}
+          provider={agent}
           disabled={pending}
           placeholder="Message a repo with @api"
           autoFocus={pickFolder}
@@ -89,6 +98,21 @@ export function NewChat({
             onChange={(event) => onUseWorktree(event.target.checked)}
           />
           Run in new worktree
+        </label>
+        <label className="check">
+          Agent
+          <select
+            className="model-picker"
+            value={agent}
+            disabled={pending}
+            onChange={(event) => onAgent(event.target.value as ProviderId)}
+          >
+            {agentOptions.map((option) => (
+              <option key={option.id} value={option.id} disabled={!option.ready && option.id !== agent}>
+                {agentOptionLabel(option)}
+              </option>
+            ))}
+          </select>
         </label>
         <button type="submit" className="btn primary" disabled={pending || draft.trim() === ""}>
           Send

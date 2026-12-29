@@ -27,7 +27,7 @@ export function createRunEvents(
 ) {
   const { live, emit, readChat, writeChat } = core;
   const { settle, closePending } = deps;
-  const { publishContext } = deps.meter;
+  const { publishContext, setWindow } = deps.meter;
 
   function handleStream(current: number, event: AgentStreamEvent): void {
     const run = live.run;
@@ -74,7 +74,7 @@ export function createRunEvents(
     }
     if (event.type === "usage") {
       const before = run.meter;
-      run.meter = applyPrompt(run.meter, event.inputTokens, event.calls ?? 1);
+      run.meter = applyPrompt(run.meter, event.inputTokens, event.calls ?? 1, run.contextWindow);
       debugContext("usage", {
         inputTokens: event.inputTokens,
         calls: event.calls ?? 1,
@@ -94,6 +94,10 @@ export function createRunEvents(
       if (next === run.meter) return;
       run.meter = next;
       publishContext(current, false);
+      return;
+    }
+    if (event.type === "window") {
+      setWindow(current, event.tokens);
       return;
     }
     if (event.type === "contextReset") {

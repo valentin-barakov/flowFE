@@ -1,22 +1,25 @@
-import { useState } from "react";
 import type { AgentMode, Settings, Theme } from "../../shared/ipc.js";
+import { PROVIDER_IDS, type ProviderId } from "../../shared/providers.js";
 import { Bot } from "../chat/Bot.js";
 import type { ModelChoice } from "../state.js";
+import { AgentSetup, ProviderSwitch } from "./AgentSetup.js";
 import { ClickUpSetup, type ClickUpSetupProps } from "./ClickUpSetup.js";
 import { GitHubSetup, type GitHubSetupProps } from "./GitHubSetup.js";
 import { JiraSetup, type JiraSetupProps } from "./JiraSetup.js";
 
 type SetupProps = {
   settings: Settings;
-  models: ModelChoice[];
-  modelsError: string | null;
+  /** The model list of one agent. */
+  listOf: (id: ProviderId) => { models: ModelChoice[]; error: string | null };
   pending: boolean;
   repos: { name: string }[];
   locked: boolean;
   onSaveKey: (key: string) => Promise<boolean>;
   onClearKey: () => Promise<void>;
   onPickFolder: () => Promise<void>;
-  onModel: (model: string) => Promise<boolean>;
+  onModel: (id: ProviderId, model: string) => Promise<boolean>;
+  onProvider: (provider: ProviderId) => void;
+  onReload: () => void;
   onTheme: (theme: Theme) => void;
   onMode: (mode: AgentMode) => void;
   onBack: (() => void) | null;
@@ -26,71 +29,43 @@ type SetupProps = {
   github: GitHubSetupProps;
 };
 
-export function Setup({ settings, models, modelsError, pending, repos, locked, onSaveKey, onClearKey, onPickFolder, onModel, onTheme, onMode, onBack, backLabel, jira, clickup, github }: SetupProps) {
-  const [replacing, setReplacing] = useState(false);
-  const [key, setKey] = useState("");
-  const showKeyField = !settings.keySet || replacing;
-  const choices = modelChoices(models, settings.model);
-
-  async function saveKey(): Promise<void> {
-    const ok = await onSaveKey(key);
-    if (!ok) return;
-    setKey("");
-    setReplacing(false);
-  }
-
+export function Setup({ settings, listOf, pending, repos, locked, onSaveKey, onClearKey, onPickFolder, onModel, onProvider, onReload, onTheme, onMode, onBack, backLabel, jira, clickup, github }: SetupProps) {
   return (
     <div className="setup">
-      <form
-        className="form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (showKeyField && key.trim() !== "") void saveKey();
-        }}
-      >
+      <form className="form" onSubmit={(event) => event.preventDefault()}>
         <div className="setup-head">
           <Bot kind="agent" large />
           <div className="setup-title-row">
             <h2>Set up Mango</h2>
             <ThemeSwitch theme={settings.theme} onTheme={onTheme} />
           </div>
-          <p className="lead">The key stays on this Mac. The app shows that it is set, and never the key itself.</p>
+          <p className="lead">Keys stay on this Mac. The app shows that a key is set, and never the key itself.</p>
         </div>
 
         <section className="setup-field">
-          <label htmlFor="cursor-key">Cursor key</label>
-          {showKeyField ? (
-            <div className="secret">
-              <input
-                id="cursor-key"
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={key}
-                placeholder={settings.keySet ? "Paste a new key" : "Paste your Cursor API key"}
-                onChange={(event) => setKey(event.target.value)}
-              />
-              <button type="button" className="btn primary" disabled={pending || locked || key.trim() === ""} onClick={() => void saveKey()}>
-                Save key
-              </button>
-              {settings.keySet ? (
-                <button type="button" className="btn" disabled={pending || locked} onClick={() => setReplacing(false)}>
-                  Cancel
-                </button>
-              ) : null}
-            </div>
-          ) : (
-            <div className="secret">
-              <span className="key-state">Key saved</span>
-              <button type="button" className="btn" disabled={pending || locked} onClick={() => setReplacing(true)}>
-                Replace
-              </button>
-              <button type="button" className="btn danger" disabled={pending || locked} onClick={() => void onClearKey()}>
-                Remove
-              </button>
-            </div>
-          )}
+          <label>Default agent</label>
+          <ProviderSwitch provider={settings.provider} disabled={pending || locked} onProvider={onProvider} />
+          <p className="meta">New chats start on this agent. Pick the other one in a chat's header, or on New chat, before the first message. A chat keeps the agent it started with. Reset a chat to move it. The model below each agent is its default: a chat can use another one, picked in its header.</p>
         </section>
+
+        {PROVIDER_IDS.map((id) => {
+          const list = listOf(id);
+          return (
+            <AgentSetup
+              key={id}
+              id={id}
+              settings={settings}
+              choices={modelChoices(list.models, settings.models[id])}
+              loaded={list.models.length > 0}
+              error={list.error}
+              disabled={pending || locked}
+              onSaveKey={onSaveKey}
+              onClearKey={onClearKey}
+              onModel={(model) => void onModel(id, model)}
+              onReload={onReload}
+            />
+          );
+        })}
 
         <section className="setup-field">
           <label>Workspace folder</label>
@@ -107,29 +82,8 @@ export function Setup({ settings, models, modelsError, pending, repos, locked, o
           ) : null}
           <div className="setup-notes">
             <p>The agent can run shell commands and edit files in these repos without asking you first.</p>
-            <p>Rules and skills from the repo you message are loaded first, then your Cursor skills. A project skill wins when both cover the same request. The agent may also see other instruction sources.</p>
+            <p>Rules and skills from the repo you message are loaded first, then your own: Cursor skills for a Cursor chat, and your Claude skills in ~/.claude for a Claude chat. A project skill wins when both cover the same request. The agent may also see other instruction sources.</p>
           </div>
-        </section>
-
-        <section className="setup-field">
-          <label htmlFor="model">Model</label>
-          <select
-            id="model"
-            value={settings.model ?? ""}
-            disabled={pending || locked || !settings.keySet || choices.length === 0}
-            onChange={(event) => {
-              const model = event.target.value;
-              if (model !== "") void onModel(model);
-            }}
-          >
-            <option value="">{settings.keySet ? "Choose a model" : "Save the key first"}</option>
-            {choices.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.label}
-              </option>
-            ))}
-          </select>
-          {modelsError ? <p className="error">{modelsError}</p> : null}
         </section>
 
         <section className="setup-field">
