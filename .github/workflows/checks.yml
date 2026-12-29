@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   providers:
-    runs-on: macos-latest
+    # Neither check needs macOS, and a macOS runner is often not available in time.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
