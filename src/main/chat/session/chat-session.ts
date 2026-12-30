@@ -200,6 +200,8 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     try {
       const own = chosen === undefined ? (prior.model ?? null) : chosen;
       const modelId = await resolveModel(key, model, own);
+      // Stopped while the models were listed. A newer send may have opened the agent, and ensure would replace it.
+      if (isStale(nextGeneration)) return { ...ids, restored: false };
       const mode = options.agent?.mode ?? current.mode;
       const ensured = await agents.ensure({
         apiKey: key,

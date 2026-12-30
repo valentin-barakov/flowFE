@@ -608,6 +608,80 @@ test("the window may send what the form read, and only the two settings of it", 
   assert.equal(COMMANDS["flow:skills.copyCheck"].input.safeParse({ repo: "api", name: "../a", description: "", body: "b" }).success, false);
 });
 
+test("a skill description on several lines is read whole, and stays as written when a save does not change it", () => {
+  const whole = "Use when the user asks to deploy: now.";
+  const styles = {
+    folded: "description: >-\n  Use when the user\n  asks to deploy: now.",
+    literal: "description: |\n  Use when the user\n\n  asks to deploy: now.",
+    indicator: "description: >2- # why\n  Use when the user\n  asks to deploy: now.",
+    wrapped: "description: Use when the user\n  asks to deploy: now.",
+    quoted: 'description: "Use when the user\n  asks to deploy: now."',
+    below: "description:\n  Use when the user\n  asks to deploy: now.",
+  };
+  for (const tool of ["claude", "cursor"]) {
+    const file = `.${tool}/skills/ship/SKILL.md`;
+    for (const [style, description] of Object.entries(styles)) {
+      for (const [from, end] of [["\n", "lf"], ["\r\n", "crlf"]]) {
+        // Last in the front matter, and with a key after it.
+        for (const extra of ["", "\nallowed-tools: Read"]) {
+          const text = `---\nname: ship\n${description}${extra}\n---\nGo.\n`;
+          const { root, files, read } = tree({ [file]: text.replaceAll("\n", from) });
+          const label = `${tool} ${style} ${end}${extra === "" ? "" : " with a key after it"}`;
+          try {
+            const skill = files.readSkill(root, "ship", tool);
+            assert.equal(skill.description, whole, label);
+            assert.equal(files.listSkills(root, tool)[0]?.description, whole, label);
+            files.writeSkill(root, { ...skill, body: "Go now." }, true, tool);
+            assert.equal(read(file), text.replace("Go.", "Go now."), label);
+            assert.equal(files.readSkill(root, "ship", tool).description, whole, label);
+            // A plain Cursor save drops the other keys, and still keeps the description.
+            files.writeSkill(root, { ...skill, body: "Go again." }, false, tool);
+            assert.equal(files.readSkill(root, "ship", tool).description, whole, label);
+            // Changed words replace every line of the old description.
+            files.writeSkill(root, { ...skill, description: "Ship it" }, true, tool);
+            assert.equal(read(file), `---\nname: ship\ndescription: Ship it${tool === "claude" ? extra : ""}\n---\n${skill.body}\n`, label);
+          } finally {
+            rmSync(root, { recursive: true, force: true });
+          }
+        }
+      }
+    }
+  }
+});
+
+test("a one-line description reads as before, also above a comment or an empty value", () => {
+  const cases = [
+    ["description: Ship it\n# a note", "Ship it"],
+    ["description: 'Ship it'", "Ship it"],
+    ['description: "a: b"', "a: b"],
+    ["description:", ""],
+    ["description: >-", ""],
+    ["other: x", ""],
+  ];
+  for (const [front, want] of cases) {
+    const { root, files } = tree({ ".claude/skills/ship/SKILL.md": `---\nname: ship\n${front}\n---\nGo.\n` });
+    try {
+      assert.equal(files.readSkill(root, "ship", "claude").description, want, front);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a Cursor rule keeps every word of a description on several lines", () => {
+  const file = ".cursor/rules/style.mdc";
+  const { root, files, read } = tree({ [file]: "---\ndescription: >-\n  Use tabs\n  in Go\nglobs: src/**\nalwaysApply: false\n---\nTabs.\n" });
+  try {
+    const rule = files.readRule(root, "style", "cursor");
+    assert.equal(rule.description, "Use tabs in Go");
+    files.writeRule(root, { ...rule, body: "Tabs!" }, true, "cursor");
+    assert.deepEqual(files.readRule(root, "style", "cursor"), { ...rule, body: "Tabs!" });
+    assert.doesNotMatch(read(file), />-/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 /** A folder that holds these files. */
 function tree(contents) {
   const root = tempFolder();

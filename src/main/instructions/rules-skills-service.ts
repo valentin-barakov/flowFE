@@ -212,7 +212,7 @@ export function createRulesSkills(): RulesSkills {
     const dir = ensureInside(root, [tree.dir, "skills", skill.name]);
     // Without disable-model-invocation or allowed-tools a Claude skill does more than its author allowed.
     const keep = preserveFrontMatter || tool === "claude";
-    commitFile(root, dir, "SKILL.md", skillText(skill, keep ? textOnDisk(root, dir, "SKILL.md") : null), touch);
+    commitFile(root, dir, "SKILL.md", skillText(skill, textOnDisk(root, dir, "SKILL.md"), keep), touch);
     return parseSkill(skill.name, readText(root, dir, "SKILL.md"));
   }
 
@@ -222,8 +222,8 @@ export function createRulesSkills(): RulesSkills {
     const root = projectRoot(repoPath);
     const dir = existingDir(root, [treeOf(tool).dir, "skills", skill.name]);
     const onDisk = dir === null ? null : textOnDisk(root, dir, "SKILL.md");
-    if (onDisk === null || sameText(skillText(skill, onDisk), onDisk)) return false;
-    return was === undefined || !sameText(skillText(was, onDisk), onDisk);
+    if (onDisk === null || sameText(skillText(skill, onDisk, true), onDisk)) return false;
+    return was === undefined || !sameText(skillText(was, onDisk, true), onDisk);
   }
 
   function deleteSkill(repoPath: string, name: string, tool?: InstructionTool): void {
@@ -604,10 +604,16 @@ function sameText(a: string, b: string): boolean {
   return plain(a) === plain(b);
 }
 
-/** What a save puts in SKILL.md. `keepFrom` is the text whose other front matter stays, or null. */
-function skillText(skill: Skill, keepFrom: string | null): string {
-  const extra = keepFrom === null ? [] : extraFrontMatterLines(keepFrom, SKILL_FRONT_MATTER);
-  return renderSkill({ name: skill.name, description: skill.description.trim(), body: skill.body }, extra);
+/**
+ * What a save puts in SKILL.md. `onDisk` is the file now, or null. Its other front matter stays when `keepExtra` is set.
+ * A description on several lines always stays as it is written, unless this save changes its words.
+ */
+function skillText(skill: Skill, onDisk: string | null, keepExtra: boolean): string {
+  const stored: Skill = { name: skill.name, description: skill.description.trim(), body: skill.body };
+  if (onDisk === null) return renderSkill(stored);
+  const extra = keepExtra ? extraFrontMatterLines(onDisk, SKILL_FRONT_MATTER) : [];
+  const same = parseSkill(skill.name, onDisk).description.trim() === stored.description;
+  return renderSkill(stored, extra, same ? descriptionOf(onDisk).ownLines : null);
 }
 
 /** The `paths` a Claude rule file gets for these settings: none when it always applies. */
@@ -816,7 +822,7 @@ function parseRule(name: string, text: string): Rule {
   const split = splitFrontmatter(text);
   return {
     name,
-    description: clip(split.fields.description ?? "", MAX_DESCRIPTION),
+    description: clip(descriptionOf(text).value, MAX_DESCRIPTION),
     alwaysApply: (split.fields.alwaysApply ?? "").toLowerCase() === "true",
     globs: clip(split.fields.globs ?? "", MAX_GLOBS),
     body: stripFinalNewline(split.body),
@@ -827,7 +833,7 @@ export function parseSkill(name: string, text: string): Skill {
   const split = splitFrontmatter(text);
   return {
     name,
-    description: clip(split.fields.description ?? "", MAX_DESCRIPTION),
+    description: clip(descriptionOf(text).value, MAX_DESCRIPTION),
     body: stripFinalNewline(split.body),
   };
 }
@@ -844,8 +850,13 @@ export function renderRule(rule: Rule, extraFrontMatter: readonly string[] = [])
   return `${lines.join("\n")}${stripFinalNewline(rule.body)}\n`;
 }
 
-export function renderSkill(skill: Skill, extraFrontMatter: readonly string[] = []): string {
-  const lines = ["---", `name: ${skill.name}`, `description: ${yamlString(skill.description)}`];
+/** `descriptionLines` are the file's own lines for the description, written in place of a new one. */
+export function renderSkill(
+  skill: Skill,
+  extraFrontMatter: readonly string[] = [],
+  descriptionLines: readonly string[] | null = null,
+): string {
+  const lines = ["---", `name: ${skill.name}`, ...(descriptionLines ?? [`description: ${yamlString(skill.description)}`])];
   for (const line of extraFrontMatter) lines.push(line);
   lines.push("---", "");
   return `${lines.join("\n")}${stripFinalNewline(skill.body)}\n`;
@@ -865,7 +876,8 @@ function textOnDisk(root: string, dir: string, filename: string): string | null 
 function frontMatterBlocks(text: string): { key: string; lines: string[] }[] {
   const { raw } = splitFrontmatter(text);
   const blocks: { key: string; lines: string[] }[] = [];
-  for (const line of raw ? raw.split(/\r?\n/) : []) {
+  // With Windows line ends the last line still has its \r: the line break before --- is cut at \n.
+  for (const line of raw ? raw.replace(/\r$/, "").split(/\r?\n/) : []) {
     // A quoted key, a dot, or a space before the colon is still a key. One taken for a value goes with the key above.
     const key = /^(["']?)([A-Za-z0-9_.-]+)\1[ \t]*:/.exec(line)?.[2];
     const last = blocks.at(-1);
@@ -892,6 +904,26 @@ function withKeys(blocks: readonly { key: string; lines: string[] }[], changes: 
   });
   for (const [key, line] of changes) if (line !== null && !written.has(key)) lines.push(line);
   return lines;
+}
+
+/**
+ * The description, as one line because the form has one line for it. In the file it can be a `>` or `|` block, or a value
+ * that goes on over indented lines. `ownLines` then holds the lines of the file, and is null for a one-line value.
+ */
+function descriptionOf(text: string): { value: string; ownLines: string[] | null } {
+  const lines = frontMatterBlocks(text).findLast((block) => block.key === "description")?.lines ?? [];
+  const inline = (lines[0] ?? "").replace(/^[^:]*:/, "").trim();
+  const isBlock = /^[|>][0-9+-]*(\s+#.*)?$/.test(inline);
+  // A line that is not indented is a comment here, not a part of the value.
+  const more = lines.slice(1).filter((line) => /^\s+\S/.test(line)).map((line) => line.trim());
+  if (isBlock) return { value: more.join(" "), ownLines: lines };
+  // A comment line ends a value that is not a block.
+  const comment = more.findIndex((line) => line.startsWith("#"));
+  const rest = comment === -1 ? more : more.slice(0, comment);
+  if (inline === "" && lines.slice(1).some((line) => /^\s*-\s/.test(line))) {
+    return { value: splitFrontmatter(text).fields.description ?? "", ownLines: lines };
+  }
+  return { value: unquote([inline, ...rest].join(" ").trim()), ownLines: rest.length === 0 ? null : lines };
 }
 
 function splitFrontmatter(text: string): { fields: Record<string, string>; raw: string | null; body: string } {

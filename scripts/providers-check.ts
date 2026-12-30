@@ -1761,6 +1761,51 @@ test("a chat keeps its own model, null goes back to the default, and a reset cle
   }
 });
 
+test("a send that was stopped while the models were listed does not replace the agent of the next send", async () => {
+  const store = freshStore();
+  store.save({ folder: box.root, model: "composer" });
+  store.setKey("cursor-key");
+  let dirty = 1;
+  let showModels = (): void => undefined;
+  const listed = new Promise<void>((resolve) => {
+    showModels = resolve;
+  });
+  const opened: { modelId: string; fresh: boolean }[] = [];
+  const manager = createSessionManager({
+    store,
+    worktrees: createWorktreeStore({ userDataDir: data }),
+    // A rule changed, so the next send opens a new agent.
+    files: { seenDirty: () => dirty, clearDirty: () => void (dirty = 0) },
+    emit: () => undefined,
+    listModels: async () => [],
+    createAgents: () => ({
+      ...fakeAgents("fake", []),
+      async listModels() {
+        await listed;
+        return [{ id: "composer", label: "Composer" }, { id: "fast", label: "Fast" }];
+      },
+      async ensure({ modelId, fresh }) {
+        opened.push({ modelId, fresh });
+        return { agentId: `agent-${opened.length}`, restored: false };
+      },
+    }),
+  });
+  try {
+    const first = manager.send("api", "one", undefined, "fast");
+    await settled(() => manager.state("api").state, "streaming");
+    await manager.stop("api");
+    await manager.send("api", "two", undefined, null);
+    await settled(() => manager.state("api").state, "ready");
+    showModels();
+    await first;
+    assert.deepEqual(opened, [{ modelId: "composer", fresh: true }]);
+    assert.equal(store.readChat(repoPath).agentId, "agent-1");
+  } finally {
+    showModels();
+    await manager.shutdown();
+  }
+});
+
 // ---- what the window is told about a chat that a tool sends into -------------------------
 
 /** A workspace of real git repos with an origin. run_repo and run_group cut their worktrees from the default branch. */
