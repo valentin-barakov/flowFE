@@ -2,6 +2,8 @@ import { remainingFraction, remainingPercent } from "../../shared/context.js";
 
 type BeerGlassProps = {
   inputTokens: number | null;
+  /** Null means the default window. */
+  windowTokens: number | null;
 };
 
 const INNER_TOP = 18;
@@ -9,8 +11,8 @@ const INNER_BOTTOM = 56;
 const INNER_HEIGHT = INNER_BOTTOM - INNER_TOP;
 
 export function BeerGlass(props: BeerGlassProps) {
-  const remaining = remainingFraction(props.inputTokens);
-  const percent = remainingPercent(props.inputTokens);
+  const remaining = remainingFraction(props.inputTokens, props.windowTokens ?? undefined);
+  const percent = remainingPercent(props.inputTokens, props.windowTokens ?? undefined);
   const label = `${percent}% of context remaining`;
   const liquidHeight = INNER_HEIGHT * remaining;
   const liquidY = INNER_BOTTOM - liquidHeight;

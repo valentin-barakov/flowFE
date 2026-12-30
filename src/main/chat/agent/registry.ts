@@ -1,9 +1,10 @@
 // The one place that knows every provider. index.ts builds this and hands functions to the manager.
-import { unavailableProviderMessage, type ProviderId } from "../../../shared/providers.js";
+import type { ProviderId } from "../../../shared/providers.js";
 import {
   QUESTION_CANCELLED,
   QuestionRejected,
 } from "../../../shared/questions.js";
+import { createClaudeAgentService } from "./claude/claude-agent-service.js";
 import { createCursorAgentService } from "./cursor/cursor-agent-service.js";
 import { AgentCallError } from "./errors.js";
 import type { AgentHooks, AgentService } from "./types.js";
@@ -38,7 +39,7 @@ export function createUnavailableAgentService(message: string): AgentService {
 
 const FACTORIES: AgentFactories = {
   cursor: createCursorAgentService,
-  claude: () => createUnavailableAgentService(unavailableProviderMessage("claude")),
+  claude: createClaudeAgentService,
 };
 
 const NO_QUESTIONS: AgentHooks = {

@@ -3,6 +3,7 @@
 // close a cycle through chat-ops). It declares the shape it needs instead (D-34).
 import { isAgentChatId } from "../../../shared/custom-agents.js";
 import { isBuilderId } from "../../../shared/instruction-draft.js";
+import type { ProviderId } from "../../../shared/providers.js";
 import {
   QUESTION_CANCELLED,
   QuestionRejected,
@@ -12,11 +13,12 @@ import {
   groupLines,
   reviewsDirLines,
   skillRefLines,
+  type GroupLayout,
 } from "../prompts/prompt.js";
 import { createRepoSession } from "../session/chat-session.js";
 import type { RepoSession } from "../session/session-types.js";
 import type { Delegates } from "../tools/types.js";
-import { sharedLines } from "../../instructions/instruction-index.js";
+import { memberLines, ownLines, sharedLines, treesFor } from "../../instructions/instruction-index.js";
 import { NO_DIRTY } from "./types.js";
 import type { AgentChatsApi } from "./agent-chats.js";
 import type { BuildersApi } from "./builders.js";
@@ -27,8 +29,8 @@ import type { ResolveApi } from "./resolve.js";
 import type { SkillMenuApi } from "./skill-menu.js";
 
 export type SessionsApi = {
-  sharedBlock(repoPath: string): string[];
-  sessionFor(name: string): Promise<RepoSession>;
+  sharedBlock(repoPath: string, provider: ProviderId): string[];
+  sessionFor(name: string, requested?: ProviderId): Promise<RepoSession>;
 };
 
 /** The six delegation calls a chat's tools can reach. `createDelegation`'s return type satisfies this
@@ -71,22 +73,40 @@ export function createSessions(
   const { options, store, files, emit, sessions } = state;
   const { resolve, repoList, agentChats, builders, live, skills } = deps;
 
-  // Both providers get the same workspace lines today.
-  function sharedBlock(repoPath: string): string[] {
+  function sharedBlock(repoPath: string, provider: ProviderId): string[] {
     if (options.index === undefined) return [];
     try {
       const root = resolve.workspaceRoot();
-      return root === repoPath ? [] : sharedLines(options.index(root));
+      return root === repoPath ? [] : sharedLines(options.index(root, treesFor(provider)));
     } catch {
       return [];
     }
   }
 
-  async function sessionFor(name: string): Promise<RepoSession> {
+  /** Claude Code reads no .cursor files, and no project file or rule of a group chat's repos. The prompt names them. */
+  function claudeBlock(folder: string, group: GroupLayout | undefined, provider: ProviderId): string[] {
+    const index = options.index;
+    if (provider !== "claude" || index === undefined) return [];
+    const read = (root: string) => index(root, treesFor(provider));
+    return group === undefined
+      ? ownLines(read(folder), folder)
+      : memberLines(group.members.map((member) => ({ name: member.name, root: member.dir, index: read(member.dir) })));
+  }
+
+  async function sessionFor(
+    name: string,
+    requested?: ProviderId,
+  ): Promise<RepoSession> {
     const repo = resolve.resolve(name);
     const chatId = repoList.hasOwnChat(name) ? name : undefined;
-    // A chat with history keeps its provider. A new chat takes the active one.
-    const provider = store.readChat(repo.path, chatId).provider ?? store.view().provider;
+    // The pin wins. An unpinned chat takes the agent the window asked for, then a custom agent chat
+    // follows its agent. Then the Setup agent. A builder chat is never asked for one.
+    const wanted =
+      requested ?? (isAgentChatId(name) ? agentChats.agentProvider(name) : null);
+    const provider =
+      store.readChat(repo.path, chatId).provider ??
+      wanted ??
+      store.view().provider;
     const current = sessions.get(repo.name);
     if (
       current &&
@@ -101,7 +121,7 @@ export function createSessions(
     }
     const builder = isBuilderId(name);
     const agent = isAgentChatId(name)
-      ? agentChats.agentBinding(name, repo.path)
+      ? agentChats.agentBinding(name, repo.path, provider)
       : builder
         ? builders.builderBinding(name, resolve.builderRecord(name))
         : undefined;
@@ -152,9 +172,10 @@ export function createSessions(
         ? {
             shared: (text: string) => [
               ...(group === undefined ? [] : groupLines(group)),
-              ...sharedBlock(repo.path),
+              ...sharedBlock(repo.path, provider),
+              ...claudeBlock(repo.path, group, provider),
               ...reviewsDirLines(options.reviewsDir?.() ?? null),
-              ...skillRefLines(skills.referred(name, text)),
+              ...skillRefLines(skills.referred(name, text, provider)),
             ],
           }
         : { agent }),

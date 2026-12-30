@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import type { AgentMode, Answers, ChatStateName, Theme } from "../../shared/ipc.js";
+import type { ProviderId } from "../../shared/providers.js";
 import type { Banner, Item, ModelChoice } from "../state.js";
 import { ModeSwitch, modelChoices, ThemeSwitch } from "../setup/Setup.js";
 import { BeerGlass } from "./BeerGlass.js";
 import { BlockView } from "./BlockView.js";
+import { agentOptionLabel, type AgentOption, type ChatAgent, type ChatModel } from "./chat-agent.js";
 import { WorktreeDialog } from "./WorktreeDialog.js";
 import { Bot } from "./Bot.js";
 import { ClickUpIcon } from "./ClickUpIcon.js";
@@ -22,11 +24,12 @@ type ChatProps = {
   heading: string;
   workspaceBusy: boolean;
   folder: string;
-  model: string;
-  /** Set in an agent chat whose agent has its own model: the model shown, read-only, and why. */
-  modelLock: { value: string; note: string } | null;
+  /** The chat's own model, and what the default stands for. */
+  model: ChatModel;
   mode: AgentMode;
   models: ModelChoice[];
+  /** Why the model list is empty, when it could not be read. */
+  modelsError: string | null;
   theme: Theme;
   items: Item[];
   chatState: ChatStateName;
@@ -41,7 +44,11 @@ type ChatProps = {
   onStop: () => void;
   onTheme: (theme: Theme) => void;
   onMode: (mode: AgentMode) => void;
-  onModel: (model: string) => Promise<boolean>;
+  onModel: (model: string) => void;
+  /** The agent that answers this chat, and whether the user can still change it from here. */
+  agent: ChatAgent;
+  agentOptions: AgentOption[];
+  onAgent: (provider: ProviderId) => void;
   onReset: () => void;
   onWorktreeBranches: () => Promise<{ head: string | null; branches: { name: string; checkedOut: boolean }[] } | string>;
   onWorktreeAdd: (branch: string, create: boolean) => Promise<string | null>;
@@ -69,6 +76,7 @@ type ChatProps = {
   onSkip: (questionId: string) => Promise<string | null>;
   fruit: ChatFruit;
   contextTokens: number | null;
+  contextWindow: number | null;
 };
 
 export function Chat(props: ChatProps) {
@@ -80,8 +88,10 @@ export function Chat(props: ChatProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
   const files = useOpenFile(props.repoName);
-  const shownModel = props.modelLock?.value ?? props.model;
-  const choices = modelChoices(props.models, shownModel === "" ? null : shownModel);
+  const choices = modelChoices(props.models, props.model.value === "" ? null : props.model.value);
+  const defaultLabel = props.models.find((model) => model.id === props.model.fallback)?.label ?? props.model.fallback;
+  // The model that answers. A saved one that the list no longer has is skipped, as main does.
+  const answering = props.model.value === "" || props.model.note !== "" ? props.model.fallback : props.model.value;
 
   return (
     <section className="chat">
@@ -94,7 +104,24 @@ export function Chat(props: ChatProps) {
           </span>
         </div>
         <div className="spacer">
-          <BeerGlass inputTokens={props.contextTokens} />
+          <BeerGlass inputTokens={props.contextTokens} windowTokens={props.contextWindow} />
+          <label className="sr" htmlFor="header-agent">
+            Agent
+          </label>
+          <select
+            id="header-agent"
+            className="model-picker"
+            value={props.agent.provider}
+            title={props.agent.fixed ? props.agent.note : "The agent that answers this chat. The first message fixes it."}
+            disabled={props.agent.fixed || busy || props.pending}
+            onChange={(event) => props.onAgent(event.target.value as ProviderId)}
+          >
+            {props.agentOptions.map((option) => (
+              <option key={option.id} value={option.id} disabled={!option.ready && option.id !== props.agent.provider}>
+                {agentOptionLabel(option)}
+              </option>
+            ))}
+          </select>
           <ModeSwitch mode={props.mode} disabled={busy || props.workspaceBusy || props.pending} onMode={props.onMode} />
           <label className="sr" htmlFor="header-model">
             Model
@@ -102,14 +129,12 @@ export function Chat(props: ChatProps) {
           <select
             id="header-model"
             className="model-picker"
-            value={shownModel}
-            title={props.modelLock?.note}
-            disabled={props.modelLock !== null || busy || props.workspaceBusy || props.pending || choices.length === 0}
-            onChange={(event) => {
-              const model = event.target.value;
-              if (model !== "" && model !== props.model) void props.onModel(model);
-            }}
+            value={props.model.value}
+            title={props.model.note || props.modelsError || "The model of this chat. It applies from the next message."}
+            disabled={busy || props.pending || choices.length === 0}
+            onChange={(event) => props.onModel(event.target.value)}
           >
+            <option value="">{defaultLabel === "" ? "Default" : `${defaultLabel} (default)`}</option>
             {choices.map((model) => (
               <option key={model.id} value={model.id}>
                 {model.label}
@@ -275,7 +300,7 @@ export function Chat(props: ChatProps) {
                 block={block}
                 liveId={liveId}
                 models={props.models}
-                selectedModel={props.model}
+                selectedModel={answering}
                 stopping={props.chatState === "stopping"}
                 waiting={waiting}
                 fruit={props.fruit}
@@ -309,6 +334,7 @@ export function Chat(props: ChatProps) {
           value={props.draft}
           repos={[]}
           skillChats={[props.repoName]}
+          provider={props.agent.provider}
           disabled={busy}
           placeholder="Message Mango"
           onChange={props.onDraft}

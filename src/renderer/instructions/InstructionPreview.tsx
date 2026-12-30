@@ -1,14 +1,15 @@
-import { draftChip, draftFile, draftMarkdown, type InstructionDraftShape } from "../../shared/instruction-draft.js";
+import { draftChip, draftFile, draftMarkdown, type InstructionDraftShape, type InstructionTool } from "../../shared/instruction-draft.js";
 import { Markdown } from "../markdown/Markdown.js";
 
 type InstructionPreviewProps = {
   draft: InstructionDraftShape;
   /** "This repo" or "Workspace folder". Left out in the manual editor. */
   scopeLabel?: string;
+  tool?: InstructionTool;
 };
 
-export function InstructionPreview({ draft, scopeLabel }: InstructionPreviewProps) {
-  const chip = draftChip(draft);
+export function InstructionPreview({ draft, scopeLabel, tool = "cursor" }: InstructionPreviewProps) {
+  const chip = draftChip(draft, tool);
   return (
     <article className="preview-card" aria-label="Draft preview" role="status">
       <header>
@@ -19,7 +20,7 @@ export function InstructionPreview({ draft, scopeLabel }: InstructionPreviewProp
       <p className="preview-desc">{draft.description === "" ? "No description" : draft.description}</p>
       <p className="meta">
         {scopeLabel === undefined ? "" : `${scopeLabel} · `}
-        {draftFile(draft)}
+        {draftFile(draft, tool)}
       </p>
       <div className="preview-body">
         <Markdown text={draftMarkdown(draft)} />

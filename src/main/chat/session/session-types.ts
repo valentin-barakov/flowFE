@@ -47,6 +47,8 @@ export type RunRecord = {
   toolOffsets: Map<string, number>;
   /** Prompt size plus tokens streamed since that prompt. */
   meter: ContextMeter;
+  /** The window the percent is counted against: the reported one, or the default. */
+  contextWindow: number;
   /** Last count written to the chat file. */
   persisted: number | null;
   /** Last percent sent to the glass, so token chunks only repaint when it changes. */
@@ -90,7 +92,8 @@ export type RepoSession = {
   provider(): ProviderId;
   isBusy(): boolean;
   reset(): Promise<void>;
-  send(text: string): Promise<{
+  /** `model` is the chat's own model from now on: an id, null for the default, absent for no change. */
+  send(text: string, model?: string | null): Promise<{
     runId: string;
     userMessageId: string;
     agentMessageId: string;
@@ -100,7 +103,7 @@ export type RepoSession = {
   ask(request: AskRequest): Promise<string>;
   answer(questionId: string, answers: Answers): void;
   skip(questionId: string): void;
-  history(): { messages: Message[]; contextTokens: number | null };
+  history(): { messages: Message[]; contextTokens: number | null; contextWindow: number | null };
   state(): {
     state: ChatStateName;
     runId?: string;

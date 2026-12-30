@@ -9,9 +9,14 @@ export function keepChat(
     agentId?: string | null;
     messages?: Message[];
     contextTokens?: number | null;
+    contextWindow?: number;
+    /** Null removes the chat's own model. */
+    model?: string | null;
     provider?: ProviderId | null;
   },
 ): ChatFile {
+  const contextWindow = patch.contextWindow ?? chat.contextWindow;
+  const model = patch.model === undefined ? chat.model : (patch.model ?? undefined);
   return {
     agentId: patch.agentId !== undefined ? patch.agentId : chat.agentId,
     messages: patch.messages !== undefined ? patch.messages : chat.messages,
@@ -19,6 +24,8 @@ export function keepChat(
       patch.contextTokens !== undefined
         ? patch.contextTokens
         : chat.contextTokens,
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(model === undefined ? {} : { model }),
     provider: patch.provider !== undefined ? patch.provider : chat.provider,
   };
 }

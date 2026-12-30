@@ -1,6 +1,7 @@
 // One chat state, one run. The renderer mirrors this; it does not decide it.
 import { randomUUID } from "node:crypto";
 import {
+  CONTEXT_WINDOW_TOKENS,
   meterFrom,
   meterTokens,
   remainingPercent,
@@ -69,9 +70,9 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     emitState();
   }
 
-  function history(): { messages: Message[]; contextTokens: number | null } {
+  function history(): { messages: Message[]; contextTokens: number | null; contextWindow: number | null } {
     const chat = readChat();
-    return { messages: chat.messages, contextTokens: chat.contextTokens };
+    return { messages: chat.messages, contextTokens: chat.contextTokens, contextWindow: chat.contextWindow ?? null };
   }
 
   function stateValue() {
@@ -96,7 +97,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     return body;
   }
 
-  async function send(text: string): Promise<{
+  async function send(text: string, chosen?: string | null): Promise<{
     runId: string;
     userMessageId: string;
     agentMessageId: string;
@@ -169,6 +170,7 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       keepChat(prior, {
         messages: [...prior.messages, userMessage, agentMessage],
         provider,
+        ...(chosen === undefined ? {} : { model: chosen }),
       }),
     );
 
@@ -182,8 +184,9 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       text: "",
       toolOffsets: new Map(),
       meter: meterFrom(prior.contextTokens),
+      contextWindow: prior.contextWindow ?? CONTEXT_WINDOW_TOKENS,
       persisted: prior.contextTokens,
-      shownPercent: remainingPercent(prior.contextTokens),
+      shownPercent: remainingPercent(prior.contextTokens, prior.contextWindow),
     };
     live.run = run;
     live.state = "streaming";
@@ -195,7 +198,10 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
       agentMessageId: agentMessage.id,
     };
     try {
-      const modelId = await resolveModel(key, model);
+      const own = chosen === undefined ? (prior.model ?? null) : chosen;
+      const modelId = await resolveModel(key, model, own);
+      // Stopped while the models were listed. A newer send may have opened the agent, and ensure would replace it.
+      if (isStale(nextGeneration)) return { ...ids, restored: false };
       const mode = options.agent?.mode ?? current.mode;
       const ensured = await agents.ensure({
         apiKey: key,
@@ -237,16 +243,23 @@ export function createRepoSession(options: RepoSessionOptions): RepoSession {
     }
   }
 
+  /** The chat's own model, then the custom agent's, then the Setup model. An id the agent does not list is skipped. */
   async function resolveModel(
     apiKey: string,
     globalModel: string,
+    own: string | null,
   ): Promise<string> {
-    const wanted = options.agent?.model() ?? null;
-    if (wanted === null || wanted === globalModel) return globalModel;
+    const wanted = [own, options.agent?.model() ?? null].filter(
+      (id): id is string => id !== null,
+    );
+    if (wanted.length === 0 || wanted[0] === globalModel) return globalModel;
     // listModels caches the catalog on this chat's agent service, so only the first send lists models.
     try {
       const listed = await agents.listModels(apiKey);
-      return listed.some((item) => item.id === wanted) ? wanted : globalModel;
+      return (
+        wanted.find((id) => id === globalModel || listed.some((item) => item.id === id)) ??
+        globalModel
+      );
     } catch {
       // The lookup failed (offline, bad key). The send itself reports a real auth error.
       return globalModel;

@@ -1,4 +1,5 @@
 import { isBuilderId, type InstructionDraft } from "../shared/instruction-draft.js";
+import { type ProviderId } from "../shared/providers.js";
 import type { Answers, ChatStateName, FlowEvent, Message, PendingQuestion, Question, RepoListItem, Settings, SideRole, Subagent } from "../shared/ipc.js";
 import { mergeSubagent } from "../shared/task.js";
 
@@ -56,10 +57,16 @@ export type ChatSlice = {
   unseen: boolean;
   /** Latest turn prompt size. `null` means full: no report yet, a reset, or a summary. */
   contextTokens: number | null;
+  /** The context window of the chat's model. Null means the default one. */
+  contextWindow: number | null;
   /** Bumps on every live context change, so an older history reload cannot overwrite it. */
   contextSerial: number;
   /** The latest draft a builder chat proposed. Always null in other chats. */
   proposal: InstructionDraft | null;
+  /** The agent the user picked for this chat in the header, before its first message. Null means the Setup agent. */
+  providerChoice: ProviderId | null;
+  /** The model picked in the header and not sent yet. "" means back to the default. Null means no pick. */
+  modelChoice: string | null;
 };
 
 export type View = { kind: "home" } | { kind: "repo"; repo: string };
@@ -101,6 +108,8 @@ export type AppState = {
   homeNotice: string | null;
   homeUseWorktree: boolean;
   homeWorktreeBranch: string | null;
+  /** The agent picked on New chat for the next chat. Null means the Setup agent. */
+  homeProvider: ProviderId | null;
   groupPrompt: GroupPrompt | null;
   worktreePrompt: WorktreePrompt | null;
   /** New chat is showing folder buttons for an Implement draft. */
@@ -125,8 +134,11 @@ export function emptySlice(): ChatSlice {
     pendingQuestionId: null,
     unseen: false,
     contextTokens: null,
+    contextWindow: null,
     contextSerial: 0,
     proposal: null,
+    providerChoice: null,
+    modelChoice: null,
   };
 }
 
@@ -339,6 +351,7 @@ export type Action =
       instructionsPending?: boolean;
       pendingQuestion?: PendingQuestion;
       contextTokens?: number | null;
+      contextWindow?: number | null;
     }
   | { type: "boot-failed"; settings: Settings }
   | { type: "settings"; settings: Settings; repos: RepoListItem[] }
@@ -374,11 +387,15 @@ export type Action =
       instructionsPending: boolean;
       pendingQuestion?: PendingQuestion;
       contextTokens: number | null;
+      contextWindow?: number | null;
     }
   | { type: "home-draft"; draft: string }
   | { type: "home-notice"; notice: string | null }
   | { type: "home-use-worktree"; on: boolean }
   | { type: "home-worktree-branch"; branch: string | null }
+  | { type: "home-provider"; provider: ProviderId | null }
+  | { type: "chat-provider"; repo: string; provider: ProviderId | null }
+  | { type: "chat-model"; repo: string; model: string }
   | { type: "open-group-prompt"; prompt: GroupPrompt }
   | { type: "close-group-prompt" }
   | { type: "open-worktree-prompt"; prompt: WorktreePrompt }
@@ -397,9 +414,20 @@ export type Action =
       agentMessageId: string;
       text: string;
       restored: boolean;
+      /** The agent main used. The first message pinned the chat to it. */
+      provider: ProviderId;
+      /** The model sent with this message: an id, null for the default. Absent when none was sent. */
+      model?: string | null;
     }
   | { type: "send-failed"; repo: string; messages: Message[]; chatState: ChatStateName; banner: Banner }
-  | { type: "history"; repo: string; messages: Message[]; contextTokens: number | null; contextSerial: number }
+  | {
+      type: "history";
+      repo: string;
+      messages: Message[];
+      contextTokens: number | null;
+      contextWindow?: number | null;
+      contextSerial: number;
+    }
   | { type: "instructions-pending"; repo: string; pending: boolean }
   | { type: "dismiss-banner"; repo: string }
   | { type: "question-settled"; repo: string; questionId: string; answers: Answers | null; skipped: boolean }
@@ -431,6 +459,7 @@ export const initialState: AppState = {
   homeNotice: null,
   homeUseWorktree: false,
   homeWorktreeBranch: null,
+  homeProvider: null,
   groupPrompt: null,
   worktreePrompt: null,
   homePickFolder: false,
@@ -451,6 +480,7 @@ export function reducer(state: AppState, action: Action): AppState {
           action.pendingQuestion,
           action.settings.folderMissing,
           action.contextTokens ?? null,
+          action.contextWindow ?? null,
         );
       }
       return {
@@ -489,7 +519,8 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
     case "models":
-      return { ...state, models: action.models, modelsError: null };
+      // A list that was read proves the sign-in works, so a banner about it is out of date.
+      return { ...state, models: action.models, modelsError: null, banner: isSignInBanner(state.banner) ? null : state.banner };
     case "models-error":
       return {
         ...state,
@@ -605,6 +636,7 @@ export function reducer(state: AppState, action: Action): AppState {
             action.pendingQuestion,
             state.settings?.folderMissing === true,
             action.contextTokens,
+            action.contextWindow ?? null,
           ),
         },
         repos: state.repos.map((row) =>
@@ -613,6 +645,7 @@ export function reducer(state: AppState, action: Action): AppState {
                 ...row,
                 state: action.chatState,
                 pendingQuestion: action.pendingQuestion !== undefined,
+                // The row keeps its pin: a chat with no messages can have one, and only Reset chat clears it.
                 hasHistory: action.messages.length > 0,
               }
             : row,
@@ -634,6 +667,13 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, homeUseWorktree: action.on };
     case "home-worktree-branch":
       return { ...state, homeWorktreeBranch: action.branch };
+    case "home-provider":
+      return { ...state, homeProvider: action.provider };
+    case "chat-provider":
+      // A model id belongs to one agent, so a pick made for the other agent goes away.
+      return withSlice(state, action.repo, (slice) => ({ ...slice, providerChoice: action.provider, modelChoice: null }));
+    case "chat-model":
+      return withSlice(state, action.repo, (slice) => ({ ...slice, modelChoice: action.model }));
     case "open-group-prompt":
       return { ...state, groupPrompt: action.prompt, homeNotice: null };
     case "close-group-prompt":
@@ -664,6 +704,8 @@ export function reducer(state: AppState, action: Action): AppState {
       const current = state.chats[action.repo] ?? emptySlice();
       const slice: ChatSlice = {
         ...current,
+        providerChoice: null,
+        modelChoice: null,
         items: [],
         draft: "",
         notice: null,
@@ -676,15 +718,20 @@ export function reducer(state: AppState, action: Action): AppState {
         pendingQuestionId: null,
         unseen: false,
         contextTokens: null,
+        contextWindow: null,
         contextSerial: 0,
       };
       const placed = placeSlice(state, action.repo, slice, { hasHistory: false });
-      const sides = { ...placed.sides };
+      const unpinned = {
+        ...placed,
+        repos: placed.repos.map((row) => (row.name === action.repo ? { ...row, provider: undefined, model: undefined } : row)),
+      };
+      const sides = { ...unpinned.sides };
       delete sides[action.repo];
       return {
-        ...placed,
+        ...unpinned,
         sides,
-        watchingRepo: placed.watchingRepo === action.repo ? null : placed.watchingRepo,
+        watchingRepo: unpinned.watchingRepo === action.repo ? null : unpinned.watchingRepo,
       };
     }
     case "run-started": {
@@ -692,6 +739,8 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = withSlice(state, action.repo, (slice) => ({
         ...slice,
         chatState: "streaming",
+        providerChoice: null,
+        modelChoice: null,
         activeRunId: action.runId,
         sealedRunId: null,
         liveAgentId: action.agentMessageId,
@@ -709,7 +758,17 @@ export function reducer(state: AppState, action: Action): AppState {
       }));
       return {
         ...next,
-        repos: next.repos.map((row) => (row.name === action.repo ? { ...row, state: "streaming", hasHistory: true } : row)),
+        repos: next.repos.map((row) =>
+          row.name === action.repo
+            ? {
+                ...row,
+                state: "streaming",
+                hasHistory: true,
+                provider: action.provider,
+                ...(action.model === undefined ? {} : { model: action.model ?? undefined }),
+              }
+            : row,
+        ),
       };
     }
     case "send-failed": {
@@ -736,6 +795,7 @@ export function reducer(state: AppState, action: Action): AppState {
         items,
         lastUserText: lastUserText(items) ?? slice.lastUserText,
         contextTokens: contextMoved ? slice.contextTokens : action.contextTokens,
+        contextWindow: contextMoved ? slice.contextWindow : (action.contextWindow ?? null),
       }));
     }
     case "instructions-pending":
@@ -854,8 +914,9 @@ function applyEvent(state: ChatSlice, event: ChatStreamEvent): ChatSlice {
     };
   }
   if (event.type === "chat.context") {
-    if (state.contextTokens === event.inputTokens) return state;
-    return { ...state, contextTokens: event.inputTokens, contextSerial: state.contextSerial + 1 };
+    const contextWindow = event.contextWindow ?? state.contextWindow;
+    if (state.contextTokens === event.inputTokens && state.contextWindow === contextWindow) return state;
+    return { ...state, contextTokens: event.inputTokens, contextWindow, contextSerial: state.contextSerial + 1 };
   }
   if (event.type === "question.asked") {
     if (state.sealedRunId === event.runId) return state;
@@ -1062,10 +1123,18 @@ function mergedSubagent(current: Subagent | undefined, next: Subagent | undefine
 }
 
 export function bannerFor(code: string, message: string, retryable: boolean): Banner {
-  if (code === "auth") return { title: "Key rejected", body: "The Cursor key was rejected. Replace it in setup.", retryable: false, setup: true };
+  if (code === "auth") {
+    return message === "Key rejected"
+      ? { title: "Key rejected", body: "The Cursor key was rejected. Replace it in setup.", retryable: false, setup: true }
+      : { title: "Not signed in", body: message, retryable: false, setup: true };
+  }
   if (/folder is missing/i.test(message)) return folderBanner();
   if (code === "agent_error") return { title: "Agent error", body: message, retryable: true, setup: false };
   return { title: "The agent stopped", body: message, retryable, setup: false };
+}
+
+function isSignInBanner(banner: Banner | null): boolean {
+  return banner !== null && (banner.title === "Not signed in" || banner.title === "Key rejected");
 }
 
 function folderBanner(): Banner {
@@ -1194,6 +1263,7 @@ function loadedSlice(
   pendingQuestion: PendingQuestion | undefined,
   folderMissing: boolean,
   contextTokens: number | null,
+  contextWindow: number | null,
 ): ChatSlice {
   const pendingQuestionId = pendingQuestion?.questionId ?? null;
   const live = isBusyState(chatState);
@@ -1211,6 +1281,7 @@ function loadedSlice(
     pendingQuestionId,
     banner: folderMissing ? folderBanner() : base.banner,
     contextTokens,
+    contextWindow,
     contextSerial: 0,
   };
 }

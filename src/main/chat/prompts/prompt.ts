@@ -24,10 +24,17 @@ const CURSOR_LINES: ProviderLines = {
     "When a skill tells you to run the architect or the reviewer on claude-sonnet-5-5-high, call run_architect or run_review with the filled prompt and wait. The tool result is that agent's report. Do not launch a Task for that role.",
 };
 
-/** One entry per provider that has its own wording. A provider without an entry uses the Cursor lines. */
-const PROVIDER_LINES: Partial<Record<ProviderId, ProviderLines>> = {
-  cursor: CURSOR_LINES,
+const CLAUDE_LINES: ProviderLines = {
+  implementPlan:
+    "When the user asks to implement a plan, follow the project skill for that request. When the project has no such skill, read ~/.claude/skills/implement-plan/SKILL.md, or ~/.cursor/skills/implement-plan/SKILL.md when that file does not exist, and follow that skill.",
+  prReview:
+    "When the user asks to review a pull request, follow the project skill for that request. When the project has no such skill, read ~/.claude/skills/pr-review/SKILL.md, or ~/.cursor/skills/pr-review/SKILL.md when that file does not exist, and follow that skill.",
+  sideAgent:
+    "When a skill tells you to run the architect or the reviewer on claude-sonnet-5-5-high, call run_architect or run_review of the flow server with the filled prompt and wait. The tool result is that agent's report. Do not launch the Agent tool for that role.",
 };
+
+/** One entry per provider that has its own wording. A provider without an entry uses the Cursor lines. */
+const PROVIDER_LINES: Partial<Record<ProviderId, ProviderLines>> = { cursor: CURSOR_LINES, claude: CLAUDE_LINES };
 
 export function linesFor(provider: ProviderId): ProviderLines {
   return PROVIDER_LINES[provider] ?? CURSOR_LINES;

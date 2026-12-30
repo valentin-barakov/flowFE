@@ -10,12 +10,13 @@ import type {
   AgentService,
   EnsureInput,
   SendInput,
+  SideContext,
 } from "../types.js";
 import { createModelCatalog } from "./cursor-models.js";
 import { agentOptions, sameDirs } from "./cursor-options.js";
 import { resumeWithTimeout } from "./cursor-resume.js";
 import { configureRipgrep } from "./cursor-ripgrep.js";
-import { createSideAgent, type SideContext } from "./cursor-side-agent.js";
+import { createSideAgent } from "./cursor-side-agent.js";
 import { consume, contextUpdate, translate } from "./cursor-stream.js";
 
 const RESUME_TIMEOUT_MS = 10_000;

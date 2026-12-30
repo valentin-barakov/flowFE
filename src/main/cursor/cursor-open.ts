@@ -1,11 +1,11 @@
-// Launches the installed Cursor app: a repo folder, or one file inside a repo at a line.
+// Launches the installed Cursor app: a repo folder, or one file in the workspace at a line.
 // The renderer never sees a real path.
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ErrorCode } from "../../shared/ipc.js";
-import { isInside, type WorkspaceRepo } from "../markdown/read-repo-markdown.js";
+import { isInside, WORKSPACE_NAME, type WorkspaceRepo } from "../markdown/read-repo-markdown.js";
 
 const CURSOR_APP_BIN = "Cursor.app/Contents/Resources/app/bin/cursor";
 
@@ -87,15 +87,28 @@ function realOrNull(target: string): string | null {
   }
 }
 
+function requireFile(real: string): void {
+  let stat;
+  try {
+    stat = statSync(real);
+  } catch {
+    throw new CursorOpenError("That file could not be opened.", "io_error");
+  }
+  if (!stat.isFile()) throw new CursorOpenError("That is not a file.", "not_allowed");
+}
+
 /**
  * The real file for a path clicked in a chat: the workspace folder first, then the chat's repo.
- * A candidate that does not exist is skipped. One that exists but belongs to no workspace repo, or is
- * not a regular file, is refused at once. The real path never leaves main.
+ * A candidate that does not exist is skipped. One that is in the workspace folder but belongs to no repo
+ * is used only when no later candidate exists, so a bare `package.json` in a repo chat is that repo's file.
+ * One outside both, or not a regular file, is refused. The real path never leaves main.
  */
 export function locateWorkspaceFile(workspace: Workspace, chatRepoPath: string, rawPath: string): { repo: string; file: string } {
   const list = path.isAbsolute(rawPath)
     ? [rawPath]
     : [path.resolve(workspace.root, rawPath), path.resolve(chatRepoPath, rawPath)];
+  const workspaceRoot = realOrNull(workspace.root);
+  let loose: string | null = null;
   for (const candidate of new Set(list)) {
     const real = realOrNull(candidate);
     if (real === null) continue;
@@ -103,15 +116,19 @@ export function locateWorkspaceFile(workspace: Workspace, chatRepoPath: string, 
       const root = realOrNull(repo.path);
       return root !== null && isInside(root, real);
     });
-    if (owner === undefined) throw new CursorOpenError("That file is outside the workspace's repos.", "not_allowed");
-    let stat;
-    try {
-      stat = statSync(real);
-    } catch {
-      throw new CursorOpenError("That file could not be opened.", "io_error");
+    if (owner === undefined) {
+      if (workspaceRoot === null || !isInside(workspaceRoot, real)) {
+        throw new CursorOpenError("That file is outside the workspace.", "not_allowed");
+      }
+      loose ??= real;
+      continue;
     }
-    if (!stat.isFile()) throw new CursorOpenError("That is not a file.", "not_allowed");
+    requireFile(real);
     return { repo: owner.name, file: real };
+  }
+  if (loose !== null) {
+    requireFile(loose);
+    return { repo: WORKSPACE_NAME, file: loose };
   }
   throw new CursorOpenError("No file at that path.", "not_found");
 }

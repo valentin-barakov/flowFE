@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { filterRepoNames, mentionQuery } from "../../shared/mention.js";
+import type { ProviderId } from "../../shared/providers.js";
 import { filterSkills, skillQuery } from "../../shared/skill-command.js";
 import { useSkillMenu } from "./use-skill-menu.js";
 
@@ -10,6 +11,8 @@ type MentionComposerProps = {
   repos: readonly string[];
   /** Chats whose skills `/` offers. Empty means the workspace's and the user's. */
   skillChats: readonly string[];
+  /** The agent the window shows for the chat. `/` lists the skills that agent finds. */
+  provider: ProviderId;
   disabled: boolean;
   placeholder: string;
   autoFocus?: boolean;
@@ -24,6 +27,7 @@ export function MentionComposer({
   value,
   repos,
   skillChats,
+  provider,
   disabled,
   placeholder,
   autoFocus = false,
@@ -37,7 +41,7 @@ export function MentionComposer({
   const caretAfter = useRef<number | null>(null);
   const mention = open ? mentionQuery(value, caret) : null;
   const slash = open && mention === null ? skillQuery(value, caret) : null;
-  const skills = useSkillMenu(skillChats, slash !== null);
+  const skills = useSkillMenu(skillChats, provider, slash !== null);
   const query = mention ?? slash;
   const matches: Option[] =
     mention !== null

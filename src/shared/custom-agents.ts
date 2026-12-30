@@ -1,5 +1,6 @@
 // Contracts for custom agents. No I/O. Main, preload, and renderer all import this file.
 import { z } from "zod";
+import { ProviderIdSchema } from "./providers.js";
 
 /** `agt_` plus 8 lowercase hex characters. One saved agent. */
 export const AGENT_ID = /^agt_[0-9a-f]{8}$/;
@@ -64,6 +65,12 @@ export const CustomAgentSchema = z
     prompt: z.string().max(AGENT_PROMPT_MAX),
     /** Optional. Absent means the global model. Omit the key instead of passing `undefined`. */
     model: AgentModelSchema.optional(),
+    /**
+     * Optional. Absent means the agent follows the Setup agent. Omit the key instead of passing `undefined`.
+     * A value this build does not know reads as absent: one odd agent must not set the whole file aside
+     * (`readList` in the agent store quarantines the file when any entry fails the schema).
+     */
+    provider: ProviderIdSchema.optional().catch(undefined),
     picks: z.array(SkillPickSchema).max(AGENT_MAX_PICKS),
   })
   .strict();

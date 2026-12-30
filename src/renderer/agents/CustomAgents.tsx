@@ -7,24 +7,29 @@ import {
   type SkillChoice,
   type SkillPick,
 } from "../../shared/custom-agents.js";
+import type { Settings } from "../../shared/ipc.js";
+import { PROVIDER_IDS, PROVIDERS, type ProviderId } from "../../shared/providers.js";
 import { Confirm } from "../instructions/RulesEditor.js";
 import { modelChoices } from "../setup/Setup.js";
 import { AgentChats } from "./AgentChats.js";
 import { AgentMemory } from "./AgentMemory.js";
 import { AgentSkills } from "./AgentSkills.js";
 
-/** `model` is "" for "Use the app model". The save call leaves the key out in that case. */
+/** `model` is "" for "Use the app model". `provider` is "" for "Use the app agent". The save call leaves the key out in both cases. */
 type Draft = {
   name: string;
   prompt: string;
+  provider: ProviderId | "";
   model: string;
   picks: SkillPick[];
 };
 
-const EMPTY: Draft = { name: "", prompt: "", model: "", picks: [] };
+const EMPTY: Draft = { name: "", prompt: "", provider: "", model: "", picks: [] };
 
 type Props = {
   onBack: () => void;
+  /** The Setup agent and which agents have a key, for the Agent select and the model list. */
+  settings: Pick<Settings, "provider" | "keys" | "models">;
   /** An agent was saved or deleted. The chat headers show the agent's model, so they reload. */
   onChanged: () => void;
   /** Resolves to an error text, or null when the new chat is open. */
@@ -39,6 +44,7 @@ function toDraft(agent: CustomAgent): Draft {
   return {
     name: agent.name,
     prompt: agent.prompt,
+    provider: agent.provider ?? "",
     model: agent.model ?? "",
     picks: agent.picks,
   };
@@ -50,6 +56,7 @@ function same(a: SkillPick, b: { source: string; name: string }): boolean {
 
 export function CustomAgents({
   onBack,
+  settings,
   onChanged,
   onStart,
   onOpenChat,
@@ -84,22 +91,45 @@ export function CustomAgents({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [listed, picked, modelList] = await Promise.all([
-        window.flow.invoke("flow:customAgents.list", {}),
-        window.flow.invoke("flow:customAgents.skillChoices", {}),
-        window.flow.invoke("flow:models.list", {}),
-      ]);
+      const listed = await window.flow.invoke("flow:customAgents.list", {});
       if (cancelled) return;
       if (listed.ok) setAgents(listed.value.agents);
       else setError(listed.error.message);
-      if (picked.ok) setChoices(picked.value.skills);
-      // A failed models lookup is not an error here: the picker shows only the app model.
-      if (modelList.ok) setModels(modelList.value.models);
     })();
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // The list is the list of the agent on screen: the draft's own agent, or the Setup agent.
+  const agentOnScreen: ProviderId = draft.provider === "" ? settings.provider : draft.provider;
+  const hasKey = settings.keys[agentOnScreen];
+
+  useEffect(() => {
+    setModels([]);
+    if (!hasKey) return;
+    let cancelled = false;
+    void window.flow.invoke("flow:models.list", { provider: agentOnScreen }).then((listed) => {
+      // A failed lookup is not an error here: the picker shows only the Setup model.
+      if (!cancelled && listed.ok) setModels(listed.value.models);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentOnScreen, hasKey]);
+
+  // The skills the agent on screen can use: a Claude agent also sees the .claude folders.
+  useEffect(() => {
+    let cancelled = false;
+    void window.flow
+      .invoke("flow:customAgents.skillChoices", { provider: agentOnScreen })
+      .then((picked) => {
+        if (!cancelled && picked.ok) setChoices(picked.value.skills);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentOnScreen]);
 
   function adopt(next: Draft, id: string | null, isNew: boolean): void {
     setDraft(next);
@@ -154,6 +184,7 @@ export function CustomAgents({
       name,
       prompt: draft.prompt,
       ...(draft.model === "" ? {} : { model: draft.model }),
+      ...(draft.provider === "" ? {} : { provider: draft.provider }),
       picks: draft.picks,
     });
     setBusy(false);
@@ -164,7 +195,7 @@ export function CustomAgents({
     await loadList();
     onChanged();
     adopt(toDraft(result.value), result.value.id, false);
-    setStatus("Saved. Open chats use it from their next message.");
+    setStatus("Saved. Open chats use the new prompt and model from their next message. A chat that has started keeps its agent: reset it to move it.");
   }
 
   async function remove(): Promise<void> {
@@ -285,6 +316,25 @@ export function CustomAgents({
                   />
                 </label>
                 <label>
+                  Agent
+                  <select
+                    value={draft.provider}
+                    onChange={(event) =>
+                      setDraft({ ...draft, provider: event.target.value as Draft["provider"], model: "" })
+                    }
+                  >
+                    <option value="">Use the app agent ({PROVIDERS[settings.provider].label})</option>
+                    {PROVIDER_IDS.filter((id) => PROVIDERS[id].available).map((id) => (
+                      <option key={id} value={id}>
+                        {PROVIDERS[id].label}
+                      </option>
+                    ))}
+                  </select>
+                  {hasKey ? null : (
+                    <small>No {PROVIDERS[agentOnScreen].label} key is saved. Save it in Setup before this agent can answer.</small>
+                  )}
+                </label>
+                <label>
                   Model
                   <select
                     value={draft.model}
@@ -292,7 +342,7 @@ export function CustomAgents({
                       setDraft({ ...draft, model: event.target.value })
                     }
                   >
-                    <option value="">Use the app model</option>
+                    <option value="">Use the {PROVIDERS[agentOnScreen].label} model from Setup</option>
                     {modelOptions.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.label}

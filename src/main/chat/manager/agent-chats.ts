@@ -5,7 +5,9 @@ import {
   type AgentChatSummary,
 } from "../../../shared/custom-agents.js";
 import { isWorktreeId, type Message } from "../../../shared/ipc.js";
+import type { ProviderId } from "../../../shared/providers.js";
 import { buildAgentPrompt } from "../prompts/agent-prompt.js";
+import { ownLines, treesFor } from "../../instructions/instruction-index.js";
 import { agentSkills, referredSkills } from "../../instructions/skill-merge.js";
 import { SessionError } from "../session/session-error.js";
 import type { AgentBinding } from "../session/session-types.js";
@@ -19,7 +21,8 @@ import type { LiveSessionsApi } from "./live-sessions.js";
 import type { ResolveApi } from "./resolve.js";
 
 export type AgentChatsApi = {
-  agentBinding(name: string, root: string): AgentBinding;
+  agentBinding(name: string, root: string, provider: ProviderId): AgentBinding;
+  agentProvider(name: string): ProviderId | null;
   callChain(
     agents: CustomAgentStore,
     from: string,
@@ -48,7 +51,7 @@ export function createAgentChats(
   const { store, sessions, calledBy } = state;
   const { resolve, live } = deps;
 
-  function agentBinding(name: string, root: string): AgentBinding {
+  function agentBinding(name: string, root: string, provider: ProviderId): AgentBinding {
     const agents = resolve.requireAgents();
     return {
       chatId: name,
@@ -67,11 +70,14 @@ export function createAgentChats(
             throw new SessionError(error.code, error.message, false);
           throw error;
         }
-        const skills = agents.resolveSkills(agent, root);
+        const skills = agents.resolveSkills(agent, root, treesFor(provider));
+        // Claude Code reads no .cursor rules. Its skills stay the ones the user picked for the agent.
+        const index = provider === "claude" ? state.options.index?.(root, treesFor(provider)) : undefined;
         return buildAgentPrompt({
           agentName: agent.name,
           prompt: agent.prompt,
           skills,
+          ...(index === undefined ? {} : { folderRules: ownLines({ ...index, skills: [] }, root) }),
           referred: referredSkills(agentSkills(skills), text),
           memoryFile,
           workspaceRoot: root,
@@ -93,6 +99,19 @@ export function createAgentChats(
         }
       },
     };
+  }
+
+  /** The provider saved on the chat's custom agent, or null when the agent follows Setup. A deleted agent also gives null: the send then fails with "not found" from `agentBinding`. */
+  function agentProvider(name: string): ProviderId | null {
+    const agents = resolve.requireAgents();
+    const record = agents.getChat(name);
+    if (record === null) return null;
+    try {
+      return agents.read(record.agentId).provider ?? null;
+    } catch (error) {
+      if (error instanceof AgentStoreError) return null;
+      throw error;
+    }
   }
 
   /** The caller, then whoever is waiting on the caller, and so on. agentIds holds the agent of every agent chat in it. */
@@ -276,6 +295,7 @@ export function createAgentChats(
 
   return {
     agentBinding,
+    agentProvider,
     callChain,
     askFrom,
     agentRecord,

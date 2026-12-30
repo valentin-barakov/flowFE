@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { InstructionDraft, InstructionKind, InstructionScope } from "../../shared/instruction-draft.js";
+import type { InstructionDraft, InstructionKind, InstructionScope, InstructionTool } from "../../shared/instruction-draft.js";
 import { isBusyState } from "../state.js";
 import type { BuilderApi } from "./builder-api.js";
 
-export function useBuilderSession(api: BuilderApi, repo: string, kind: InstructionKind, scope: InstructionScope) {
+export function useBuilderSession(api: BuilderApi, repo: string, kind: InstructionKind, scope: InstructionScope, tool: InstructionTool) {
   const apiRef = useRef(api);
   apiRef.current = api;
   const live = useRef<string | null>(null);
@@ -11,7 +11,7 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
   const mounted = useRef(true);
   const [name, setName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [savedKey, setSavedKey] = useState<string | null>(null);
+  const [savedAs, setSavedAs] = useState<{ scope: InstructionScope; draft: InstructionDraft } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
 
   useEffect(() => {
@@ -33,6 +33,7 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
       const started = await apiRef.current.start(
         repo,
         kind,
+        tool,
         edit === undefined ? undefined : { name: edit, scope },
       );
       if ("error" in started) {
@@ -44,7 +45,7 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
         return;
       }
       live.current = started.name;
-      setSavedKey(null);
+      setSavedAs(null);
       setEditing(edit ?? null);
       setName(started.name);
     } finally {
@@ -63,7 +64,8 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
   const slice = name === null ? null : api.slice(name);
   const proposal = slice?.proposal ?? null;
   const proposalKey = proposal === null ? null : JSON.stringify(proposal);
-  const saved = proposalKey !== null && savedKey === `${scope}:${proposalKey}`;
+  const savedHere = savedAs?.scope === scope ? savedAs.draft : undefined;
+  const saved = proposalKey !== null && JSON.stringify(savedHere) === proposalKey;
   const unsaved = slice !== null && (isBusyState(slice.chatState) || (proposalKey !== null && !saved));
 
   return {
@@ -75,6 +77,8 @@ export function useBuilderSession(api: BuilderApi, repo: string, kind: Instructi
     unsaved,
     begin,
     end,
-    markSaved: (draft: InstructionDraft, savedScope: InstructionScope) => setSavedKey(`${savedScope}:${JSON.stringify(draft)}`),
+    /** The draft of `draftName` this builder last saved for the scope on screen: what its files hold since then. */
+    lastSaved: (draftName: string) => (savedHere?.name === draftName ? savedHere : undefined),
+    markSaved: (draft: InstructionDraft, savedScope: InstructionScope) => setSavedAs({ scope: savedScope, draft }),
   };
 }

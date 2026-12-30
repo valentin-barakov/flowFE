@@ -8,6 +8,7 @@ import {
   type InstructionDraft,
   type InstructionKind,
   type InstructionTarget,
+  type InstructionTool,
 } from "../../../shared/instruction-draft.js";
 import { SessionError } from "../session/session-error.js";
 import type { AgentBinding } from "../session/session-types.js";
@@ -20,7 +21,12 @@ export type BuildersApi = {
   builderBinding(name: string, record: BuilderRecord): AgentBinding;
   publishDraft(name: string, draft: InstructionDraft): void;
   freshBuilderId(): string;
-  startBuilder(repo: string, kind: InstructionKind, edit?: InstructionTarget): { name: string };
+  startBuilder(
+    repo: string,
+    kind: InstructionKind,
+    edit?: InstructionTarget,
+    tool?: InstructionTool,
+  ): { name: string };
   discardBuilder(name: string): Promise<void>;
   setBuilderModel(name: string, model: string): void;
   dropBuilderFiles(): void;
@@ -32,10 +38,11 @@ function savedFile(
   edit: InstructionTarget,
   repoPath: string,
   root: string,
+  tool: InstructionTool,
 ): string {
   return path.join(
     edit.scope === "workspace" ? root : repoPath,
-    draftFile({ kind, name: edit.name }),
+    draftFile({ kind, name: edit.name }, tool),
   );
 }
 
@@ -53,6 +60,7 @@ export function createBuilders(
       prompt: (text, seed) =>
         buildBuilderPrompt({
           kind: record.kind,
+          tool: record.tool,
           repoPath: record.repoPath,
           workspaceRoot: record.root,
           edit:
@@ -65,6 +73,7 @@ export function createBuilders(
                     record.edit,
                     record.repoPath,
                     record.root,
+                    record.tool,
                   ),
                 },
           text,
@@ -90,7 +99,12 @@ export function createBuilders(
     }
   }
 
-  function startBuilder(repo: string, kind: InstructionKind, edit?: InstructionTarget): { name: string } {
+  function startBuilder(
+    repo: string,
+    kind: InstructionKind,
+    edit?: InstructionTarget,
+    tool: InstructionTool = "cursor",
+  ): { name: string } {
     if (flags.shuttingDown)
       throw new SessionError("not_ready", "The app is closing", false);
     if (isBuilderId(repo))
@@ -107,7 +121,7 @@ export function createBuilders(
       );
     const target = resolve.resolve(repo);
     const root = resolve.workspaceRoot();
-    if (edit !== undefined && !existsSync(savedFile(kind, edit, target.path, root))) {
+    if (edit !== undefined && !existsSync(savedFile(kind, edit, target.path, root, tool))) {
       throw new SessionError("not_found", `That ${kind} is missing`, false);
     }
     const name = freshBuilderId();
@@ -115,6 +129,7 @@ export function createBuilders(
       repoPath: target.path,
       root,
       kind,
+      tool,
       edit: edit ?? null,
       model: null,
     });

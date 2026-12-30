@@ -31,6 +31,8 @@ import {
   type SkillChoice,
   type SkillPick,
 } from "../../shared/custom-agents.js";
+import { INSTRUCTION_TREES, type InstructionTool } from "../../shared/instruction-draft.js";
+import type { ProviderId } from "../../shared/providers.js";
 import {
   parseSkill,
   renderSkill,
@@ -74,17 +76,19 @@ export type CustomAgentStore = {
     prompt: string;
     /** Omit the key for "use the global model". */
     model?: string;
+    /** Omit the key for "follow the Setup agent". */
+    provider?: ProviderId;
     picks: SkillPick[];
   }): CustomAgent;
   remove(id: string): void;
-  skillChoices(projectRoot: string): SkillChoice[];
-  /** The skills in the user's own folder, with their files. */
-  userSkills(): PromptSkill[];
+  skillChoices(projectRoot: string, tools?: readonly InstructionTool[]): SkillChoice[];
+  /** The skills in the user's own folders, with their files. The first tool wins a shared name. */
+  userSkills(tools?: readonly InstructionTool[]): PromptSkill[];
   listSkills(agentId: string): PrivateSkillSummary[];
   readSkill(agentId: string, name: string): PrivateSkill;
   writeSkill(agentId: string, skill: PrivateSkill): PrivateSkill;
   deleteSkill(agentId: string, name: string): void;
-  resolveSkills(agent: CustomAgent, projectRoot: string): PromptSkill[];
+  resolveSkills(agent: CustomAgent, projectRoot: string, tools?: readonly InstructionTool[]): PromptSkill[];
   readMemory(agentId: string): string;
   writeMemory(agentId: string, text: string): string;
   /** Creates the notes file empty when it is missing. Returns its absolute path. */
@@ -103,6 +107,8 @@ export type CustomAgentStore = {
   removeChat(id: string): void;
   chatLabel(record: AgentChatRecord): string;
 };
+
+const CURSOR_ONLY: readonly InstructionTool[] = ["cursor"];
 
 function readList<T>(file: string, schema: z.ZodType<T[]>): T[] {
   if (!existsSync(file)) return [];
@@ -175,13 +181,17 @@ export function createCustomAgentStore(options: {
   userDataDir: string;
   /** Defaults to ~/.cursor/skills. A check passes a temp folder. */
   userSkillsDir?: string;
+  /** Defaults to ~/.claude/skills. A check passes a temp folder. */
+  claudeSkillsDir?: string;
 }): CustomAgentStore {
   const agentsFile = path.join(options.userDataDir, "custom-agents.json");
   const chatsFile = path.join(options.userDataDir, "custom-agent-chats.json");
   const skillsRoot = path.join(options.userDataDir, "agent-skills");
   const memoryRoot = path.join(options.userDataDir, "agent-memory");
-  const userSkillsDir =
-    options.userSkillsDir ?? path.join(os.homedir(), ".cursor", "skills");
+  const userDirs: Record<InstructionTool, string> = {
+    cursor: options.userSkillsDir ?? path.join(os.homedir(), ".cursor", "skills"),
+    claude: options.claudeSkillsDir ?? path.join(os.homedir(), ".claude", "skills"),
+  };
 
   function writeJson(file: string, value: unknown): void {
     try {
@@ -224,6 +234,32 @@ export function createCustomAgentStore(options: {
     if (!AGENT_ID.test(agentId))
       throw new AgentStoreError("invalid_input", "Unknown agent");
     return path.join(memoryRoot, `${agentId}.md`);
+  }
+
+  function skillDirs(
+    source: SkillPick["source"],
+    projectRoot: string,
+    tools: readonly InstructionTool[],
+  ): string[] {
+    return tools.map((tool) =>
+      source === "user"
+        ? userDirs[tool]
+        : path.join(projectRoot, INSTRUCTION_TREES[tool].dir, "skills"),
+    );
+  }
+
+  /** Every skill of these folders, once. The first folder that has a name wins it. */
+  function skillsIn(dirs: readonly string[]): { name: string; description: string; file: string }[] {
+    const found = new Map<string, { name: string; description: string; file: string }>();
+    for (const dir of dirs) {
+      for (const name of namesIn(dir)) {
+        if (found.has(name)) continue;
+        const file = path.join(dir, name, "SKILL.md");
+        const description = describe(name, file);
+        if (description !== null) found.set(name, { name, description, file });
+      }
+    }
+    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   function setClosed(id: string, closed: boolean): AgentChatRecord {
@@ -282,6 +318,7 @@ export function createCustomAgentStore(options: {
           name: input.name,
           prompt: input.prompt,
           ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.provider !== undefined ? { provider: input.provider } : {}),
           picks,
         };
         agents[index] = saved;
@@ -293,6 +330,7 @@ export function createCustomAgentStore(options: {
         name: input.name,
         prompt: input.prompt,
         ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.provider !== undefined ? { provider: input.provider } : {}),
         picks,
       };
       writeJson(agentsFile, [...agents, saved]);
@@ -312,27 +350,19 @@ export function createCustomAgentStore(options: {
       rmSync(memoryPath(id), { force: true });
     },
 
-    skillChoices(projectRoot) {
-      const from = (
-        source: SkillChoice["source"],
-        dir: string,
-      ): SkillChoice[] =>
-        namesIn(dir).flatMap((name) => {
-          const description = describe(name, path.join(dir, name, "SKILL.md"));
-          return description === null ? [] : [{ source, name, description }];
-        });
-      return [
-        ...from("project", path.join(projectRoot, ".cursor", "skills")),
-        ...from("user", userSkillsDir),
-      ];
+    skillChoices(projectRoot, tools = CURSOR_ONLY) {
+      return (["project", "user"] as const).flatMap((source) =>
+        skillsIn(skillDirs(source, projectRoot, tools)).map(
+          ({ name, description }): SkillChoice => ({ source, name, description }),
+        ),
+      );
     },
 
-    userSkills() {
-      return namesIn(userSkillsDir).flatMap((name) => {
-        const file = path.join(userSkillsDir, name, "SKILL.md");
-        const description = describe(name, file);
-        return description === null ? [] : [{ source: "user" as const, name, description, file }];
-      });
+    userSkills(tools = CURSOR_ONLY) {
+      return skillsIn(tools.map((tool) => userDirs[tool])).map((skill) => ({
+        source: "user" as const,
+        ...skill,
+      }));
     },
 
     listSkills(agentId) {
@@ -385,7 +415,7 @@ export function createCustomAgentStore(options: {
       rmSync(dir, { recursive: true, force: true });
     },
 
-    resolveSkills(agent, projectRoot) {
+    resolveSkills(agent, projectRoot, tools = CURSOR_ONLY) {
       const found: PromptSkill[] = [];
       for (const name of namesIn(skillsDirOf(agent.id))) {
         const file = skillFile(agent.id, name);
@@ -394,19 +424,13 @@ export function createCustomAgentStore(options: {
           found.push({ source: "agent", name, description, file });
       }
       for (const pick of agent.picks) {
-        const base =
-          pick.source === "project"
-            ? path.join(projectRoot, ".cursor", "skills")
-            : userSkillsDir;
-        const file = path.join(base, pick.name, "SKILL.md");
-        const description = describe(pick.name, file);
-        if (description !== null)
-          found.push({
-            source: pick.source,
-            name: pick.name,
-            description,
-            file,
-          });
+        for (const dir of skillDirs(pick.source, projectRoot, tools)) {
+          const file = path.join(dir, pick.name, "SKILL.md");
+          const description = describe(pick.name, file);
+          if (description === null) continue;
+          found.push({ source: pick.source, name: pick.name, description, file });
+          break;
+        }
       }
       return found;
     },

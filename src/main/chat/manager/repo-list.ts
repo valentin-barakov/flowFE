@@ -2,6 +2,7 @@
 import { isAgentChatId } from "../../../shared/custom-agents.js";
 import { isBuilderId } from "../../../shared/instruction-draft.js";
 import type { RepoListItem } from "../../../shared/ipc.js";
+import type { ProviderId } from "../../../shared/providers.js";
 import {
   AgentStoreError,
   type CustomAgentStore,
@@ -55,6 +56,29 @@ export function createRepoList(
     }
   }
 
+  /** What the chat file fixes for its row: the pin and the chat's own model. Nothing before the first message. */
+  function savedOf(folder: string, chatId?: string): { provider?: ProviderId; model?: string } {
+    const { provider, model } = store.readChat(folder, chatId);
+    return {
+      ...(provider === null ? {} : { provider }),
+      ...(model === undefined ? {} : { model }),
+    };
+  }
+
+  /** The agent's saved provider for a repo row, or nothing when it follows Setup or the agent is gone. */
+  function agentProviderOf(
+    agents: CustomAgentStore,
+    agentId: string,
+  ): { agentProvider?: ProviderId } {
+    try {
+      const provider = agents.read(agentId).provider;
+      return provider === undefined ? {} : { agentProvider: provider };
+    } catch (error) {
+      if (error instanceof AgentStoreError) return {};
+      throw error;
+    }
+  }
+
   function rowFor(repo: RepoRecord, setupComplete: boolean): RepoListItem {
     const session = sessions.get(repo.name);
     const live =
@@ -67,6 +91,7 @@ export function createRepoList(
       state: live?.state ?? (setupComplete ? "ready" : "needsSetup"),
       pendingQuestion: live?.pendingQuestion !== undefined,
       hasHistory: store.hasChatHistory(repo.path),
+      ...savedOf(repo.path),
     };
   }
 
@@ -101,6 +126,7 @@ export function createRepoList(
             live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
           pendingQuestion: live?.pendingQuestion !== undefined,
           hasHistory: store.hasChatHistory(record.path),
+          ...savedOf(record.path),
         });
         continue;
       }
@@ -125,6 +151,7 @@ export function createRepoList(
         state: live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
         pendingQuestion: live?.pendingQuestion !== undefined,
         hasHistory: store.hasChatHistory(record.path),
+        ...savedOf(record.path),
       });
     }
     const customAgents = options.customAgents;
@@ -139,10 +166,12 @@ export function createRepoList(
           parent: null,
           agent: true,
           ...agentModelOf(customAgents, record.agentId),
+          ...agentProviderOf(customAgents, record.agentId),
           state:
             live?.state ?? (current.setupComplete ? "ready" : "needsSetup"),
           pendingQuestion: live?.pendingQuestion !== undefined,
           hasHistory: store.hasChatHistory(root, record.id),
+          ...savedOf(root, record.id),
         });
       }
     }

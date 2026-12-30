@@ -3,6 +3,7 @@
 //   node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/tool-summary-check.ts
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { emitMessage } from "../src/main/chat/agent/cursor/cursor-stream.ts";
 import type { AgentStreamEvent } from "../src/main/chat/agent/types.ts";
 import {
@@ -12,7 +13,9 @@ import {
   taskFields,
   toolDetail,
 } from "../src/main/chat/agent/tool-summary.ts";
-import { mergeSubagent } from "../src/shared/task.ts";
+import { isTask, mergeSubagent } from "../src/shared/task.ts";
+import { createStreamState, translateMessage } from "../src/main/chat/agent/claude/claude-stream.ts";
+import { mangoToolName } from "../src/main/chat/agent/claude/claude-tool-names.ts";
 
 const cwd = "/w/repo";
 
@@ -165,4 +168,71 @@ test("delegate tools show their arguments, not the prompt", () => {
   if (events[0]?.type !== "tool") return;
   assert.equal(events[0].summary, "api + web · feature/login");
   assert.equal(JSON.stringify(events[0]).includes("secret task"), false);
+});
+
+function claudeEvents(messages: unknown[]): AgentStreamEvent[] {
+  const state = createStreamState();
+  const events: AgentStreamEvent[] = [];
+  for (const message of messages) translateMessage(message as SDKMessage, state, cwd, (event) => events.push(event));
+  return events;
+}
+
+function claudeCall(id: string, name: string, input: unknown) {
+  return { type: "assistant", parent_tool_use_id: null, message: { id: `m-${id}`, content: [{ type: "tool_use", id, name, input }] } };
+}
+
+test("both Claude subagent tool names are task rows", () => {
+  assert.equal(isTask(mangoToolName("Agent")), true);
+  assert.equal(isTask(mangoToolName("Task")), true);
+  assert.equal(isTask(mangoToolName("Bash")), false);
+});
+
+test("a Claude tool call shows the same one-line detail a Cursor call does", () => {
+  const rows = claudeEvents([
+    claudeCall("t1", "Read", { file_path: "/w/repo/src/a.ts" }),
+    claudeCall("t2", "Bash", { command: "npm run typecheck\n" }),
+    claudeCall("t3", "Grep", { pattern: "foo", path: "/w/repo" }),
+    claudeCall("t4", "Agent", { description: "Find the config", prompt: "secret prompt", subagent_type: "general-purpose" }),
+  ]).flatMap((event) => (event.type === "tool" ? [event] : []));
+  assert.deepEqual(rows.map((row) => [row.name, row.summary]), [
+    ["read", "src/a.ts"],
+    ["shell", "npm run typecheck"],
+    ["grep", "foo"],
+    ["task", "Find the config"],
+  ]);
+  assert.equal(JSON.stringify(rows).includes("secret prompt"), false);
+});
+
+test("a Claude subagent card shows the lines a Cursor card shows, and a shell command never becomes a card", () => {
+  const nested = (name: string, input: unknown) => ({ ...claudeCall("n1", name, input), parent_tool_use_id: "a1" });
+  const result = { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "a1" }] } };
+  const rows = claudeEvents([
+    claudeCall("a1", "Agent", { description: "Find the config", prompt: "secret prompt", model: "haiku" }),
+    { type: "system", subtype: "task_started", task_id: "k1", tool_use_id: "a1", description: "Find the config" },
+    nested("Read", { file_path: "/w/repo/src/a.ts" }),
+    nested("Bash", { command: "npm test" }),
+    result,
+    nested("Read", { file_path: "/w/repo/src/late.ts" }),
+    claudeCall("b1", "Bash", { command: "ls" }),
+    { type: "system", subtype: "task_started", task_id: "k2", tool_use_id: "b1", description: "ls" },
+  ]).flatMap((event) => (event.type === "tool" ? [event] : []));
+  assert.deepEqual(rows.map((row) => [row.toolCallId, row.name, row.status, row.subagent?.activity]), [
+    ["a1", "task", "running", undefined],
+    ["a1", "task", "running", "Thinking"],
+    ["a1", "task", "running", "Read src/a.ts"],
+    ["a1", "task", "running", "Shell npm test"],
+    ["a1", "task", "ok", undefined],
+    ["b1", "shell", "running", undefined],
+  ]);
+  assert.deepEqual(rows[0]?.subagent, { description: "Find the config", model: "haiku" });
+});
+
+test("a Claude custom tool shows its own label, and the question tool shows nothing", () => {
+  const rows = claudeEvents([
+    claudeCall("t1", "mcp__flow__run_group", { repos: ["api", "web"], branch: "feature/login", prompt: "secret task" }),
+    claudeCall("t2", "mcp__flow__ask_user_question", {}),
+  ]).flatMap((event) => (event.type === "tool" ? [event] : []));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.summary, "api + web · feature/login");
+  assert.equal(JSON.stringify(rows).includes("secret task"), false);
 });

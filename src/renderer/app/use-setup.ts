@@ -1,20 +1,32 @@
 // The key, the folder, the model list, and the saved Jira, ClickUp, and GitHub accounts.
 import { useEffect, useState, type Dispatch } from "react";
 import type { AgentMode, ClickupStatus, GithubStatus, JiraStatus, Result, Theme } from "../../shared/ipc.js";
-import { workspaceRepos, type Action, type AppState, type Screen } from "../state.js";
+import { otherProvider, type ProviderId } from "../../shared/providers.js";
+import { workspaceRepos, type Action, type AppState, type ModelChoice, type Screen } from "../state.js";
 import { bannerFrom } from "./banner.js";
 import type { SessionApi } from "./use-session.js";
+
+type ModelList = { models: ModelChoice[]; error: string | null };
+const NO_MODELS: ModelList = { models: [], error: null };
 
 export function useSetup(options: {
   dispatch: Dispatch<Action>;
   stateRef: { current: AppState };
   setPending: (pending: boolean) => void;
   modelsScreen: Screen;
-  keySet: boolean;
+  /** Which agents can sign in, and the default one. Null until the settings load. */
+  keys: { cursor: boolean; claude: boolean } | null;
+  provider: ProviderId;
+  /** The screen shows the agent that is not the Setup agent: Setup itself, or a chat on that agent. */
+  otherNeeded: boolean;
   theme: Theme | undefined;
   session: SessionApi;
 }) {
-  const { dispatch, stateRef, setPending, modelsScreen, keySet, theme, session } = options;
+  const { dispatch, stateRef, setPending, modelsScreen, keys, provider, otherNeeded, theme, session } = options;
+  const other = otherProvider(provider);
+  const keySet = keys?.[provider] === true;
+  const otherKeySet = keys?.[other] === true;
+  const [otherModels, setOtherModels] = useState<ModelList>(NO_MODELS);
   const [modelEpoch, setModelEpoch] = useState(0);
   const [jira, setJira] = useState<JiraStatus | null>(null);
   const [jiraMessage, setJiraMessage] = useState<string | null>(null);
@@ -92,7 +104,20 @@ export function useSetup(options: {
     return () => {
       cancelled = true;
     };
-  }, [keySet, modelsScreen, modelEpoch]);
+  }, [keySet, provider, modelsScreen, modelEpoch]);
+
+  useEffect(() => {
+    setOtherModels(NO_MODELS);
+    if (!otherKeySet || !otherNeeded) return;
+    let cancelled = false;
+    void window.flow.invoke("flow:models.list", { provider: other }).then((result) => {
+      if (cancelled) return;
+      setOtherModels(result.ok ? { models: result.value.models, error: null } : { models: [], error: result.error.message });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [other, otherKeySet, otherNeeded, modelEpoch]);
 
   function reportBanner(banner: ReturnType<typeof bannerFrom>): void {
     const repo = stateRef.current.view.kind === "repo" ? stateRef.current.view.repo : null;
@@ -100,7 +125,14 @@ export function useSetup(options: {
     dispatch({ type: "banner", repo, banner });
   }
 
-  async function saveSettings(partial: { folder?: string; model?: string; mode?: AgentMode; theme?: Theme }): Promise<boolean> {
+  async function saveSettings(partial: {
+    folder?: string;
+    model?: string;
+    modelProvider?: ProviderId;
+    mode?: AgentMode;
+    theme?: Theme;
+    provider?: ProviderId;
+  }): Promise<boolean> {
     setPending(true);
     const result = await window.flow.invoke("flow:settings.save", partial);
     setPending(false);
@@ -109,13 +141,19 @@ export function useSetup(options: {
       reportBanner(bannerFrom(result.error));
       return false;
     }
+    // The list on screen belongs to the agent that was just left.
+    if (partial.provider !== undefined) dispatch({ type: "models", models: [] });
     dispatch({ type: "settings", settings: result.value, repos: stateRef.current.repos });
     return true;
   }
 
+  function reloadModels(): void {
+    setModelEpoch((epoch) => epoch + 1);
+  }
+
   async function saveKey(key: string): Promise<boolean> {
     setPending(true);
-    const result = await window.flow.invoke("flow:key.set", { key });
+    const result = await window.flow.invoke("flow:key.set", { key, provider: "cursor" });
     setPending(false);
     if (!result.ok) {
       dispatch({ type: "models-error", message: result.error.message, code: result.error.code });
@@ -130,14 +168,14 @@ export function useSetup(options: {
 
   async function clearKey(): Promise<void> {
     setPending(true);
-    const result = await window.flow.invoke("flow:key.clear", {});
+    const result = await window.flow.invoke("flow:key.clear", { provider: "cursor" });
     setPending(false);
     if (!result.ok) {
       dispatch({ type: "models-error", message: result.error.message, code: result.error.code });
       reportBanner(bannerFrom(result.error));
       return;
     }
-    dispatch({ type: "models", models: [] });
+    if (provider === "cursor") dispatch({ type: "models", models: [] });
     const settings = await window.flow.invoke("flow:settings.get", {});
     if (settings.ok) dispatch({ type: "settings", settings: settings.value, repos: stateRef.current.repos });
   }
@@ -221,6 +259,8 @@ export function useSetup(options: {
     setGithub,
     githubMessage,
     setGithubMessage,
+    otherModels,
+    reloadModels,
     saveSettings,
     saveKey,
     clearKey,

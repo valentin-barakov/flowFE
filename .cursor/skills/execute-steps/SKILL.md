@@ -69,7 +69,7 @@ Apply the step's code. Preserve behavior the step does not mention. One step at 
 After each code step:
 
 - Run `npm run typecheck`.
-- Run the check named for that step. Existing checks: `npm run check:questions` (question parsing), `node scripts/phase2-files-check.mjs` (file service).
+- Run the check named for that step. Existing checks: `npm run check:questions` (question parsing), `node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/repos-check-resolve.mjs scripts/phase2-files-check.mjs` (file service).
 - For a renderer change (UI, layout, client state, rendered data), exercise the changed flow in the running app. A screenshot of the screen is not enough. If you cannot drive the Electron window, say exactly what you could not verify.
 
 A step is not done while a check it should pass is failing. Fix the code and, if the step's code was wrong, fix the step's code block too.

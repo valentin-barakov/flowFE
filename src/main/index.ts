@@ -145,7 +145,7 @@ function start(): void {
     listModels: (provider, key) => providers.listModels(provider, key),
     createAgents: (ask, delegates, provider) => providers.create(provider, { ask, ...delegates }),
     customAgents,
-    index: (root) => buildInstructionIndex(files, root),
+    index: (root, tools) => buildInstructionIndex(files, root, tools),
     reviewsDir: () => github.status().reviewsDir,
   });
   registerIpc(host, manager, files, jira, clickup, github, customAgents, implement);

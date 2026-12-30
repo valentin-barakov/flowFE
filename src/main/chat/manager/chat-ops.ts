@@ -7,6 +7,7 @@ import {
   inUseMessage,
   isWorktreeId,
 } from "../../../shared/ipc.js";
+import { PROVIDERS, type ProviderId } from "../../../shared/providers.js";
 import type { Answers } from "../../../shared/questions.js";
 import { SessionError, errorText } from "../session/session-error.js";
 import { EMPTY_CHAT } from "./types.js";
@@ -23,11 +24,16 @@ export type ChatOpsApi = {
   send(
     name: string,
     text: string,
+    provider?: ProviderId,
+    model?: string | null,
+    /** Runs once the chat file holds the message and the chat's agent, before that agent opens. Also runs when the session refuses. */
+    afterWrite?: () => void,
   ): Promise<{
     runId: string;
     userMessageId: string;
     agentMessageId: string;
     restored: boolean;
+    provider: ProviderId;
   }>;
   stop(name: string): Promise<void>;
   reset(name: string): Promise<void>;
@@ -52,13 +58,28 @@ export function createChatOps(
   const { store, agentRepos, sessions, reserved, flags } = state;
   const { resolve, repoList, locks, agentChats, builders, live, sessions: sessionOps } = deps;
 
-  async function send(name: string, text: string) {
+  async function send(name: string, text: string, provider?: ProviderId, model?: string | null, afterWrite?: () => void) {
     if (flags.shuttingDown)
       throw new SessionError("not_ready", "The app is closing", false);
     if (isAgentChatId(name) && agentChats.agentRecord(name).archived) {
       throw new SessionError("conflict", "That chat is closed", false);
     }
-    const session = await sessionOps.sessionFor(name);
+    // A chat that has an agent keeps it. The window sends a choice only for a chat that has none,
+    // so a choice that differs from the pin means the window is out of date.
+    if (provider !== undefined) {
+      const pinned = store.readChat(
+        resolve.resolve(name).path,
+        repoList.hasOwnChat(name) ? name : undefined,
+      ).provider;
+      if (pinned !== null && pinned !== provider) {
+        throw new SessionError(
+          "conflict",
+          `This chat belongs to ${PROVIDERS[pinned].label}. Reset the chat to use ${PROVIDERS[provider].label}.`,
+          false,
+        );
+      }
+    }
+    const session = await sessionOps.sessionFor(name, provider);
     const claims = locks.claimsOf(name);
     const holder = locks.lockedBy(name, claims);
     if (holder !== null) {
@@ -73,7 +94,11 @@ export function createChatOps(
       if (!session.isBusy() && locks.busyCount() >= MAX_BUSY_REPOS) {
         throw new SessionError("conflict", BUSY_CAP_MESSAGE, false);
       }
-      return await session.send(text);
+      // The session writes the message and the chat's agent before its first wait, so the file has both after this call.
+      const running = session.send(text, model);
+      afterWrite?.();
+      const started = await running;
+      return { ...started, provider: session.provider() };
     } finally {
       reserved.delete(name);
     }

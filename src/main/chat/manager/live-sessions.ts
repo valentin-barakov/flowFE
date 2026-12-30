@@ -10,7 +10,7 @@ import type { ResolveApi } from "./resolve.js";
 
 export type LiveSessionsApi = {
   existing(name: string): RepoSession | null;
-  history(name: string): { messages: Message[]; contextTokens: number | null };
+  history(name: string): { messages: Message[]; contextTokens: number | null; contextWindow: number | null };
   state(name: string): {
     state: ChatStateName;
     runId?: string;
@@ -39,13 +39,14 @@ export function createLiveSessions(
   function history(name: string): {
     messages: Message[];
     contextTokens: number | null;
+    contextWindow: number | null;
   } {
     const session = existing(name);
     if (session) return session.history();
     const repo = resolve.resolve(name);
     const chatId = repoList.hasOwnChat(name) ? name : undefined;
     const chat = store.readChat(repo.path, chatId);
-    return { messages: chat.messages, contextTokens: chat.contextTokens };
+    return { messages: chat.messages, contextTokens: chat.contextTokens, contextWindow: chat.contextWindow ?? null };
   }
 
   // Named `state_` only here: the first parameter of this factory is already `state` (D-34's uniform

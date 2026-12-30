@@ -15,6 +15,8 @@ export type AgentPromptInput = {
   agentName: string;
   prompt: string;
   skills: readonly PromptSkill[];
+  /** Lines that name the workspace folder's rules that the agent does not load by itself. */
+  folderRules?: readonly string[];
   /** Absolute path of this agent's notes file. The file exists (it can be empty). */
   memoryFile: string;
   workspaceRoot: string;
@@ -78,6 +80,7 @@ export function buildAgentPrompt(input: AgentPromptInput): string {
   const instructions = input.prompt.trim();
   if (instructions !== "") lines.push("Your instructions:", instructions, "");
   lines.push(...skillBlock(input.skills));
+  lines.push(...(input.folderRules ?? []));
   lines.push(...memoryBlock(input.memoryFile));
   lines.push(
     PROJECT_FIRST,

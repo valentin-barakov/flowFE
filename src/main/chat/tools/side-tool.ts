@@ -28,7 +28,7 @@ export function sideTool(
     description:
       `Run the ${name} as its own agent on ${sideModel} and wait. ` +
       "Pass prompt: the filled template for that role. The result is the agent's report. " +
-      "Do not launch a Task for this role.",
+      "Do not launch a subagent for this role with the Task or Agent tool.",
     schema: SIDE_INPUT_SCHEMA,
     keys: ["prompt"],
     missing: "Pass prompt: the filled template as one string.",

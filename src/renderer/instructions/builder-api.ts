@@ -3,6 +3,7 @@ import type {
   InstructionDraft,
   InstructionKind,
   InstructionTarget,
+  InstructionTool,
 } from "../../shared/instruction-draft.js";
 import type { ChatSlice, ModelChoice } from "../state.js";
 
@@ -16,7 +17,12 @@ export type BuilderApi = {
   /** The app model. A builder with no pick of its own uses this one. Empty when none is set. */
   defaultModel: string;
   /** With `edit` the builder changes that saved file. */
-  start(repo: string, kind: InstructionKind, edit?: InstructionTarget): Promise<{ name: string } | { error: string }>;
+  start(
+    repo: string,
+    kind: InstructionKind,
+    tool: InstructionTool,
+    edit?: InstructionTarget,
+  ): Promise<{ name: string } | { error: string }>;
   send(name: string, text: string): Promise<Failure | null>;
   stop(name: string): Promise<void>;
   answer(name: string, questionId: string, answers: Answers): Promise<string | null>;
@@ -28,4 +34,5 @@ export type BuilderApi = {
   discard(name: string): Promise<void>;
 };
 
-export type BuilderSave = (draft: InstructionDraft) => Promise<SaveOutcome>;
+/** Null when the user would not replace a file: nothing was saved. */
+export type BuilderSave = (draft: InstructionDraft) => Promise<SaveOutcome | null>;

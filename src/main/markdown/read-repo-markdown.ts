@@ -1,4 +1,4 @@
-// Reads a `.md` file inside one repo or that repo's review folder. Main process only.
+// Reads a `.md` file inside one repo, that repo's review folder, or the workspace folder. Main process only.
 // The window sends a path as written in the chat. This file decides whether it may be read.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
@@ -7,8 +7,11 @@ import type { ErrorCode } from "../../shared/ipc.js";
 export const MARKDOWN_MAX_BYTES = 1_000_000;
 
 const NOT_FOUND = "No file at that path.";
-const NOT_MARKDOWN = "That file is not a markdown file in this repo.";
-const OUTSIDE_REPOS = "That file is outside the workspace's repos.";
+const NOT_MARKDOWN = "That file is not a markdown file in this folder.";
+const OUTSIDE_WORKSPACE = "That file is outside the workspace.";
+
+/** The name of the workspace folder itself, for a file in it that no repo owns. */
+export const WORKSPACE_NAME = ".";
 const TOO_BIG = "This file is too big to open here.";
 const UNREADABLE = "That file could not be read.";
 
@@ -119,9 +122,9 @@ export function resolveRepoMarkdown(
 export type WorkspaceRepo = { name: string; path: string; reviews?: string };
 
 export type LocatedMarkdown = {
-  /** The repo that owns the file. May differ from the chat's repo. */
+  /** The repo that owns the file, or `WORKSPACE_NAME`. May differ from the chat's repo. */
   repo: string;
-  /** Path from that repo's root, with `/` separators. */
+  /** Path from that repo's root, or from the workspace folder, with `/` separators. */
   relativePath: string;
 };
 
@@ -142,8 +145,9 @@ function owner(
 
 /**
  * Finds the file for a path clicked in a chat. Tries the path from the workspace root first, then from
- * the chat's repo. A candidate that does not exist is skipped. One that exists but belongs to no
- * workspace repo is refused at once, as are the cases `resolveRepoMarkdown` refuses.
+ * the chat's repo. A candidate that does not exist is skipped. One that is in the workspace folder but
+ * belongs to no repo is used only when no later candidate exists, so a bare `README.md` in a repo chat
+ * is that repo's file. One outside both is refused at once, as are the cases `resolveRepoMarkdown` refuses.
  */
 export function locateWorkspaceMarkdown(
   workspace: { root: string; repos: readonly WorkspaceRepo[] },
@@ -153,6 +157,8 @@ export function locateWorkspaceMarkdown(
   const list = path.isAbsolute(request.path)
     ? [request.path]
     : [path.resolve(workspace.root, request.path), path.resolve(chatRepoPath, request.path)];
+  const root = realFolder(workspace.root);
+  let loose: string | null = null;
   for (const candidate of new Set(list)) {
     let real: string;
     try {
@@ -161,11 +167,33 @@ export function locateWorkspaceMarkdown(
       continue;
     }
     const found = owner(workspace.repos, real);
-    if (found === null) throw new MarkdownError("not_allowed", OUTSIDE_REPOS);
+    if (found === null) {
+      if (root === null || !isInside(root, real)) throw new MarkdownError("not_allowed", OUTSIDE_WORKSPACE);
+      loose ??= real;
+      continue;
+    }
     const resolved = resolveRepoMarkdown(found.path, { path: real }, found.reviews);
     return { repo: found.name, relativePath: resolved.relativePath };
   }
+  if (root !== null && loose !== null) {
+    return { repo: WORKSPACE_NAME, relativePath: resolveRepoMarkdown(root, { path: loose }).relativePath };
+  }
   throw new MarkdownError("not_found", NOT_FOUND);
+}
+
+/**
+ * The folder `flow:markdown.read` reads for `name`, and whether that folder has a review folder.
+ * `WORKSPACE_NAME` is the workspace folder. It has a review folder only when it is itself the repo:
+ * otherwise no repo owns that folder, and it can be outside the workspace.
+ */
+export function markdownSource(
+  name: string,
+  workspace: () => { root: string; repos: readonly WorkspaceRepo[] },
+  repoPath: (name: string) => string,
+): { root: string; hasReviews: boolean } {
+  if (name !== WORKSPACE_NAME) return { root: repoPath(name), hasReviews: true };
+  const { root, repos } = workspace();
+  return { root, hasReviews: repos.some((repo) => repo.name === WORKSPACE_NAME) };
 }
 
 export function readRepoMarkdown(

@@ -45,6 +45,13 @@ module.exports = {
       to: { path: "node_modules/@cursor/sdk/" },
     },
     {
+      name: "claude-sdk-only-in-claude-provider",
+      severity: "error",
+      comment: "docs/architecture.md, SDK boundary: only chat/agent/claude imports @anthropic-ai/claude-agent-sdk. pnpm paths, so the path is not anchored.",
+      from: { pathNot: "^src/main/chat/agent/claude/" },
+      to: { path: "node_modules/@anthropic-ai/claude-agent-sdk/" },
+    },
+    {
       name: "electron-only-in-shell",
       severity: "error",
       comment:

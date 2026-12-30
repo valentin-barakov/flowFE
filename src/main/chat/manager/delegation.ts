@@ -75,6 +75,24 @@ export function createDelegation(
     }, 500);
   }
 
+  /**
+   * Sends into a chat and has the window list it again, once: as soon as the chat file holds the chat's agent, so
+   * a new row comes with its pin while that agent is still opening. A send that is refused earlier does it too.
+   */
+  async function sendAndAnnounce(name: string, text: string) {
+    let announced = false;
+    const announce = (): void => {
+      if (announced) return;
+      announced = true;
+      options.emit({ type: "chat.opened", repo: name });
+    };
+    try {
+      return await chatOps.send(name, text, undefined, undefined, announce);
+    } finally {
+      announce();
+    }
+  }
+
   async function runRepoChat(
     repo: string,
     prompt: string,
@@ -96,14 +114,13 @@ export function createDelegation(
         reuse: true,
         fromAgent: true,
       });
-      options.emit({ type: "chat.opened", repo: made.name });
       if (callerName !== undefined) {
         if (calledBy.has(made.name))
           throw new SessionError("conflict", busyRepoMessage(made.name), false);
         calledBy.set(made.name, callerName);
       }
       try {
-        const started = await chatOps.send(made.name, text);
+        const started = await sendAndAnnounce(made.name, text);
         const session = sessions.get(made.name);
         if (session === undefined)
           throw new SessionError("not_ready", "That chat is gone", false);
@@ -137,7 +154,8 @@ export function createDelegation(
       calledBy.set(record.name, callerName);
     }
     try {
-      const started = await chatOps.send(record.name, text);
+      // This chat has a row already. Announcing it gives the window the pin.
+      const started = await sendAndAnnounce(record.name, text);
       if (callerName !== undefined) {
         try {
           agentRepos.add(resolve.workspaceRoot(), record.name);
@@ -258,13 +276,11 @@ export function createDelegation(
       branch === null
         ? await groups.addInPlaceGroup(repos, true)
         : await groups.addWorktreeGroup(repos, branch, true);
-    // The record is saved and the row is in flow:repos.list. Tell the window to reload the list.
-    options.emit({ type: "chat.opened", repo: made.name });
     // So the ask_agent chain and loop checks see the group chat while this call waits.
     calledBy.set(made.name, callerName);
     try {
       // If this is refused (the cap filled in between), the group stays as a normal row. Nothing is deleted.
-      const started = await chatOps.send(made.name, text);
+      const started = await sendAndAnnounce(made.name, text);
       const session = sessions.get(made.name);
       if (session === undefined)
         throw new SessionError("not_ready", "That chat is gone", false);

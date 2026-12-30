@@ -12,6 +12,7 @@ files:
   - build/icon.png
 asarUnpack:
   - "**/node_modules/@cursor/sdk-darwin-*/**"
+  - "**/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"
   - "**/*.node"
 mac:
   target:

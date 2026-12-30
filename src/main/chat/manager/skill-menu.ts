@@ -1,10 +1,12 @@
 // The skills one chat can name with /: its repo folders, the workspace folder, and the user's own.
 import { isAgentChatId } from "../../../shared/custom-agents.js";
 import { isBuilderId } from "../../../shared/instruction-draft.js";
+import type { ProviderId } from "../../../shared/providers.js";
 import {
   findSkillRefs,
   type SkillMenuItem,
 } from "../../../shared/skill-command.js";
+import { treesFor } from "../../instructions/instruction-index.js";
 import {
   agentSkills,
   mergeSkills,
@@ -15,9 +17,10 @@ import type { ManagerState } from "./context.js";
 import type { ResolveApi } from "./resolve.js";
 
 export type SkillMenuApi = {
-  menu(chats: readonly string[]): SkillMenuItem[];
+  /** `provider` is the agent the window shows for the chat. Absent means the Setup agent. */
+  menu(chats: readonly string[], provider?: ProviderId): SkillMenuItem[];
   /** The skills this message names. Never throws: a send does not depend on the skill folders. */
-  referred(chat: string, text: string): ChatSkill[];
+  referred(chat: string, text: string, provider: ProviderId): ChatSkill[];
 };
 
 export function createSkillMenu(
@@ -27,9 +30,9 @@ export function createSkillMenu(
   const { options } = state;
   const { resolve } = deps;
 
-  function folderSkills(root: string, from: string): ChatSkill[] {
+  function folderSkills(root: string, from: string, provider: ProviderId): ChatSkill[] {
     if (options.index === undefined) return [];
-    return options.index(root).skills.map((skill) => ({
+    return options.index(root, treesFor(provider)).skills.map((skill) => ({
       name: skill.name,
       description: skill.description,
       from,
@@ -37,31 +40,33 @@ export function createSkillMenu(
     }));
   }
 
-  function repoSkills(chat: string, from: string): ChatSkill[] {
+  function repoSkills(chat: string, from: string, provider: ProviderId): ChatSkill[] {
     if (isBuilderId(chat)) return [];
     const repo = resolve.resolve(chat);
     if (repo.group !== undefined)
       return repo.group.members.flatMap((member) =>
-        folderSkills(member.dir, member.name),
+        folderSkills(member.dir, member.name, provider),
       );
-    return folderSkills(repo.path, from);
+    return folderSkills(repo.path, from, provider);
   }
 
-  function ofAgentChat(chat: string): ChatSkill[] {
+  function ofAgentChat(chat: string, provider: ProviderId): ChatSkill[] {
     const agents = resolve.requireAgents();
     const root = resolve.agentChatPath(chat);
     const record = agents.getChat(chat);
     if (record === null) return [];
-    return agentSkills(agents.resolveSkills(agents.read(record.agentId), root));
+    return agentSkills(
+      agents.resolveSkills(agents.read(record.agentId), root, treesFor(provider)),
+    );
   }
 
-  function skillsFor(chats: readonly string[]): ChatSkill[] {
+  function skillsFor(chats: readonly string[], provider: ProviderId): ChatSkill[] {
     const first = chats[0];
-    if (first !== undefined && isAgentChatId(first)) return ofAgentChat(first);
+    if (first !== undefined && isAgentChatId(first)) return ofAgentChat(first, provider);
     const own = chats.flatMap((chat) =>
-      repoSkills(chat, chats.length > 1 ? chat : "repo"),
+      repoSkills(chat, chats.length > 1 ? chat : "repo", provider),
     );
-    const mine = (options.customAgents?.userSkills() ?? []).map((skill) => ({
+    const mine = (options.customAgents?.userSkills(treesFor(provider)) ?? []).map((skill) => ({
       name: skill.name,
       description: skill.description,
       from: "yours",
@@ -69,23 +74,26 @@ export function createSkillMenu(
     }));
     return mergeSkills([
       own,
-      folderSkills(resolve.workspaceRoot(), "workspace"),
+      folderSkills(resolve.workspaceRoot(), "workspace", provider),
       mine,
     ]);
   }
 
-  function menu(chats: readonly string[]): SkillMenuItem[] {
-    return skillsFor(chats).map(({ name, description, from }) => ({
+  function menu(
+    chats: readonly string[],
+    provider: ProviderId = state.store.view().provider,
+  ): SkillMenuItem[] {
+    return skillsFor(chats, provider).map(({ name, description, from }) => ({
       name,
       description,
       from,
     }));
   }
 
-  function referred(chat: string, text: string): ChatSkill[] {
+  function referred(chat: string, text: string, provider: ProviderId): ChatSkill[] {
     if (findSkillRefs(text).length === 0) return [];
     try {
-      return referredSkills(skillsFor([chat]), text);
+      return referredSkills(skillsFor([chat], provider), text);
     } catch {
       return [];
     }
